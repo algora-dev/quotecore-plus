@@ -1,0 +1,18 @@
+{
+  "stage": "R6.5B3.6.3B",
+  "patch_sha256": "bd6aba612d17190d8b19d61f86a8d10751dbf4526cbb2fcc446eeea12157b145",
+  "changes": {
+    "app/lib/intelligence/quantities/material-scenarios.ts": {
+      "before": null,
+      "after": "f294bf1b840557d24acc7dcc16107477e9950cb0cd3691fdf1251bdf87d5d9de"
+    },
+    "app/lib/intelligence/quantities/library-naming.ts": {
+      "before": null,
+      "after": "7e0064b8c3e0cbf5ec9d2c17d370daec4511f89ceb159748c8068c8c39d0d4f3"
+    },
+    "tests/convergence/r65b363b-material-scenarios.test.ts": {
+      "before": null,
+      "after": "a695f21e541eab2c500e27539da03ac0173f2d0921d39f1f8af3816b95889dc0"
+    }
+  }
+}

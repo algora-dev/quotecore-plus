@@ -32,7 +32,7 @@ export class IntelligenceService {
     const existing=tx.job.tasks.find(t=>taskKey(t)===taskKey(task));if(existing)return existing;
     ensure(!tx.job.tasks.some(t=>t.id===taskId),'duplicate task id');tx.job.tasks.push(task);this.audit(tx,'enqueue',taskId);return task;
   }); }
-  private task(tx:Transaction,taskId:string){const i=tx.job.tasks.findIndex(t=>t.id===taskId);ensure(i>=0,'task missing');return {i,t:tx.job.tasks[i]};}
+  private task(tx:Transaction,taskId:string){const i=tx.job.tasks.findIndex(t=>t.id===taskId);ensure(i>=0,'task missing');ensure(tx.job.tasks[i].stage!=='assistant_goal','use goal runtime');return {i,t:tx.job.tasks[i]};}
   claim(scope:JobScope,actor:Actor,taskId:string,version:number,leaseMs:number){return this.run(scope,actor,tx=>{
     ensure(actor.kind==='worker','worker required');const g=this.guard(tx);const {i,t}=this.task(tx,taskId);const next=claim(t,g,version,actor.id,tx.nowMs,leaseMs);tx.job.tasks[i]=next;this.audit(tx,'claim',taskId);return next;
   });}
@@ -60,7 +60,7 @@ export class IntelligenceService {
   });}
   /** Reconciliation only: trusted operator, never client-reported usage. Unknown usage stays held. */
   settle(scope:JobScope,actor:Actor,reservationId:string,actual:number|null){return this.run(scope,actor,tx=>{
-    ensure(tx.canControl&&actor.kind==='worker','reconciliation denied');const r=tx.job.reservations.find(x=>x.id===reservationId);ensure(r,'reservation missing');
+    ensure(tx.canControl&&actor.kind==='worker','reconciliation denied');const r=tx.job.reservations.find(x=>x.id===reservationId);ensure(r,'reservation missing');ensure(!tx.job.tasks.some(t=>t.id===r.taskId&&t.stage==='assistant_goal'),'use goal reconciliation');
     if(r.state==='settled'){ensure(r.actual===actual,'settlement conflict');return r;}
     settleReservation(r.amount,actual);if(actual!==null){r.actual=actual;r.state='settled';this.audit(tx,'settle',r.id);}return r;
   });}

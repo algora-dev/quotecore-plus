@@ -1,0 +1,31 @@
+{
+  "stage": "R6.5B1 review-only; requires exact R6.5A2 patch-applied candidate",
+  "base_pricing_patch_sha256": "c517ca4f23b2c8fc9d1a2e0a7f3d130f9e60f7418a44e853cbf75a01f7a14418",
+  "patch_sha256": "781a619897bfb90cadfd51e7c3cff6e5c6925c985ce8dfc100bdbba04111206b",
+  "changes": {
+    "app/lib/takeoff/precision/precisionGeometry.ts": {
+      "before": "95f29551ee308481f8e736b7764f6c45a286eb37544e359c917741ef694fbfd2",
+      "after": "2bba029ff731fdf53b05ef9c126be68d767657024b01f97e0c0122baafccc07f"
+    },
+    "app/lib/takeoff/calibrationRecompute.ts": {
+      "before": "7ba37bbad6ee0d4a408614917b7246511e60a346ea1b0f90447a82443d12d1b7",
+      "after": "d4c1ad599e3c14c4b500282ab4e17bd5892d4d650ea3f61b5e5b078fe4916840"
+    },
+    "app/lib/takeoff/headlessMeasurement.ts": {
+      "before": null,
+      "after": "a7dac9311f682a9afa46d773fa54a1db9587d97d69bc4cba87e307206d94607f"
+    },
+    "app/lib/smart-assistant/intelligence/canonical-estimate-source.ts": {
+      "before": "8645156d2464dc885a4e5daae4b12f30242156fd4282f6d622a3d5cb549a9e32",
+      "after": "a787a11b60b399d0866c28e3fa33bf10c720b1f88e5f39503e0aafe67b29ba39"
+    },
+    "tests/convergence/r63-canonical.test.ts": {
+      "before": "93878d12e91778b01727f449c72a56832ed8c8eef8eecc353afd308d1490970a",
+      "after": "b6aa4679c67f3e3e15da3c521286441649b20c84770da36d52494ec51515dec0"
+    },
+    "tests/convergence/r65b-measurement.test.ts": {
+      "before": null,
+      "after": "800d38ab47695dfe66bf599fc31b06ff14b103efffe6d9c8778aceaff8dab29a"
+    }
+  }
+}

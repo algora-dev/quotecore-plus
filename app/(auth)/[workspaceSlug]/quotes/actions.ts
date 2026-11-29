@@ -1,4 +1,5 @@
 'use server';
+import { sumDecimalQuantities } from '@/app/lib/pricing/decimal-quantity';
 import { assertQuoteHasNoPracticePricing } from '@/app/lib/pricing-setup/practice-guard.server';
 import { assertDemoExternalAllowed } from '@/app/lib/demo/egress';
 import { demoCustomerSaved } from '@/app/lib/demo/product-events';
@@ -1542,18 +1543,19 @@ export async function splitLinealEntries(quoteComponentId: string): Promise<{
  */
 export async function recalcAllQuoteComponents(quoteId: string): Promise<void> {
   const supabase = await createSupabaseServerClient();
-  const { data: components } = await supabase
+  const { data: components, error: componentsError } = await supabase
     .from('quote_components')
     .select('id')
     .eq('quote_id', quoteId);
-  if (!components?.length) return;
+  if (componentsError || !components) throw new Error('Cannot load quote components for recalculation');
+  if (!components.length) return;
   await Promise.all(components.map((c) => recalcComponentFromEntries(c.id)));
 }
 
 async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ final_quantity: number; priced_quantity: number | null; material_cost: number; labour_cost: number; required_units: number | null }> {
   const supabase = await createSupabaseServerClient();
   // Fetch entries with full detail for calc audit tracing.
-  const { data: entries } = await supabase
+  const { data: entries, error: entriesError } = await supabase
     .from('quote_component_entries')
     .select('value_after_waste, raw_value, sort_order, is_combined, combined_from, pitch_degrees')
     .eq('quote_component_id', quoteComponentId) as unknown as { data: Array<{
@@ -1564,12 +1566,15 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
       combined_from?: Array<{ raw: number; after: number; sort: number }> | null;
       pitch_degrees?: number | string | null;
     }> | null; error: Error | null };
-  const totalQtyRaw = (entries ?? []).reduce((sum, e) => sum + Number(e.value_after_waste), 0);
-  const { data: comp } = await supabase
+  if (entriesError || !entries) throw new Error('Cannot load component measurement entries for recalculation');
+  if (entries.some(e => e.value_after_waste == null || !Number.isFinite(Number(e.value_after_waste)))) throw new Error('Missing component entry quantity');
+  const totalQtyRaw = sumDecimalQuantities(entries.map(e => Number(e.value_after_waste)));
+  const { data: comp, error: compError } = await supabase
     .from('quote_components')
     .select('*')
     .eq('id', quoteComponentId)
     .single();
+  if (compError || !comp) throw new Error('Cannot load component for recalculation');
 
   // Phase 6: pricing_strategy + pack_* live on component_library, not the
   // attached quote_components row. Look them up via the FK so the strategy
@@ -1583,7 +1588,7 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
   let libSoldBy: string | null = null;
   let libCoverWidthMm = 0;
   if (comp?.component_library_id) {
-    const { data: libRow } = await (supabase as unknown as {
+    const { data: libRow, error: libraryError } = await (supabase as unknown as {
       from: (t: string) => {
         select: (cols: string) => {
           eq: (col: string, val: string) => {
@@ -1606,11 +1611,12 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
       .select('pricing_strategy, pack_price, pack_size, pack_coverage_m2, sold_by, cover_width_mm')
       .eq('id', comp.component_library_id)
       .maybeSingle();
+    if (libraryError || !libRow) throw new Error('Cannot load linked component pricing for recalculation');
     if (libRow) {
       strategy = libRow.pricing_strategy ?? 'per_unit';
-      packPrice = libRow.pack_price ?? null;
-      packSize = libRow.pack_size ?? null;
-      packCoverageM2 = libRow.pack_coverage_m2 ?? null;
+      packPrice = libRow.pack_price == null ? null : Number(libRow.pack_price);
+      packSize = libRow.pack_size == null ? null : Number(libRow.pack_size);
+      packCoverageM2 = libRow.pack_coverage_m2 == null ? null : Number(libRow.pack_coverage_m2);
       libSoldBy = libRow.sold_by ?? null;
       libCoverWidthMm = Number(libRow.cover_width_mm ?? 0) || 0;
     }
@@ -1625,39 +1631,31 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
   // value_after_waste already contains the generated unit count for
   // quantity-by-spacing entries. Re-applying spacing here would divide units
   // by the spacing distance a second time and inflate pricing.
-  const totalQtyBase = totalQtyRaw;
-  const totalQty = libSoldBy === 'lineal' && libCoverWidthMm > 0 ? totalQtyBase / (libCoverWidthMm / 1000) : totalQtyBase;
-  const requiredUnits = String(comp?.measurement_type) === 'area' && compConfig?.units_per_area_enabled === true
-    ? calculateRequiredAreaUnits(totalQtyRaw, Number(compConfig.units_per_area ?? 0)) : null;
+  if (libSoldBy === 'lineal' && (!Number.isFinite(libCoverWidthMm) || libCoverWidthMm <= 0)) throw new Error('Missing or invalid effective cover width');
+  // An existing lineal-cover row stores area entries and a lineal rate. Do not
+  // reinterpret those entries or the rate after a library width/basis change.
+  const savedWidth = compConfig?.cover_width_mm == null ? null : Number(compConfig.cover_width_mm);
+  const coverBasis = libSoldBy === 'lineal' ? { areaM2: totalQtyRaw, widthMm: libCoverWidthMm } : undefined;
+  if (savedWidth !== null && (!Number.isFinite(savedWidth) || savedWidth < 0)) throw new Error('Invalid saved effective cover width');
+  if (coverBasis && (String(comp.measurement_type) !== 'lineal' || savedWidth !== libCoverWidthMm)) throw new Error('Saved lineal-cover basis differs from library; review saved width and rate before recalculation');
+  if (!coverBasis && savedWidth !== null && savedWidth > 0 && String(comp.measurement_type) === 'lineal') throw new Error('Saved lineal-cover basis differs from library; review saved width and rate before recalculation');
+  const totalQty = coverBasis ? totalQtyRaw / (coverBasis.widthMm / 1000) : totalQtyRaw;
+  const needsAreaUnits = (String(comp?.measurement_type) === 'area' || !!coverBasis) && compConfig?.units_per_area_enabled === true;
+  const requiredUnits = needsAreaUnits
+    ? calculateRequiredAreaUnits(totalQtyRaw, compConfig?.units_per_area == null ? null : Number(compConfig.units_per_area)) : null;
+  if (needsAreaUnits && requiredUnits === null) throw new Error('Missing or invalid units-per-area calculation');
 
-  const { computeMaterialCostByStrategy, computePackCount, rafterPitchFactor, hipValleyPitchFactor } = await import('@/app/lib/pricing/engine');
-  const costResult = computeMaterialCostByStrategy({
-    strategy,
-    totalQuantity: totalQty,
-    materialRate: comp?.material_rate ?? 0,
-    packPrice,
-    packSize,
-    packCoverageM2,
-  });
-  const materialCost = costResult.cost;
-  if (costResult.packDataMissing) {
-    console.warn(`[recalc] quote_component ${quoteComponentId}: pack strategy ${strategy} has missing pack data - material cost set to £0`);
-  }
-  const labourCost = totalQty * (comp?.labour_rate ?? 0);
-  const packCount = computePackCount({ strategy, totalQuantity: totalQty, packSize, packCoverageM2 });
-  const pricedQuantity = strategy === 'per_unit' || packCount <= 0 ? null : packCount;
-  // Snapshot the pack size so display can compute fractional pack counts
-  // (e.g. 3.42 rolls) as final_quantity / pack_size_snapshot without needing
-  // to join back to component_library. NULL for per_unit components.
-  const packSizeForDisplay = strategy !== 'per_unit' && packSize && packSize > 0 ? packSize : null;
+  const { rafterPitchFactor, hipValleyPitchFactor } = await import('@/app/lib/pricing/engine');
+  if (totalQty < 0 || ![totalQty, Number(comp.material_rate ?? 0), Number(comp.labour_rate ?? 0)].every(Number.isFinite)) throw new Error('Invalid component quantity or rate');
 
   // ── Calc audit trace ──────────────────────────────
   // Build the audit object from the current calculation and persist it.
   // Preserve existing overrides from the prior audit.
-  const { traceComponentCalc } = await import('@/app/lib/pricing/calcTracer');
+  const { traceComponentCalc, savedPurchaseConflict } = await import('@/app/lib/pricing/calcTracer');
   type CalcAudit = import('@/app/lib/pricing/calcTracer').CalcAudit;
   const existingAudit = (comp as { calc_audit?: { overrides?: CalcAudit['overrides'] } } | null)?.calc_audit;
   const existingOverrides = existingAudit?.overrides ?? [];
+  if (savedPurchaseConflict(existingAudit, {pricingStrategy:strategy,packPrice,packSize,packCoverageM2})) throw new Error('Saved purchasing settings differ from the library; review before replacing existing costs');
 
   // Per-entry pitch (2026-07-08): entries store the pitch they were actually
   // calculated at (RPC v7). Fall back to the component-level pitch for legacy
@@ -1688,8 +1686,8 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
       };
     }),
     totalQuantity: totalQty,
-    materialRate: comp?.material_rate ?? 0,
-    labourRate: comp?.labour_rate ?? 0,
+    materialRate: Number(comp?.material_rate ?? 0),
+    labourRate: Number(comp?.labour_rate ?? 0),
     pricingStrategy: strategy,
     packPrice,
     packSize,
@@ -1701,9 +1699,15 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
     pitchDegrees: Number(comp?.calc_pitch_degrees ?? 0),
     source: 'recalc',
     existingOverrides,
+    coverBasis,
   });
 
-  await supabase
+  if (audit.packDataMissing) throw new Error(`Component pack pricing is missing or invalid (${strategy}); existing totals were not replaced`);
+  const { materialCost, labourCost, pricedQuantity } = audit;
+  // Preserve physical pack-size snapshot semantics for existing exports.
+  const packSizeForDisplay = audit.packSize;
+  if (![totalQty, materialCost, labourCost].every(Number.isFinite)) throw new Error('Invalid component calculation');
+  const { data: updated, error: updateError } = await supabase
     .from('quote_components')
     .update({
       final_quantity: totalQty,
@@ -1714,7 +1718,8 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
       required_units: requiredUnits,
       calc_audit: audit as unknown as never,
     })
-    .eq('id', quoteComponentId);
+    .eq('id', quoteComponentId).select('id').single();
+  if (updateError || updated?.id !== quoteComponentId) throw new Error('Could not persist recalculated component');
   return { final_quantity: totalQty, priced_quantity: pricedQuantity, material_cost: materialCost, labour_cost: labourCost, required_units: requiredUnits };
 }
 

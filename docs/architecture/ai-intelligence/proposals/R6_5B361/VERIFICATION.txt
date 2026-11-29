@@ -1,0 +1,2 @@
+3957 prior repository files byte-identical. 184 prior cumulative overlay identities match. Seven new staged patch target hashes verified by fresh cumulative runner. Exit 0. No credential, live provider, canonical data or deployment.
+CLI smoke (separate manual): inspect exact source hash PASS; missing key no reserved attempt PASS; altered source rejected PASS.

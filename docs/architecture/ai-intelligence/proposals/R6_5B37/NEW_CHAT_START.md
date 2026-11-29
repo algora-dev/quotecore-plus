@@ -1,0 +1,12 @@
+# Continue QuoteCore+ Intelligence in a new chat
+
+Recommended: start a fresh chat after R6.5B3.7. The conversation is very long and the current cumulative repository/continuation packages are the authoritative handover. Do not rely on chat history or memory alone.
+
+Upload:
+1. `QuoteCore-plus-e2209d3e-through-R6.5B37-review.zip`
+2. `QuoteCore-Intelligence-R6.5B37-continuation.zip`
+3. If continuing real-project validation, privately upload the original Lot 7 37-page PDF, the manual takeoff PDF and Quote #1003 summary, plus `QuoteCore-Lot7-material-reconciliation-B362.zip` (contains the private case inputs). If available, provide saved native job measurement data and actual profile/offcut/rule settings. The standalone workstation bundle is optional. No need to reupload every preceding archive.
+
+Copy this as the first message:
+
+> Continue QuoteCore+ Intelligence from R6.5B3.7. Read START_HERE, the architecture and integration handovers in the continuation package, AGENTS.md, the cumulative repository and exact candidate manifests before proceeding. The next task is R6.5B3.7.1 — authenticated native application mount and real-job qualification in an isolated environment. The current stage has a tested loopback native-engine workstation; the full Next.js/React mount and actual customer catalogue authorization have NOT yet been validated. Reuse native engines and existing UI, protect baseline files, independently test, document limits and prepare cumulative Gavin review/continuation packages. Prioritize measurement accuracy, completeness, intelligent correction and physical material quantities before commercial pricing. Maintain raw/physical/material/labour quantity separation; support alternative material methods including offcuts, multiple libraries for products/services, intelligent library setup/naming/readiness, missing item suggestions, explicit approvals and company-specific learning. Native-first cost controls, recorded genuine API responses, economical development model default and premium escalation only with explicit authorization. Do not assume real-plan or model qualification from synthetic tests. No production deployment, customer writes or price connection without the relevant gates. If credentials/dependencies/independent real-plan data are unavailable, state blockers, complete only what can be verified, and do not claim live integration. Preserve the Lot7 comparison and confirm quote identity, profile and exact material rules before like-for-like reconciliation.

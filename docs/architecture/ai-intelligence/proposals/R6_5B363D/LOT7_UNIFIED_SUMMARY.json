@@ -1,0 +1,63 @@
+{
+  "fixture": "Lot7 manually registered geometry, hypothetical products and rules",
+  "physicalM2": 186.03966821393047,
+  "netM2": null,
+  "selectedLibraries": [
+    "flashings",
+    "labour",
+    "metal-roofing",
+    "services"
+  ],
+  "alternatives": [
+    {
+      "id": "allowance",
+      "physical": 186.03966821393047,
+      "purchase": 204.6436350353235,
+      "linealM": null
+    },
+    {
+      "id": "per-lane",
+      "physical": 186.03966821393047,
+      "purchase": 207.06599999999995,
+      "linealM": 276.08799999999997
+    },
+    {
+      "id": "bank-first",
+      "physical": 186.03966821393047,
+      "purchase": 203.5905,
+      "linealM": 271.45399999999995
+    }
+  ],
+  "selected": [
+    {
+      "requirement": "cover",
+      "method": "bank-first",
+      "purchase": 203.5905,
+      "unit": "m2"
+    },
+    {
+      "requirement": "ridge",
+      "method": "stock",
+      "purchase": 27,
+      "unit": "m"
+    },
+    {
+      "requirement": "fit",
+      "method": "direct",
+      "purchase": 186.03966821393047,
+      "unit": "m2"
+    },
+    {
+      "requirement": "access",
+      "method": "direct",
+      "purchase": 186.03966821393047,
+      "unit": "m2"
+    }
+  ],
+  "unassigned": [
+    "valley"
+  ],
+  "allSuppliedRequirementsSelected": false,
+  "measurementUnchanged": true,
+  "pricingAuthorized": false
+}

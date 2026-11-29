@@ -1,0 +1,11 @@
+gate,status,evidence
+Strict request boundary,pass,13 focused tests
+Actual loopback native engine requests,pass,synthetic and Lot7 fixture HTTP tests
+Browser desktop/mobile interactions,pass-limited,injected test transport; direct browser navigation blocked
+Lot7 material replay,pass-conditional,manually registered geometry and illustrative rules
+Full Next app build and React mount,open,dependencies unavailable
+Actual tenant data and authorization,open,no configured Supabase credentials
+Source raster verification in native app,open,local fixture only
+Independent real project corpus and autonomous interpretation,open,Lot7 conditional only
+Actual model qualification and cost metering,open,no live API dispatch
+Commercial pricing and writes,deferred,measurement and quantity gates open

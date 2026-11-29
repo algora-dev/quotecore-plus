@@ -6,7 +6,7 @@ import { boundedText, isUuid, type ChangeRow } from './contracts';
 import { assistantMoney } from './money';
 import { convertAreaFt2, convertAreaRs, convertLinear, convertVolumeFt3 } from '@/app/lib/measurements/conversions';
 import { finite, fieldNumber, ProposalError, rows } from './action-domain';
-import { storageNumber, storedMeasurement } from './storage-number';
+import { storageNumber, storedMeasurement, sumStoredMeasurements } from './storage-number';
 import { canonicalQuantity, baseUnit } from './units';
 
 export const MEASUREMENT_SYSTEMS = ['metric', 'imperial_ft', 'imperial_rs'] as const;
@@ -59,7 +59,10 @@ export function parseDraft(value: Record<string, unknown>, context: Record<strin
     if (c.entries !== undefined) {
       const entries = rows(c.entries, 'component entries', 200);
       if (!entries.length || c.quantity !== undefined || c.unit !== undefined) throw new ProposalError('Use individual entries OR a scalar quantity, not both.');
-      for (const entry of entries) finite(entry.quantity, 'entry quantity', 0.000001, 1e8);
+      for (const entry of entries) {
+        finite(entry.quantity, 'entry quantity', 0.000001, 1e8);
+        if (entry.pitch_degrees != null) finite(entry.pitch_degrees, 'entry pitch', 0, 89);
+      }
       entryCount += entries.length;
     } else {
       finite(c.quantity, 'quantity', 0.000001, 1e8);
@@ -117,10 +120,12 @@ export function buildDraft(spec: DraftSpec, context: Record<string, unknown>, li
     if (!TRADE_ALLOWED_MEASUREMENT_TYPES[spec.trade].has(String(lib.measurement_type) as MeasurementType)) throw new ProposalError('A selected component is incompatible with this trade.');
     if (!['area', 'lineal', 'linear', 'count', 'quantity', 'fixed', 'volume_3d'].includes(String(lib.measurement_type))) throw new ProposalError('This component requires a specialised dimensional or segment editor. Open the builder for it.');
 
+    if (lib.sold_by === 'lineal' || lib.units_per_area_enabled === true || Number(lib.quantity_spacing_m ?? 0) > 0) throw new ProposalError('This component needs its specialised quantity calculation in the builder.');
     const basis = input.basis === 'plan';
     const measurements = input.entries === undefined ? [input] : rows(input.entries, 'component entries', 200);
     const pitchType = input.pitch_type !== undefined ? String(input.pitch_type) : String(lib.default_pitch_type ?? 'none'), wasteType = String(lib.default_waste_type ?? 'none'), strategy = String(lib.pricing_strategy ?? 'per_unit');
     if (!['none', 'rafter', 'valley_hip'].includes(pitchType) || !['none', 'percent', 'fixed', 'fixed_per_segment'].includes(wasteType) || !['per_unit', 'per_pack_area', 'per_pack_length', 'per_pack_coverage', 'per_pack_volume'].includes(strategy)) throw new ProposalError('A component uses an unsupported calculation configuration.');
+    if ((strategy === 'per_pack_length' && !['lineal', 'linear'].includes(String(lib.measurement_type))) || (['per_pack_area', 'per_pack_coverage'].includes(strategy) && lib.measurement_type !== 'area') || (strategy === 'per_pack_volume' && lib.measurement_type !== 'volume_3d')) throw new ProposalError('Pack capacity does not match the component measurement dimension.');
     const waste = fieldNumber(lib.default_waste_percent, 'waste', 0), fixed = fieldNumber(lib.default_waste_fixed, 'fixed waste', 0);
     const areaIndex = input.area_index === null ? null : Number(input.area_index);
     const linkedArea = areaIndex === null ? null : spec.areas[areaIndex];
@@ -130,10 +135,13 @@ export function buildDraft(spec: DraftSpec, context: Record<string, unknown>, li
 
     const calculated = measurements.map((entry, sortOrder) => {
       const raw = storedMeasurement(canonicalQuantity(Number(entry.quantity), entry.unit, lib.measurement_type));
-      const result = applyPitchAndWaste(raw, basis, pitchType as PitchType, deg, wasteType as WasteType, waste, fixed);
-      return { rawValue: raw, metricValue: raw, afterPitch: result.afterPitch, afterWaste: storageNumber(result.afterWaste), pitchDegrees: deg, sortOrder };
+      const ownPitch = input.entries !== undefined && entry.pitch_degrees != null;
+      const entryPitch = ownPitch ? storageNumber(finite(entry.pitch_degrees, 'entry pitch', 0, 89)) : deg;
+      if (ownPitch && entryPitch !== 0 && (!basis || pitchType === 'none')) throw new ProposalError('A non-plan entry cannot apply its own pitch.');
+      const result = applyPitchAndWaste(raw, basis, pitchType as PitchType, entryPitch, wasteType as WasteType, waste, fixed);
+      return { rawValue: raw, metricValue: raw, afterPitch: result.afterPitch, afterWaste: storageNumber(result.afterWaste), pitchDegrees: entryPitch, sortOrder, ownPitch };
     });
-    const totalQuantity = storageNumber(calculated.reduce((sum, entry) => sum + entry.afterWaste, 0));
+    const totalQuantity = sumStoredMeasurements(calculated.map(entry => entry.afterWaste));
     const rate = fieldNumber(lib.default_material_rate, 'material rate', 0), labour = fieldNumber(lib.default_labour_rate, 'labour rate', 0);
     const audit = traceComponentCalc({ componentName: String(lib.name), measurementType: String(lib.measurement_type), entries: calculated,
       totalQuantity, materialRate: rate, labourRate: labour, pricingStrategy: strategy as PricingStrategy, packPrice: lib.pack_price == null ? null : fieldNumber(lib.pack_price, 'pack price'), packSize: lib.pack_size == null ? null : fieldNumber(lib.pack_size, 'pack size'), packCoverageM2: lib.pack_coverage_m2 == null ? null : fieldNumber(lib.pack_coverage_m2, 'pack coverage'),
@@ -145,11 +153,12 @@ export function buildDraft(spec: DraftSpec, context: Record<string, unknown>, li
       : wasteType === 'none' ? 'no waste'
         : wasteType === 'fixed_per_segment' ? `${wasteQuantity} waste per segment`
           : `${wasteQuantity} waste`;
-    const quantityLabel = deg > 0 ? 'Incl Pitch/Waste' : wasteType !== 'none' ? 'Incl waste' : 'Value';
-    const pitchSummary = deg > 0 ? `${deg}° pitch` : 'no pitch adjustment';
+    const entryPitches = [...new Set(calculated.map(e => e.pitchDegrees))];
+    const quantityLabel = entryPitches.some(p => p > 0) ? 'Incl Pitch/Waste' : wasteType !== 'none' ? 'Incl waste' : 'Value';
+    const pitchSummary = entryPitches.length > 1 ? 'individual entry pitches' : entryPitches[0] > 0 ? `${entryPitches[0]}° pitch` : 'no pitch adjustment';
     changes.push({ label: `Component: ${String(lib.name)}`, before: 'New', after: `${measurementSummary(measurements)} (${basis ? 'plan' : 'actual'}); ${pitchSummary}; ${wasteSummary}; ${quantityLabel}: ${displayDraftQuantity(totalQuantity, String(lib.measurement_type), spec.measurementSystem)}; cost ${assistantMoney(currency, audit.materialCost + audit.labourCost)}` });
     if (identities && identities.components[index].entries.length !== calculated.length) throw new ProposalError('The measurement identity map changed.');
-    const entries = calculated.map((e, entryIndex) => ({ id: identities?.components[index].entries[entryIndex] ?? randomUUID(), raw_value: e.rawValue, value_after_waste: e.afterWaste, pitch_degrees: deg > 0 ? deg : null, sort_order: e.sortOrder }));
+    const entries = calculated.map((e, entryIndex) => ({ id: identities?.components[index].entries[entryIndex] ?? randomUUID(), raw_value: e.rawValue, value_after_waste: e.afterWaste, pitch_degrees: e.ownPitch || e.pitchDegrees > 0 ? e.pitchDegrees : null, sort_order: e.sortOrder }));
     return { id, library_id: lib.id, area_id: areaIndex === null ? null : areas[areaIndex].id, name: lib.name, component_type: lib.component_type, measurement_type: lib.measurement_type === 'linear' ? 'lineal' : lib.measurement_type === 'quantity' ? 'count' : lib.measurement_type, input_mode: basis ? 'calculated' : 'final',
       material_rate: rate, labour_rate: labour, waste_type: wasteType, waste_percent: waste, waste_fixed: fixed, pitch_type: pitchType, calc_pitch_degrees: deg,
       final_quantity: totalQuantity, material_cost: storageNumber(audit.materialCost), labour_cost: storageNumber(audit.labourCost), priced_quantity: audit.pricedQuantity, pack_size_snapshot: strategy !== 'per_unit' && fieldNumber(lib.pack_size, 'pack size', 0) > 0 ? lib.pack_size : null,

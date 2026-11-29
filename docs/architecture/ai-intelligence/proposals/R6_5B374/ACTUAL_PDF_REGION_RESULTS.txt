@@ -1,0 +1,8 @@
+agree candidate candidate-only
+disagree candidate candidate-only
+bare held unparsed-or-unsupported-unit
+multiple held ambiguous-region-text
+partial held partial-region-text
+empty held no-region-text
+rotated held extraction-unavailable-or-invalid
+Actual generated PDF region oracle: 7/7 passed

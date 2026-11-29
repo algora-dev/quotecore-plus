@@ -1,0 +1,67 @@
+{
+  "status": "owner-review-only; do not apply to normal testing or production",
+  "base": "R6.4",
+  "patch_sha256": "5596025f9a7a4ab5e3cde960967e747ef01fec09e3584dfbd736295521433164",
+  "changes": {
+    "app/(auth)/[workspaceSlug]/quotes/[id]/summary/page.tsx": {
+      "before": "b00e2d76b55a9161bddd94617791ae2c028c903fa2f73f688957370279d2cf16",
+      "after": "6b3a264f3d2e677829a9b0f33b995dcab2b034a79f7ee5f55c61a7ff47a9d5b2"
+    },
+    "app/(auth)/[workspaceSlug]/quotes/actions.ts": {
+      "before": "622651b13ee28d079e4ab906a912dd6a252716bb793539b8adc808c39d0a7c98",
+      "after": "1c2f4fc87a57b31be8caae96590d2e8e6f291b082d8f77437a18096470108228"
+    },
+    "app/lib/pricing/commercial-summary.ts": {
+      "before": "ff59da771a812c41c8640210bd929c40a875ed7fa5fd52b6cf17052cbebf4015",
+      "after": "92f007751968fc6f459cfabc3e0853e6dbcd5f2ffcfbd695388a31990ea6e5ef"
+    },
+    "app/lib/pricing/decimal-quantity.ts": {
+      "before": null,
+      "after": "99d0d9c920ff3b4a9a060a859cc68f54ba5ed8b8a096fb86e4bb360c2e27f9bd"
+    },
+    "app/lib/pricing/engine.ts": {
+      "before": "abf055a023d01edb0cfcc458b8ca3e412155d926e28d97df19e4ab52e5e1e11f",
+      "after": "93d0e7417439087c22c15fb5cdd62a283360be67a4cd1d3d07cc2d22c752cd61"
+    },
+    "app/lib/pricing/quantityCalculations.ts": {
+      "before": "12aed6aac3dacaa945b5dd96b8842d34ebc24b03c869110e3296890e8b37417e",
+      "after": "0d5e8de171fc57f0debc5751ba912dbf2bc07ce34ca56b088b2e0f8a764df98d"
+    },
+    "app/lib/smart-assistant/intelligence/canonical-estimate.ts": {
+      "before": "0f815cd87d0bce2cb147b493d1091541893864a10af0822580956e778308d4c7",
+      "after": "6e7ad81d6c3f6b1d6e4c0a9b7b36b8a674e8f2588ba9e2b9b1898bccafcde8cc"
+    },
+    "app/lib/smart-assistant/speed/quote-totals.ts": {
+      "before": "486135bcea86c2a5598e5d2266a35603bcadb3a4570900ad5ed70ecad40d0119",
+      "after": "54c10855bd973cb76b6628b795898ac653f43951b0d8ad88195675d425c8e0cb"
+    },
+    "app/lib/smart-assistant/v2/component-plan.ts": {
+      "before": "e07d617659aa64f273fa2c9a75d83837e4bc2d98bd6c1abdfc2c679ae2422aec",
+      "after": "bad924bf2967fcb6918aa2050f7f7948c832d3b38df029e9cb6fd25d112669dd"
+    },
+    "app/lib/smart-assistant/v2/draft-plan.ts": {
+      "before": "77e7544ee2e8e805cc359be7f74774927a34385041f9af46155ed1e045d8147e",
+      "after": "6910ac8cf447ac9a54225a62ae3297c297241026a5011a39501d3f263dba3d64"
+    },
+    "app/lib/smart-assistant/v2/storage-number.ts": {
+      "before": "254258e91e68c1101f8cd580648513b3845f510682727f43f1fa85fe520ededc",
+      "after": "af926c8a287cf0c568cf9a5cc6c10c73637600d5ce725783ce4e1a4ab057c37e"
+    },
+    "tests/convergence/r63-canonical.test.ts": {
+      "before": "0b2758346f6b5001f4e801ca5878732c2c221629cd1296e9af285311992dc3fb",
+      "after": "93878d12e91778b01727f449c72a56832ed8c8eef8eecc353afd308d1490970a"
+    },
+    "tests/convergence/r65a-manual.test.ts": {
+      "before": null,
+      "after": "104990053689867190c0ed8173ad8fb9e7915b5834c122b249e026affebdb6dc"
+    },
+    "tests/convergence/r65a-pricing.test.ts": {
+      "before": null,
+      "after": "c6e86aaa4428ac5b55aaf5b1e4a011e5e62e96def0c30f6837bc76b3dbdb0331"
+    },
+    "tests/pricing-r65a/generate-manual-harness.cjs": {
+      "before": null,
+      "after": "c86154c8916528bdfaae5bda8be7c843ace3347e115983783e5680d4822d636d"
+    }
+  }
+}

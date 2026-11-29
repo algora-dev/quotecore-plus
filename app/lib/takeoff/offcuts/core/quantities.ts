@@ -76,13 +76,20 @@ export function quoteQuantityProposal(draft: Draft, basis:QuoteQuantityBasis):Qu
   if(errors.length)throw new Error(errors.map(i=>i.message).join('\n'));
   const ledger=rootSheetLedger(s);if(!ledger.valid)throw new Error('Purchased material does not reconcile with physical parent sheets.');
   const q=quantitySummary(s);
-  const quantity=basis==='lineal-metres'?q.purchasedLinealM:basis==='cover-square-metres'?q.suppliedCoverAreaM2:q.suppliedProfileAreaM2;
+  // The display projection and physical root ledger must describe the same
+  // purchases. Geometry comparisons use the existing mm-scale numeric model,
+  // NOT a tolerance on a commercial pack-count boundary.
+  const agrees=(a:number,b:number)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=Math.max(1e-6,Math.max(Math.abs(a),Math.abs(b))*1e-9);
+  const t=ledger.totals;
+  if(q.newSheetCount!==t.newSheets||!agrees(q.purchasedLinealM,t.purchasedLinealM)||!agrees(q.suppliedCoverAreaM2,t.suppliedCoverAreaM2)||!agrees(q.suppliedProfileAreaM2,t.suppliedPhysicalAreaM2)||!agrees(q.netRoofAreaM2,t.netRoofAreaM2))throw new Error('Displayed purchase quantities disagree with the physical root ledger. Recalculate the selected plan.');
+  const quantity=basis==='lineal-metres'?t.purchasedLinealM:basis==='cover-square-metres'?t.suppliedCoverAreaM2:t.suppliedPhysicalAreaM2;
+  if(!Number.isFinite(quantity)||quantity<=0)throw new Error('A positive finite purchased quantity is required.');
   return {schemaVersion:1,kind:'quotecore-offcut-quantity-proposal',engineVersion:s.engineVersion??'unknown',
     quoteId:draft.roof.quoteId,pageId:draft.roof.pageId,areaScopeId:draft.roof.areaScopeId,sourceRevision:draft.roof.sourceRevision,
     planName:s.layoutLabel || 'Selected plan',
     facesRevision:s.facesRevision,layoutId:s.layoutId??fingerprint(s.placements),basis,unit:basis==='lineal-metres'?'lm':'m2',quantity,
-    netApprovedRoofAreaM2:q.netRoofAreaM2,purchasedLinealM:q.purchasedLinealM,suppliedCoverAreaM2:q.suppliedCoverAreaM2,suppliedProfileAreaM2:q.suppliedProfileAreaM2,
-    newSheets:q.newSheetCount,effectiveCoverMm:s.profile.coverMm,profileWidthMm:s.profile.coverMm+s.profile.leftLapMm+s.profile.rightLapMm,
+    netApprovedRoofAreaM2:t.netRoofAreaM2,purchasedLinealM:t.purchasedLinealM,suppliedCoverAreaM2:t.suppliedCoverAreaM2,suppliedProfileAreaM2:t.suppliedPhysicalAreaM2,
+    newSheets:t.newSheets,effectiveCoverMm:s.profile.coverMm,profileWidthMm:s.profile.coverMm+s.profile.leftLapMm+s.profile.rightLapMm,
     calibrationMmPerSceneUnit:draft.roof.mmPerSceneUnit,pitchByFace:Object.fromEntries(draft.faces.map(f=>[f.id,f.pitchDeg])),
     quantityFingerprint:fingerprint([draft.roof.sourceRevision,s.facesRevision,s.profile,s.settings,s.placements,basis,q.purchaseRows]),
     assumptions:['Current selected page/roof scope only; not other roofs in this quote.','Pitch is already included once in surface blank lengths.',

@@ -1,0 +1,160 @@
+TAP version 13
+# Subtest: raw source, station pixels, written text and calibration reference retained without changing geometry
+ok 1 - raw source, station pixels, written text and calibration reference retained without changing geometry
+  ---
+  duration_ms: 14.480241
+  type: 'test'
+  ...
+# Subtest: projection and actual surface independent, pitch not applied twice
+ok 2 - projection and actual surface independent, pitch not applied twice
+  ---
+  duration_ms: 15.301317
+  type: 'test'
+  ...
+# Subtest: known openings are partial and net not zero when completeness missing
+ok 3 - known openings are partial and net not zero when completeness missing
+  ---
+  duration_ms: 6.351443
+  type: 'test'
+  ...
+# Subtest: zero known openings not a complete zero
+ok 4 - zero known openings not a complete zero
+  ---
+  duration_ms: 4.111771
+  type: 'test'
+  ...
+# Subtest: complete empty openings are a real zero
+ok 5 - complete empty openings are a real zero
+  ---
+  duration_ms: 5.756908
+  type: 'test'
+  ...
+# Subtest: shared ridge captured once, projected vs 3D edge length retained
+ok 6 - shared ridge captured once, projected vs 3D edge length retained
+  ---
+  duration_ms: 9.270879
+  type: 'test'
+  ...
+# Subtest: held contradictory input stays as observation; no candidate areas
+ok 7 - held contradictory input stays as observation; no candidate areas
+  ---
+  duration_ms: 2.646415
+  type: 'test'
+  ...
+# Subtest: ledger is detached and deep-frozen, original data unaffected
+ok 8 - ledger is detached and deep-frozen, original data unaffected
+  ---
+  duration_ms: 1.97257
+  type: 'test'
+  ...
+# Subtest: supersede without deleting prior raw evidence; stale heads rejected
+ok 9 - supersede without deleting prior raw evidence; stale heads rejected
+  ---
+  duration_ms: 12.085005
+  type: 'test'
+  ...
+# Subtest: tampered snapshot or wrong tenant rejected
+ok 10 - tampered snapshot or wrong tenant rejected
+  ---
+  duration_ms: 3.020578
+  type: 'test'
+  ...
+# Subtest: wrong raw source or ambiguous pixel basis rejected
+ok 11 - wrong raw source or ambiguous pixel basis rejected
+  ---
+  duration_ms: 0.539532
+  type: 'test'
+  ...
+# Subtest: serialized chain can be verified using trusted head
+ok 12 - serialized chain can be verified using trusted head
+  ---
+  duration_ms: 2.645303
+  type: 'test'
+  ...
+# Subtest: three independent products, labour and service libraries allowed, never auto-selected
+ok 13 - three independent products, labour and service libraries allowed, never auto-selected
+  ---
+  duration_ms: 5.535114
+  type: 'test'
+  ...
+# Subtest: compatible alternatives from another library remain ambiguous
+ok 14 - compatible alternatives from another library remain ambiguous
+  ---
+  duration_ms: 2.321505
+  type: 'test'
+  ...
+# Subtest: material substitution, mismatched basis, inactive and missing rules are not compatible
+ok 15 - material substitution, mismatched basis, inactive and missing rules are not compatible
+  ---
+  duration_ms: 5.231256
+  type: 'test'
+  ...
+# Subtest: stale library version, catalog epoch, changed requirement or corrected geometry invalidate selection
+ok 16 - stale library version, catalog epoch, changed requirement or corrected geometry invalidate selection
+  ---
+  duration_ms: 9.696469
+  type: 'test'
+  ...
+# Subtest: overall and per-face duplicate coverage rejected, distinct non-overlapping faces accepted
+ok 17 - overall and per-face duplicate coverage rejected, distinct non-overlapping faces accepted
+  ---
+  duration_ms: 3.710146
+  type: 'test'
+  ...
+# Subtest: unknown net measurement cannot be selected
+ok 18 - unknown net measurement cannot be selected
+  ---
+  duration_ms: 3.727823
+  type: 'test'
+  ...
+# Subtest: wrong catalog scope or mixed revisions rejected
+ok 19 - wrong catalog scope or mixed revisions rejected
+  ---
+  duration_ms: 3.117764
+  type: 'test'
+  ...
+# Subtest: duplicate item identity and tampered explicit choice rejected
+ok 20 - duplicate item identity and tampered explicit choice rejected
+  ---
+  duration_ms: 4.056618
+  type: 'test'
+  ...
+# Subtest: catalog ordering immaterial, no rates accepted in metadata contract
+ok 21 - catalog ordering immaterial, no rates accepted in metadata contract
+  ---
+  duration_ms: 3.912531
+  type: 'test'
+  ...
+# Subtest: aggregate edge group overlaps individual edge; never doubles shared ridge
+ok 22 - aggregate edge group overlaps individual edge; never doubles shared ridge
+  ---
+  duration_ms: 3.711959
+  type: 'test'
+  ...
+# Subtest: different material systems can be selected on disjoint faces; item IDs namespaced by library
+ok 23 - different material systems can be selected on disjoint faces; item IDs namespaced by library
+  ---
+  duration_ms: 3.47334
+  type: 'test'
+  ...
+# Subtest: unknown source evidence rejected, product rule unit mismatch held
+ok 24 - unknown source evidence rejected, product rule unit mismatch held
+  ---
+  duration_ms: 3.178296
+  type: 'test'
+  ...
+# Subtest: opening perimeter remains unknown until complete scope
+ok 25 - opening perimeter remains unknown until complete scope
+  ---
+  duration_ms: 4.757933
+  type: 'test'
+  ...
+1..25
+# tests 25
+# suites 0
+# pass 25
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 217.831182

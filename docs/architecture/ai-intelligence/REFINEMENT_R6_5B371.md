@@ -1,0 +1,3 @@
+# R6.5B3.7.1 refinement — native authenticated application boundary
+
+Review candidate only. See `docs/architecture/ai-intelligence/proposals/R6_5B371/INTEGRATION_HANDOFF.md` and `ACCEPTANCE_REGISTER.csv`. The five source targets are represented by `native-mount-review.patch`, with exact before/after identities in `candidate-manifest.json`. This preserves the established staged-overlay convention; previous source and patches are not replaced. New private project evidence is excluded from public source and continuation packages. No production deployment, commercial pricing, external model call or durable write. Real native authentication and app build remain open gates.

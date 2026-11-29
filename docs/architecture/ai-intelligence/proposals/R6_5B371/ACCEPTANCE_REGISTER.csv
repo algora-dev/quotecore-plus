@@ -1,0 +1,17 @@
+Gate,Status,Evidence or next action
+Migration integrity,PASS,11 outer hashes; 281 overlay hashes; 18 previous staged patch identities
+Focused native core,PASS,30 offline tests with simulated ports and strict targeted TypeScript
+Cumulative exact staged candidate,PASS,973 established tests plus 101 additional native and 22 pricing regression assertions; exit 0
+Native route code,IMPLEMENTED,Next page and server adapter; syntax only
+Real authentication and tenant RLS,HOLD,Credentials and isolated database not provided
+Complete native SDK build,HOLD,Offline npm ci ENOTCACHED zwitch
+Native catalogue pagination live,HOLD,Check actual PostgREST limits and RLS visibility
+Real native React browser route,HOLD,Existing isolated workstation browser is not the native route
+Original job attachment and saved takeoff binding,HOLD,Requires live canonical source revision
+Lot 7 source audit,PARTIAL,Private independent catchment vector integration; different cover boundary
+Alternative calculations,CONDITIONAL,Native methods on manually registered geometry and hypothetical rules
+Supplier-specific profile and order quantities,HOLD,No genuine approved supplier setup
+Multi-library and missing-item review,OFFLINE PASS,Existing native engines exercised; no persistence
+Customer association and library creation,HOLD,No durable write workflow added
+Model qualification,HOLD,No live dispatch or blind model trial
+Commercial pricing and production,PROHIBITED,No pricing authorization or deployment

@@ -1,3 +1,4 @@
+import { sumDecimalQuantities } from '@/app/lib/pricing/decimal-quantity';
 import { ProposalError } from './action-domain';
 /** Storage adapter, NOT a pricing formula. The supplied schema/patch_002 use
  * numeric(*,4) for component rates, costs and source measurements. PostgreSQL
@@ -27,4 +28,12 @@ export function storedMeasurement(value: number): number {
     if (rounded <= 0)
         throw new ProposalError('This measurement is too small for the stored precision. Choose a larger span or use the builder.');
     return rounded;
+}
+
+/** Aggregate already-stored quantities; do not silently lose decimal precision. */
+export function sumStoredMeasurements(values: readonly number[]): number {
+    try { return sumDecimalQuantities(values); } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        throw new ProposalError('The combined measurement exceeds supported decimal precision. Review the entries in the builder.');
+    }
 }

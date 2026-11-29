@@ -1,0 +1,1 @@
+Qualification gate self-test passed: synthetic rejected, false-ready detected, cost ledger and split leakage checked.

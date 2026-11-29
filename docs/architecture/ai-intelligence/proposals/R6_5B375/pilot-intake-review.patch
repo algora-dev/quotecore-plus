@@ -1,0 +1,457 @@
+--- /dev/null
++++ b/app/lib/intelligence/quantities/pilot-intake.ts
+@@ -0,0 +1,46 @@
++/** B375: private, bounded original-document admission for the isolated pilot.
++ * Byte identity is not semantic PDF validity, measurement accuracy or native takeoff equivalence. */
++import {createHash} from 'node:crypto';
++import {ensure,hash,id,text} from '../contracts/validation';
++import {MAX_SOURCE_BYTES} from '../contracts/evidence';
++import {digest} from '../policy/approval';
++import type {QuoteScope,ReviewedSnapshot} from './native-mount';
++export const PILOT_FILE_LIMIT=20;
++export const PILOT_PACKET_LIMIT=150*1024*1024;
++export type PilotFile={id:string;companyId:string;quoteId:string;kind:string;name:string;size:number;mime:string;path:string;uploadedAt:string};
++export type IntakeFile={id:string;name:string;size:number;uploadedAt:string};
++export type IntakeView={originals:IntakeFile[];hasPlan:boolean;problem?:string};
++export type VerifiedOriginal={id:string;sha256:string;revision:string;size:number};
++export function checkPilotPath(scope:QuoteScope,path:string,kind:'original'|'plan'){
++ const prefix=`${scope.companyId}/${scope.quoteId}/`;
++ ensure(typeof path==='string'&&path.startsWith(prefix),'pilot file path');
++ const rest=path.slice(prefix.length),ext=kind==='original'?'pdf':'png';
++ ensure(new RegExp(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.${ext}$`,'i').test(rest),'pilot file name');
++}
++export function isOriginalPdf(f:PilotFile){return f.kind==='supporting'&&f.mime==='application/pdf'&&/\.pdf$/i.test(f.name);}
++export function checkIntakeFiles(scope:QuoteScope,files:PilotFile[]){
++ ensure(Array.isArray(files)&&files.length<=PILOT_FILE_LIMIT,'pilot original file count');
++ const ids=new Set<string>(),paths=new Set<string>();let total=0;
++ for(const f of files){ensure(f.companyId===scope.companyId&&f.quoteId===scope.quoteId&&isOriginalPdf(f),'pilot original scope/type');id(f.id,'attachment ID');text(f.name,'attachment name',512);text(f.uploadedAt,'attachment revision',100);ensure(Number.isFinite(Date.parse(f.uploadedAt)),'attachment date');checkPilotPath(scope,f.path,'original');ensure(!ids.has(f.id)&&!paths.has(f.path),'duplicate attachment');ids.add(f.id);paths.add(f.path);ensure(Number.isSafeInteger(f.size)&&f.size>0&&f.size<=MAX_SOURCE_BYTES,'attachment size');total+=f.size;ensure(total<=PILOT_PACKET_LIMIT,'pilot original packet size');}
++ return files;
++}
++export function inspectUpload(bytes:Uint8Array,kind:'original'|'plan',expectedSize:number){
++ ensure(Number.isSafeInteger(expectedSize)&&expectedSize>0&&expectedSize<=MAX_SOURCE_BYTES&&bytes.byteLength===expectedSize,'uploaded byte size');
++ const b=Buffer.from(bytes.buffer,bytes.byteOffset,Math.min(bytes.byteLength,8));
++ ensure(kind==='original'?b.subarray(0,5).toString()==='%PDF-':b.equals(Buffer.from([137,80,78,71,13,10,26,10])),'uploaded file signature');
++ return createHash('sha256').update(bytes).digest('hex');
++}
++export async function verifyOriginals(scope:QuoteScope,files:PilotFile[],read:(file:PilotFile)=>Promise<Uint8Array>):Promise<VerifiedOriginal[]>{
++ const safe=checkIntakeFiles(scope,files);const result:VerifiedOriginal[]=[];
++ for(const f of safe){const sha256=inspectUpload(await read(f),'original',f.size);result.push({id:f.id,sha256,size:f.size,revision:digest({id:f.id,path:f.path,uploadedAt:f.uploadedAt,sha256})});}
++ return result;
++}
++/** Check EVERY source in retained reconstruction history and each declared scan receipt.
++ * Receipt revision labels and saved native takeoff equivalence still need operator verification. */
++export function assertReviewedAttachments(snapshot:ReviewedSnapshot,originals:VerifiedOriginal[]){
++ const sources=snapshot.inputs.ledger.revisions.flatMap(r=>r.binding.sources.map(s=>hash(s.documentHash,'source document hash')));
++ ensure(sources.length>0&&sources.every(h=>originals.some(o=>o.sha256===h)),'original job attachment missing or changed');
++ for(const scan of snapshot.rescanEvidence?.scans??[]){ensure(originals.some(o=>o.id===scan.attachmentId&&o.sha256===scan.attachmentSha256),'scan attachment missing or changed');}
++ return digest([...originals].sort((a,b)=>a.id.localeCompare(b.id)));
++}
++export function pilotReviewMessage():string{return 'The reviewed measurements are not ready or have changed. Your original documents remain attached. Ask the pilot operator to prepare or refresh the measurement evidence, then reload this page. No quantities were approved.';}
+--- a/app/lib/intelligence/quantities/native-mount.ts
++++ b/app/lib/intelligence/quantities/native-mount.ts
+@@ -81,7 +81,7 @@
+  ensure(digest({geometry:current.geometry,rows:current.rows})===digest({geometry:replay.geometry,rows:replay.rows}),'physical reconstruction mismatch');
+  return {...inputs,packet:{scope,epoch:String(native.epoch),complete:true,rows:clone(native.catalog)}};
+ }
+-export type PilotPorts={authorize:()=>Promise<PilotActor>;readJob:(scope:QuoteScope)=>Promise<PilotJob>;readSnapshot:()=>Promise<Uint8Array>;readNative:(scope:QuoteScope)=>Promise<NativeSnapshot>;readArtifact?:ArtifactReader;readSettings?:(scope:QuoteScope,userId:string)=>Promise<unknown>};
++export type PilotPorts={authorize:()=>Promise<PilotActor>;readJob:(scope:QuoteScope)=>Promise<PilotJob>;readSnapshot:()=>Promise<Uint8Array>;readNative:(scope:QuoteScope)=>Promise<NativeSnapshot>;readArtifact?:ArtifactReader;readSettings?:(scope:QuoteScope,userId:string)=>Promise<unknown>;verifyOriginalAttachments?:(scope:QuoteScope,snapshot:ReviewedSnapshot)=>Promise<string>};
+ /** One in-flight pilot per process, including initial render. No cross-process
+  * promise; installer must use an isolated single instance and no concurrent edits. */
+ let busy=false;
+@@ -114,6 +114,7 @@
+    if(settings)ensure(settings.fingerprint===freshSettings.fingerprint,'review settings changed');else settings=freshSettings;
+    const policy=settings.policy;
+    const reviewed=decodeReviewedSnapshot(await ports.readSnapshot(),binding.fileSha256);assertPilotJob(scope,await ports.readJob(scope),reviewed.quoteUpdatedAt);
++   const originalAttachmentStamp=ports.verifyOriginalAttachments?hash(await ports.verifyOriginalAttachments(scope,reviewed),'original attachment stamp'):null;
+    const native=await ports.readNative(scope);const fingerprint=nativeFingerprint(native);
+    ensure(fingerprint===reviewed.nativeFingerprint,'reviewed native inventory changed');
+    // On first capture, independently re-run physical reconstruction and check setup.
+@@ -127,11 +128,11 @@
+     ensure(!request.library||repeatability.artifactBytesVerified,'rescan artifacts required');
+    }
+    assertPilotJob(scope,await ports.readJob(scope),reviewed.quoteUpdatedAt);await guard(s);
+-   return digest({scope,user:actor.userId,permissionRevision:actor.permissionRevision,file:binding.fileSha256,quote:reviewed.quoteUpdatedAt,native:fingerprint,rescanPolicy:policy,settings:freshSettings.fingerprint});
++   return digest({scope,user:actor.userId,permissionRevision:actor.permissionRevision,file:binding.fileSha256,quote:reviewed.quoteUpdatedAt,native:fingerprint,originalAttachmentStamp,rescanPolicy:policy,settings:freshSettings.fingerprint});
+   },readInputs:async s=>{await guard(s);ensure(captured,'snapshot not captured');return clone(captured);}};
+   const review=await runUnifiedReview(scope,host,request);
+   ensure(captured,'snapshot not captured');
+   ensure(settings,'settings not captured');
+-  return {...review,repeatability,settings,investigation:buildRescanInvestigation(scope,captured.ledger,captured.head,repeatability)};
++  return {...review,repeatability,settings,originalAttachmentsVerified:!!ports.verifyOriginalAttachments,investigation:buildRescanInvestigation(scope,captured.ledger,captured.head,repeatability)};
+  }finally{busy=false;}
+ }
+--- /dev/null
++++ b/app/lib/intelligence/quantities/pilot-publication.ts
+@@ -0,0 +1,57 @@
++/** Isolated operator-owned snapshot publication. Never a browser action.
++ * A trusted pointer avoids restarting the app for each reviewed acquisition.
++ * Does not acquire scans, approve measurements, or persist canonical takeoffs. */
++import {createHash,randomUUID} from 'node:crypto';
++import {open,rename,unlink} from 'node:fs/promises';
++import {constants} from 'node:fs';
++import {isAbsolute,join} from 'node:path';
++import {ensure,hash,id,record} from '../contracts/validation';
++import {parseScope,sameScope} from '../contracts/evidence';
++import {decodeReviewedSnapshot,validateReviewedInputs,nativeFingerprint,type PilotBinding,type QuoteScope,type NativeSnapshot,type ReviewedSnapshot} from './native-mount';
++import type {ReviewInputs} from './unified-review';
++import type {RescanEvidence} from './rescan-evidence';
++import {assessRescans} from './rescan-evidence';
++import {assertReviewedAttachments,type VerifiedOriginal} from './pilot-intake';
++import {readPrivateEvidenceArtifact} from './private-evidence-files';
++const POINTER='review-current.json';
++const sha=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex');
++export type ReviewPointer={version:1;scope:QuoteScope;userId:string;snapshotSha256:string};
++export function parseReviewPointer(raw:unknown,binding:PilotBinding):ReviewPointer{
++ const p=record(raw,'review pointer',['version','scope','userId','snapshotSha256']);const scope=parseScope(p.scope);
++ ensure(p.version===1&&scope.kind==='quote'&&sameScope(scope,{kind:'quote',companyId:binding.companyId,quoteId:binding.quoteId})&&id(p.userId,'pointer user')===binding.userId,'review pointer scope/actor');
++ return {version:1,scope,userId:binding.userId,snapshotSha256:hash(p.snapshotSha256,'pointer snapshot hash')};
++}
++export async function readReviewPointer(root:string|undefined,binding:PilotBinding){
++ ensure(root&&isAbsolute(root),'private review publication directory');
++ const f=await open(join(root,POINTER),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
++ try{const stat=await f.stat();ensure(stat.isFile()&&stat.size>0&&stat.size<=4096,'review pointer size');const b=Buffer.alloc(stat.size);let n=0;while(n<b.length){const r=await f.read(b,n,b.length-n,n);ensure(r.bytesRead>0,'review pointer shortened');n+=r.bytesRead;}ensure((await f.read(Buffer.alloc(1),0,1,n)).bytesRead===0,'review pointer grew');return parseReviewPointer(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b)),binding);}finally{await f.close();}
++}
++export async function readPublishedSnapshot(root:string|undefined,binding:PilotBinding,expected:string){
++ const current=await readReviewPointer(root,binding);ensure(current.snapshotSha256===expected,'review publication changed');
++ const bytes=await readPrivateEvidenceArtifact(root,expected,2_000_000);ensure(sha(bytes)===expected,'published snapshot bytes changed');return bytes;
++}
++export type NativePreflight={scope:QuoteScope;quoteUpdatedAt:string;nativeFingerprint:string;native:NativeSnapshot;writeAuthorized:false};
++/** Operator supplies independently reviewed source and native acquisition inputs.
++ * Reuse validation of the real review engine, rather than constructing a permissive envelope. */
++export function prepareReviewedPublication(binding:PilotBinding,preflight:NativePreflight,inputs:Omit<ReviewInputs,'packet'>,originals:VerifiedOriginal[],rescanEvidence?:RescanEvidence){
++ const scope={kind:'quote',companyId:binding.companyId,quoteId:binding.quoteId} as const;
++ ensure(sameScope(scope,parseScope(preflight.scope))&&preflight.writeAuthorized===false&&Number.isFinite(Date.parse(preflight.quoteUpdatedAt)),'native preflight scope/revision');
++ ensure(preflight.nativeFingerprint===nativeFingerprint(preflight.native),'native preflight fingerprint');
++ const snapshot:ReviewedSnapshot={version:rescanEvidence?2:1,quoteUpdatedAt:preflight.quoteUpdatedAt,nativeFingerprint:preflight.nativeFingerprint,inputs,...(rescanEvidence?{rescanEvidence}:{})};
++ const checked=validateReviewedInputs(scope,snapshot,preflight.native);assertReviewedAttachments(snapshot,originals);
++ if(rescanEvidence)assessRescans(scope,checked.ledger,checked.head,rescanEvidence);
++ const bytes=Buffer.from(JSON.stringify(snapshot)+'\n'),snapshotSha256=sha(bytes);decodeReviewedSnapshot(bytes,snapshotSha256);
++ return {bytes,pointer:parseReviewPointer({version:1,scope,userId:binding.userId,snapshotSha256},binding)};
++}
++/** Single trusted operator, local filesystem only. Immutable hash-named content,
++ * atomic pointer replacement. No distributed CAS; no untrusted writers to root. */
++export async function publishReviewedSnapshot(root:string,binding:PilotBinding,prepared:ReturnType<typeof prepareReviewedPublication>){
++ ensure(isAbsolute(root),'private review publication directory');const pointer=parseReviewPointer(prepared.pointer,binding);
++ ensure(sha(prepared.bytes)===pointer.snapshotSha256,'publication bytes changed');decodeReviewedSnapshot(prepared.bytes,pointer.snapshotSha256);
++ const path=join(root,pointer.snapshotSha256);let f;
++ try{f=await open(path,'wx',0o600);}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;const existing=await readPrivateEvidenceArtifact(root,pointer.snapshotSha256,2_000_000);ensure(sha(existing)===pointer.snapshotSha256,'immutable publication conflict');}
++ if(f){try{await f.writeFile(prepared.bytes);await f.sync();}finally{await f.close();}}
++ const tmp=join(root,`.review-${randomUUID()}.tmp`);const handle=await open(tmp,'wx',0o600);try{await handle.writeFile(JSON.stringify(pointer)+'\n');await handle.sync();}finally{await handle.close();}
++ try{await rename(tmp,join(root,POINTER));const dir=await open(root,'r');try{await dir.sync();}finally{await dir.close();}}finally{await unlink(tmp).catch(()=>undefined);}
++ return pointer;
++}
+--- a/app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts
++++ b/app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts
+@@ -10,9 +10,16 @@
+ import {WORKFLOW_SECTIONS} from './contracts';
+ import {readAssistantLibraryCatalog} from './service.server';
+ import {readWorkflowEpoch} from '../workflow-controller/configuration.server';
+-import {ensure} from '../../intelligence/contracts/validation';
++import {ensure,id,text} from '../../intelligence/contracts/validation';
++import {BUCKETS} from '../../storage/buckets';
++import {getSignedUrl} from '../../storage/helpers';
++import {readReviewPointer,readPublishedSnapshot} from '../../intelligence/quantities/pilot-publication';
++import {mintQuoteDocumentUploadUrl} from '../../files/signed-upload';
++import {saveFileMetadata} from '../../files/storage-actions';
++import {MAX_SOURCE_BYTES} from '../../intelligence/contracts/evidence';
++import {assertReviewedAttachments,checkIntakeFiles,checkPilotPath,inspectUpload,verifyOriginals,PILOT_FILE_LIMIT,PILOT_PACKET_LIMIT,type PilotFile,type IntakeView} from '../../intelligence/quantities/pilot-intake';
+ import {digest} from '../../intelligence/policy/approval';
+-import {parsePilotBinding,runAuthenticatedNativeReview,captureAuthorizedNativeState,type NativeSnapshot,type InventoryRow,type PilotJob,type PilotPorts} from '../../intelligence/quantities/native-mount';
++import {parsePilotBinding,runAuthenticatedNativeReview,captureAuthorizedNativeState,type NativeSnapshot,type InventoryRow,type PilotJob,type PilotPorts,type QuoteScope,assertPilotActor,assertPilotJob} from '../../intelligence/quantities/native-mount';
+ /** Explicit server-only file mount. Immutable by hash, bounded, regular file,
+  * no symlink on final path. Installer must mount outside repo/public, read-only. */
+ async function readPrivateSnapshot():Promise<Uint8Array>{
+@@ -53,6 +60,7 @@
+   authorize,
+   readJob:async s=>{const {data,error}=await client.from('quotes').select('id,company_id,status,updated_at,measurement_system').eq('id',s.quoteId).eq('company_id',s.companyId).maybeSingle();ensure(!error&&data,'authorized quote required');return {id:data.id,companyId:data.company_id,status:data.status,updatedAt:data.updated_at,measurementSystem:data.measurement_system} satisfies PilotJob;},
+   readSnapshot:readPrivateSnapshot,
++  verifyOriginalAttachments:async(s,snapshot)=>assertReviewedAttachments(snapshot,await verifyOriginals(s,await readOriginalRows(db,s),f=>downloadBytes(db,f.path,f.size))),
+   ...(process.env.QC_INTELLIGENCE_SETTINGS_SHA256||process.env.QC_INTELLIGENCE_SETTINGS_DIR?{readSettings:async()=>{
+    const expected=process.env.QC_INTELLIGENCE_SETTINGS_SHA256;ensure(expected&&/^[a-f0-9]{64}$/.test(expected),'settings identity');
+    const bytes=await readPrivateEvidenceArtifact(process.env.QC_INTELLIGENCE_SETTINGS_DIR,expected,65536);
+@@ -60,11 +68,15 @@
+   }}:{}),readArtifact:(hash,max)=>readPrivateEvidenceArtifact(process.env.QC_INTELLIGENCE_EVIDENCE_DIR,hash,max),
+   readNative:async s=>{const a=await authorize();const epoch=await readWorkflowEpoch(db,s.companyId);const [catalog,inventory]=await Promise.all([readAssistantLibraryCatalog(db,a),readInventory(db,s.companyId)]);ensure(await readWorkflowEpoch(db,s.companyId)===epoch,'native workflow changed');await authorize();return {epoch,catalog,inventory} satisfies NativeSnapshot;},
+  };
+- return {binding,ports};
++ return {binding,ports,db};
+ }
+ export async function requestNativeQuantityReview(workspaceSlug:string,quoteId:string,payload:unknown){
+  const {binding,ports}=await pilotContext(workspaceSlug,quoteId);
+- return runAuthenticatedNativeReview(binding,workspaceSlug,quoteId,ports,payload,true);
++ const root=process.env.QC_INTELLIGENCE_PUBLICATION_DIR;
++ if(!root)return runAuthenticatedNativeReview(binding,workspaceSlug,quoteId,ports,payload,true);
++ const actor=await ports.authorize();const scope=assertPilotActor(binding,actor,workspaceSlug,quoteId);assertPilotJob(scope,await ports.readJob(scope));
++ const pointer=await readReviewPointer(root,binding);
++ return runAuthenticatedNativeReview({...binding,fileSha256:pointer.snapshotSha256},workspaceSlug,quoteId,{...ports,readSnapshot:()=>readPublishedSnapshot(root,binding,pointer.snapshotSha256)},payload,true);
+ }
+ /** Server-only, operator test harness helper. Not a Next Server Action or route.
+  * Does not read the private snapshot, write records, or return commercial rates.
+@@ -74,3 +86,68 @@
+  return captureAuthorizedNativeState(binding,workspaceSlug,quoteId,ports);
+ }
+ 
++
++/** Intake is independent of the reviewed sidecar, so a new empty job can open.
++ * All entrypoints reuse the exact native pilot authorization and draft gate. */
++async function authorizedIntake(workspaceSlug:string,quoteId:string){
++ const {binding,ports,db}=await pilotContext(workspaceSlug,quoteId);
++ const actor=await ports.authorize();const scope=assertPilotActor(binding,actor,workspaceSlug,quoteId);
++ const check=async()=>{const fresh=await ports.authorize();assertPilotActor(binding,fresh,workspaceSlug,quoteId);ensure(fresh.permissionRevision===actor.permissionRevision,'permissions changed');assertPilotJob(scope,await ports.readJob(scope));};
++ await check();return {db,scope,check};
++}
++async function readOriginalRows(db:SupabaseClient,scope:QuoteScope):Promise<PilotFile[]>{
++ const {data,error,count}=await db.from('quote_files').select('id,company_id,quote_id,file_type,file_name,file_size,mime_type,storage_path,uploaded_at',{count:'exact'}).eq('company_id',scope.companyId).eq('quote_id',scope.quoteId).eq('file_type','supporting').eq('mime_type','application/pdf').order('id').limit(PILOT_FILE_LIMIT+1);
++ ensure(!error&&Array.isArray(data)&&typeof count==='number'&&count===data.length&&count<=PILOT_FILE_LIMIT,'complete original attachment inventory');
++ return checkIntakeFiles(scope,data.map(r=>({id:r.id,companyId:r.company_id,quoteId:r.quote_id,kind:r.file_type,name:r.file_name,size:r.file_size,mime:r.mime_type,path:r.storage_path,uploadedAt:r.uploaded_at})));
++}
++async function readPlanPaths(db:SupabaseClient,scope:QuoteScope){
++ const {data,error}=await db.from('quote_files').select('storage_path').eq('company_id',scope.companyId).eq('quote_id',scope.quoteId).eq('file_type','plan').limit(2);
++ ensure(!error&&Array.isArray(data),'plan attachment inventory');return data.map(r=>r.storage_path as string);
++}
++async function downloadBytes(db:SupabaseClient,path:string,size:number){
++ ensure(Number.isSafeInteger(size)&&size>0&&size<=MAX_SOURCE_BYTES,'source size');
++ const {data,error}=await db.storage.from(BUCKETS.QUOTE_DOCUMENTS).download(path);
++ ensure(!error&&data&&data.size===size,'private attachment unavailable or changed');return new Uint8Array(await data.arrayBuffer());
++}
++export async function getNativePilotIntake(workspaceSlug:string,quoteId:string):Promise<IntakeView>{
++ const {db,scope,check}=await authorizedIntake(workspaceSlug,quoteId);
++ try{const [originals,plans]=await Promise.all([readOriginalRows(db,scope),readPlanPaths(db,scope)]);await check();
++ return {originals:originals.map(({id,name,size,uploadedAt})=>({id,name,size,uploadedAt})),hasPlan:plans.length>0};}
++ catch{await check();return {originals:[],hasPlan:false,problem:'Could not verify the document inventory. Refresh, or ask the pilot operator to check the job attachments and limits.'};}
++}
++/** Mint only the original PDF or initial raster for this exact test job. Native
++ * storage billing and finalization remain authoritative. No provider call. */
++export async function mintNativePilotFile(workspaceSlug:string,quoteId:string,kind:'original'|'plan',name:string,size:number){
++ const {db,scope,check}=await authorizedIntake(workspaceSlug,quoteId);
++ ensure(kind==='original'||kind==='plan','upload kind');text(name,'upload name',512);
++ ensure(Number.isSafeInteger(size)&&size>0&&size<=MAX_SOURCE_BYTES,'upload size');
++ if(kind==='plan'){ensure((await readOriginalRows(db,scope)).length>0,'original PDF required');ensure(!(await readPlanPaths(db,scope)).length,'plan already attached');}
++ else {const files=await readOriginalRows(db,scope);ensure(files.length<PILOT_FILE_LIMIT&&files.reduce((n,f)=>n+f.size,0)+size<=PILOT_PACKET_LIMIT,'original packet limit');}
++ await check();return mintQuoteDocumentUploadUrl({scope:{kind:'quote',quoteId:scope.quoteId},filename:kind==='original'?'original.pdf':'plan.png',contentType:kind==='original'?'application/pdf':'image/png',claimedSize:size});
++}
++export async function finalizeNativePilotFile(workspaceSlug:string,quoteId:string,kind:'original'|'plan',name:string,path:string,size:number){
++ const {db,scope,check}=await authorizedIntake(workspaceSlug,quoteId);
++ ensure(kind==='original'||kind==='plan','upload kind');text(name,'upload name',512);ensure(kind==='original'?/\.pdf$/i.test(name):/\.png$/i.test(name),'upload name extension');checkPilotPath(scope,path,kind);
++ const {data:existing,error}=await db.from('quote_files').select('id,company_id,quote_id,file_type,file_size,mime_type').eq('storage_path',path).maybeSingle();ensure(!error,'file registration check');
++ if(existing)ensure(existing.company_id===scope.companyId&&existing.quote_id===scope.quoteId&&existing.file_type===(kind==='original'?'supporting':'plan')&&existing.file_size===size&&existing.mime_type===(kind==='original'?'application/pdf':'image/png'),'existing file identity');
++ if(kind==='plan'){ensure((await readOriginalRows(db,scope)).length>0,'original PDF required');ensure((await readPlanPaths(db,scope)).every(p=>p===path),'plan already attached');}
++ else {const files=await readOriginalRows(db,scope);ensure(existing||files.length<PILOT_FILE_LIMIT&&files.reduce((n,f)=>n+f.size,0)+size<=PILOT_PACKET_LIMIT,'original packet limit');}
++ const sha256=inspectUpload(await downloadBytes(db,path,size),kind,size);await check();
++ const saved=existing?{id:existing.id}:await saveFileMetadata({companyId:scope.companyId,quoteId:scope.quoteId,fileType:kind==='original'?'supporting':'plan',fileName:name,storagePath:path,fileSize:size,mimeType:kind==='original'?'application/pdf':'image/png'});
++ const registered=kind==='original'?(await readOriginalRows(db,scope)).some(f=>f.id===saved.id&&f.path===path&&f.size===size):(await readPlanPaths(db,scope)).includes(path);ensure(registered,'file registration not confirmed');await check();return {id:saved.id,sha256};
++}
++/** Return a short-lived URL for an exact authorized original. Browser checks
++ * downloaded bytes against the server digest before calling the existing picker. */
++export async function openNativePilotOriginal(workspaceSlug:string,quoteId:string,fileId:string){
++ const {db,scope,check}=await authorizedIntake(workspaceSlug,quoteId);id(fileId,'attachment id');
++ const file=(await readOriginalRows(db,scope)).find(f=>f.id===fileId);ensure(file,'original attachment missing');
++ const sha256=inspectUpload(await downloadBytes(db,file.path,file.size),'original',file.size);
++ await check();const url=await getSignedUrl(BUCKETS.QUOTE_DOCUMENTS,file.path,120);await check();
++ return {url,name:file.name,size:file.size,sha256};
++}
++
++/** Authorized operator-only capture for publication input. No browser action. */
++export async function captureNativePilotSources(workspaceSlug:string,quoteId:string){
++ const {db,scope,check}=await authorizedIntake(workspaceSlug,quoteId);
++ const read=()=>readOriginalRows(db,scope);const before=await read();const sources=await verifyOriginals(scope,before,f=>downloadBytes(db,f.path,f.size));ensure(digest(before)===digest(await read()),'source inventory changed');await check();return sources;
++}
+--- /dev/null
++++ b/app/components/intelligence/PilotJobIntake.tsx
+@@ -0,0 +1,38 @@
++'use client';
++import {useRef,useState} from 'react';
++import {useRouter} from 'next/navigation';
++import {FileUploader} from '../FileUploader';
++import {usePdfPagePicker} from '../PdfPagePicker';
++import {createClient} from '@/app/lib/supabase/client';
++import type {MintUploadResult} from '@/app/lib/files/signed-upload-types';
++import type {IntakeView} from '@/app/lib/intelligence/quantities/pilot-intake';
++import {MAX_SOURCE_BYTES} from '@/app/lib/intelligence/contracts/evidence';
++
++type Kind='original'|'plan';
++type Pending={kind:Kind;name:string;path:string;size:number};
++type Props={initial:IntakeView;reviewReady:boolean;mint:(kind:Kind,name:string,size:number)=>Promise<MintUploadResult>;finalize:(kind:Kind,name:string,path:string,size:number)=>Promise<{id:string;sha256:string}>;openOriginal:(id:string)=>Promise<{url:string;name:string;size:number;sha256:string}>};
++/** All operations are explicit. Existing native upload and PDF picker only;
++ * no fabricated independent scan, provider dispatch, takeoff save or price write. */
++export function PilotJobIntake({initial,reviewReady,mint,finalize,openOriginal}:Props){
++ const router=useRouter(),busyRef=useRef(false),pendingRef=useRef<Pending|null>(null);
++ const [busy,setBusy]=useState(false),[retry,setRetry]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[selected,setSelected]=useState<string|null>(null);
++ const picker=usePdfPagePicker();
++ const finish=async()=>{const p=pendingRef.current;if(!p)throw Error('No upload to finish.');const saved=await finalize(p.kind,p.name,p.path,p.size);pendingRef.current=null;setRetry(false);if(p.kind==='original')setSelected(saved.id);setNotice(p.kind==='original'?'Original PDF attached. Choose its roof plan page below.':'Plan image attached. Original PDF retained separately.');router.refresh();};
++ const upload=async(kind:Kind,file:File)=>{const result=await mint(kind,file.name,file.size);if(!result.ok)throw Error(result.message);const {error:e}=await createClient().storage.from(result.bucket).uploadToSignedUrl(result.storagePath,result.token,file,{contentType:kind==='original'?'application/pdf':'image/png'});if(e)throw Error('Upload did not finish. Check your connection and try again.');pendingRef.current={kind,name:file.name,path:result.storagePath,size:file.size};setRetry(true);await finish();};
++ const run=async(fn:()=>Promise<void>,message:string)=>{if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');setNotice('');try{await fn();}catch{setError(pendingRef.current?'The file was uploaded but registration is not confirmed. Retry registration or refresh to check the saved files.':message);}finally{busyRef.current=false;setBusy(false);}};
++ const uploadOriginal=(file:File)=>run(async()=>{if(pendingRef.current)throw Error('Pending upload');if(!/\.pdf$/i.test(file.name)||file.size<=0||file.size>MAX_SOURCE_BYTES)throw Error('PDF required');await upload('original',file);},'Could not attach the PDF. Check file size, storage allowance and access, then try again.');
++ const choosePage=(fileId:string)=>run(async()=>{if(pendingRef.current)throw Error('Pending upload');const source=await openOriginal(fileId);const response=await fetch(source.url,{cache:'no-store'});if(!response.ok)throw Error('Original unavailable');const bytes=await response.arrayBuffer();const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(bytes.byteLength!==source.size||hash!==source.sha256)throw Error('Original changed');const page=await picker.convertIfNeeded(new File([bytes],source.name,{type:'application/pdf'}));if(!page){setNotice('Page selection cancelled. Your original PDF remains attached.');return;}await upload('plan',page);},'Could not prepare the plan page. The original PDF is still attached. Try another page or ask the pilot operator to check the document.');
++ const chosen=initial.originals.find(f=>f.id===selected)?.id??initial.originals[0]?.id??'';
++ return <section aria-label="Intelligence test job setup" className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
++  <div><h2 className="text-lg font-semibold">Start with your drawings</h2><p className="text-sm text-slate-600">Your original PDF stays private and unchanged. Select the roof plan page for measurement preparation.</p></div>
++  <ol className="grid gap-2 sm:grid-cols-3 text-sm" aria-label="Job progress"><li className="rounded-lg border p-3"><strong>1. Drawings</strong><p>{initial.originals.length?'Original attached':'Upload original PDF'}</p></li><li className="rounded-lg border p-3"><strong>2. Measure</strong><p>{initial.hasPlan?'Plan attached — measurements not confirmed':'Select a plan page'}</p></li><li className="rounded-lg border p-3"><strong>3. Verify & calculate</strong><p>{reviewReady?'Review available — acceptance required':'Waiting for reviewed scan evidence'}</p></li></ol>
++  {initial.problem&&<p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">{initial.problem}</p>}
++  {error&&<p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}{busy&&<p role="status" className="text-sm">Working on your document…</p>}
++  {retry?<div className="flex flex-wrap gap-2"><button type="button" disabled={busy} className="qc-button" data-qc-variant="primary" onClick={()=>void run(finish,'Could not register the existing upload.')}>Retry file registration</button><button type="button" disabled={busy} className="qc-button" data-qc-variant="secondary" onClick={()=>{pendingRef.current=null;setRetry(false);setError('Registration not confirmed. Refreshing the saved files; nothing will be deleted.');router.refresh();}}>Check saved files and start over</button></div>:null}
++  {!initial.problem&&!busy&&!retry&&<FileUploader appearance="v2" accept="application/pdf,.pdf" maxSize={MAX_SOURCE_BYTES} onUpload={uploadOriginal} label={initial.originals.length?'Add another original PDF':'Upload original PDF'} description="PDF, up to 50 MB per file"/>}
++  {initial.originals.length>0&&<div className="space-y-2"><label htmlFor="pilot-original" className="block text-sm font-medium">Original document</label><select id="pilot-original" className="w-full rounded-lg border p-2" disabled={busy||retry} value={chosen} onChange={e=>setSelected(e.target.value)}>{initial.originals.map(f=><option key={f.id} value={f.id}>{f.name} ({(f.size/1048576).toFixed(1)} MB)</option>)}</select>{!initial.hasPlan&&<button type="button" disabled={busy||retry||!chosen} className="qc-button" data-qc-variant="primary" onClick={()=>void choosePage(chosen)}>Choose roof plan page</button>}</div>}
++  {initial.hasPlan&&<div className="space-y-2"><p className="text-sm">A native plan already exists. It will not be overwritten here. Its equivalence to the original PDF still needs verification.</p><p className="rounded-lg bg-amber-50 p-3 text-sm">{reviewReady?"Reviewed evidence is available below.":"Plan prepared. Independent measurement acquisition is not enabled in this candidate. The integration operator must qualify the measurement-only bridge before the end-to-end trial."}</p></div>}
++  <button type="button" disabled={busy||retry} className="qc-button" data-qc-variant="secondary" onClick={()=>router.refresh()}>Refresh job progress</button>
++  {picker.modal}
++ </section>;
++}
+--- a/app/(auth)/[workspaceSlug]/quotes/[id]/intelligence-review/page.tsx
++++ b/app/(auth)/[workspaceSlug]/quotes/[id]/intelligence-review/page.tsx
+@@ -1,20 +1,28 @@
+ import {notFound} from 'next/navigation';
+ import Link from 'next/link';
+ import {UnifiedQuantityReview} from '@/app/components/intelligence/UnifiedQuantityReview';
+-import {requestNativeQuantityReview} from '@/app/lib/smart-assistant/library-workflow/native-review-pilot.server';
++import {PilotJobIntake} from '@/app/components/intelligence/PilotJobIntake';
++import {getNativePilotIntake,requestNativeQuantityReview,mintNativePilotFile,finalizeNativePilotFile,openNativePilotOriginal} from '@/app/lib/smart-assistant/library-workflow/native-review-pilot.server';
+ import type {NativeReviewRequest} from '@/app/lib/intelligence/quantities/native-mount';
++import {pilotReviewMessage,type IntakeView} from '@/app/lib/intelligence/quantities/pilot-intake';
+ type NativeResult=Awaited<ReturnType<typeof requestNativeQuantityReview>>;
+ export const dynamic='force-dynamic';
+ export const runtime='nodejs';
+-/** Experimental direct job route only. No navigation changes, no write actions. */
++/** Authorized empty-job entry, private intake and read-only reviewed evidence.
++ * Missing evidence is a normal state; unauthorized access remains a 404. */
+ export default async function NativeIntelligenceReviewPage({params}:{params:Promise<{workspaceSlug:string;id:string}>}){
+  const {workspaceSlug,id}=await params;
+- let initial:NativeResult;
+- try{initial=await requestNativeQuantityReview(workspaceSlug,id,{});}catch{notFound();}
++ let intake:IntakeView;
++ try{intake=await getNativePilotIntake(workspaceSlug,id);}catch{notFound();}
++ let initial:NativeResult|null=null;
++ if(!intake.problem&&intake.originals.length){try{initial=await requestNativeQuantityReview(workspaceSlug,id,{});}catch{try{intake=await getNativePilotIntake(workspaceSlug,id);}catch{notFound();}}}
+  async function request(choices:NativeReviewRequest):Promise<NativeResult>{
+   'use server';
+-  // Bound IDs are locators, not authority. Re-authenticate and re-read every time.
+   try{return await requestNativeQuantityReview(workspaceSlug,id,choices);}catch{throw new Error('Review unavailable. Reopen the job review with current access and evidence.');}
+  }
+- return <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6"><Link className="text-sm underline" href={`/${workspaceSlug}/quotes/${id}/summary`}>Back to job summary</Link><p className="text-sm text-slate-600">Isolated reviewed snapshot. The original source attachment bytes and saved takeoff equivalence are not verified by this mount.</p><UnifiedQuantityReview key={`${workspaceSlug}:${id}`} initial={initial} request={request}/></main>;
++ async function mint(kind:'original'|'plan',name:string,size:number){'use server';return mintNativePilotFile(workspaceSlug,id,kind,name,size);}
++ async function finalize(kind:'original'|'plan',name:string,path:string,size:number){'use server';return finalizeNativePilotFile(workspaceSlug,id,kind,name,path,size);}
++ async function openOriginal(fileId:string){'use server';return openNativePilotOriginal(workspaceSlug,id,fileId);}
++ const jobHref=`/${workspaceSlug}/quotes/${id}`;
++ return <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6" data-qc-ui="v2"><Link className="text-sm underline" href={`${jobHref}/summary`}>Back to job summary</Link><header><p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Isolated test job · review only</p><h1 className="text-2xl font-semibold">QuoteCore+ Intelligence</h1><p className="text-sm text-slate-600">Upload drawings, prepare the native plan, then review the measured evidence and material options. No commercial approval or pricing is performed here.</p></header><PilotJobIntake key={`${workspaceSlug}:${id}`} initial={intake} reviewReady={!!initial} mint={mint} finalize={finalize} openOriginal={openOriginal}/>{initial?<><p className="text-sm text-slate-600">Original job attachment bytes verified against the reviewed evidence. Saved takeoff equivalence, independent acquisition and absolute accuracy are separate checks.</p><UnifiedQuantityReview key={`${workspaceSlug}:${id}:${initial.view.context}`} initial={initial} request={request}/></>:<section className="rounded-xl border border-slate-200 p-4" aria-label="Measurement review status"><h2 className="font-semibold">Review measurements</h2><p className="text-sm text-slate-600">{intake.problem?'Resolve the document inventory hold before measuring.':intake.originals.length?pilotReviewMessage():'Upload the original drawing to begin. No measurements are available yet.'}</p></section>}</main>;
+ }
+--- a/app/(auth)/[workspaceSlug]/quotes/[id]/summary/page.tsx
++++ b/app/(auth)/[workspaceSlug]/quotes/[id]/summary/page.tsx
+@@ -1,5 +1,6 @@
+ import { redirect } from 'next/navigation';
+ import Link from 'next/link';
++import {parsePilotBinding} from '@/app/lib/intelligence/quantities/native-mount';
+ import { loadQuote, loadQuoteRoofAreas, loadQuoteComponents, loadAllEntriesForQuote } from '../../actions';
+ import {  } from '../../../components/actions';
+ import { computeBuilderSummary } from '@/app/lib/pricing/commercial-summary';
+@@ -84,6 +85,12 @@
+     .select('send_test_tip_seen_at')
+     .eq('id', _profile.id)
+     .maybeSingle();
++  // Only the explicitly bound isolated pilot actor sees the new entry. Route reauthorizes.
++  let showIntelligencePilot = false;
++  try {
++    const pilot = parsePilotBinding(process.env);
++    showIntelligencePilot = !!pilot && pilot.workspaceSlug === workspaceSlug && pilot.quoteId === id && pilot.companyId === quote.company_id && pilot.userId === _profile.id && quote.status === "draft" && quote.measurement_system === "metric";
++  } catch { /* invalid pilot configuration: keep normal job summary unchanged */ }
+   const sendTestTipSeen = !!(_stt as { send_test_tip_seen_at?: string | null } | null)?.send_test_tip_seen_at;
+ 
+   // Load notes for this quote (newest first), joining author name for M-01
+@@ -441,6 +448,7 @@
+                 />
+         ) : null}
+       />
++      {showIntelligencePilot && <div className="mx-3 mb-3 rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-3"><div><strong>QuoteCore+ Intelligence test job</strong><p className="text-sm">Upload drawings and review candidate measurements without commercial approval.</p></div><Link className="qc-button" data-qc-variant="primary" href={`/${workspaceSlug}/quotes/${id}/intelligence-review`}>Open Intelligence</Link></div>}
+       <SummaryTabs key={id}
+         workspaceSlug={workspaceSlug}
+         quoteId={id}
+--- /dev/null
++++ b/tests/convergence/r65b375-intake.test.ts
+@@ -0,0 +1,44 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {createHash} from 'node:crypto';
++import {readFileSync} from 'node:fs';
++import {mkdtemp,rm,writeFile,symlink,unlink} from 'node:fs/promises';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++import {prepareReviewedPublication,publishReviewedSnapshot,readReviewPointer,readPublishedSnapshot,parseReviewPointer} from '../../app/lib/intelligence/quantities/pilot-publication';
++import {setup} from './r65b37-fixture';
++import {digest} from '../../app/lib/intelligence/policy/approval';
++import {assertReviewedAttachments,checkIntakeFiles,checkPilotPath,inspectUpload,verifyOriginals,type PilotFile,type VerifiedOriginal} from '../../app/lib/intelligence/quantities/pilot-intake';
++import {runAuthenticatedNativeReview,nativeFingerprint,type NativeSnapshot,type ReviewedSnapshot,type QuoteScope,type PilotPorts} from '../../app/lib/intelligence/quantities/native-mount';
++const scope={kind:'quote',companyId:'company-a',quoteId:'job-a'} as const;
++const bytes=Buffer.from('%PDF-1.7\nSynthetic bytes, signature test only\n%%EOF\n');
++const file:PilotFile={id:'source-a',companyId:scope.companyId,quoteId:scope.quoteId,kind:'supporting',name:'Drawing.pdf',size:bytes.length,mime:'application/pdf',path:'company-a/job-a/11111111-1111-1111-1111-111111111111.pdf',uploadedAt:'2026-11-29T10:00:00Z'};
++const sha=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex');
++const clone=()=>structuredClone(file);
++function mount(){const {packet,...inputs}=structuredClone(setup().inputs);const updatedAt='2026-11-29T10:00:00Z';const native:NativeSnapshot={epoch:1,catalog:packet.rows,inventory:inputs.setup.items.map(s=>({libraryId:s.name.libraryId,itemId:s.name.itemId,libraryName:s.name.libraryName,itemName:s.name.itemName,libraryRevision:updatedAt,itemRevision:updatedAt,libraryCallName:null,itemCallName:null,unitSystem:'metric',measurementType:'area',quantitySettingsHash:digest('fixture')}))};const snapshot:ReviewedSnapshot={version:1,quoteUpdatedAt:updatedAt,nativeFingerprint:nativeFingerprint(native),inputs};const data=Buffer.from(JSON.stringify(snapshot)),binding={companyId:scope.companyId,userId:'pilot',workspaceSlug:'isolated',quoteId:scope.quoteId,fileSha256:sha(data)};let reads=0;const ports:PilotPorts={authorize:async()=>({...binding,permissionRevision:1}),readJob:async()=>({id:scope.quoteId,companyId:scope.companyId,status:'draft',updatedAt,measurementSystem:'metric'}),readSnapshot:async()=>data,readNative:async()=>{reads++;return native;}};return {snapshot,ports,binding,native,reads:()=>reads,run:(p:unknown={})=>runAuthenticatedNativeReview(binding,binding.workspaceSlug,binding.quoteId,ports,p)};}
++const proofs=(snapshot:ReviewedSnapshot):VerifiedOriginal[]=>snapshot.inputs.ledger.revisions[0].binding.sources.map((s,i)=>({id:'doc-'+i,sha256:s.documentHash,revision:'d'.repeat(64),size:100}));
++test('original byte identity uses exact input and size',()=>{assert.equal(inspectUpload(bytes,'original',bytes.length),sha(bytes));assert.throws(()=>inspectUpload(bytes,'original',bytes.length-1),/size/);});
++test('PNG and PDF signatures cannot be substituted',()=>{const png=Buffer.from([137,80,78,71,13,10,26,10]);assert.equal(inspectUpload(png,'plan',8),sha(png));assert.throws(()=>inspectUpload(png,'original',8),/signature/);assert.throws(()=>inspectUpload(bytes,'plan',bytes.length),/signature/);});
++test('empty or oversized inputs held',()=>{for(const n of [0,-1,NaN,50*1024*1024+1])assert.throws(()=>inspectUpload(bytes,'original',n),/size/);});
++test('path is exact company and quote with native object name',()=>{checkPilotPath(scope,file.path,'original');for(const path of ['company-b/job-a/11111111-1111-1111-1111-111111111111.pdf','company-a/job-b/11111111-1111-1111-1111-111111111111.pdf',file.path.replace('/job-a/','/job-a/../'),file.path.replace('.pdf','.png'),file.path+'?foo','company-a/job-a/'+'-'.repeat(36)+'.pdf'])assert.throws(()=>checkPilotPath(scope,path,'original'));});
++test('foreign file metadata held before any download',async()=>{for(const field of ['companyId','quoteId'] as const){let n=0;await assert.rejects(verifyOriginals(scope,[{...file,[field]:'other'}],async()=>{n++;return bytes;}),/scope/);assert.equal(n,0);}});
++test('non-original file types cannot be treated as source',()=>{for(const f of [{...file,kind:'plan'},{...file,mime:'image/png'},{...file,name:'x.png'}])assert.throws(()=>checkIntakeFiles(scope,[f]),/scope\/type/);});
++test('duplicate row or object path fails inventory',()=>{assert.throws(()=>checkIntakeFiles(scope,[file,clone()]),/duplicate/);assert.throws(()=>checkIntakeFiles(scope,[file,{...file,id:'other'}]),/duplicate/);});
++test('file count and packet size are bounded',()=>{const rows=Array.from({length:21},(_,i)=>({...file,id:'id-'+i,path:file.path.replace('11111111-',i.toString().padStart(8,'0')+'-')}));assert.throws(()=>checkIntakeFiles(scope,rows),/count/);assert.throws(()=>checkIntakeFiles(scope,rows.slice(0,4).map(r=>({...r,size:50*1024*1024}))),/packet size/);});
++test('exact retained source bytes produce stable proof, not quantity approval',async()=>{const first=await verifyOriginals(scope,[file],async()=>bytes);const second=await verifyOriginals(scope,[file],async()=>bytes);assert.deepEqual(first,second);assert.equal(first[0].sha256,sha(bytes));assert.equal(first[0].id,file.id);const changed=await verifyOriginals(scope,[{...file,uploadedAt:'2026-11-29T11:00:00Z'}],async()=>bytes);assert.notEqual(first[0].revision,changed[0].revision);});
++test('read error and mismatched byte length are not treated as empty source',async()=>{await assert.rejects(verifyOriginals(scope,[file],async()=>{throw Error('network');}),/network/);await assert.rejects(verifyOriginals(scope,[file],async()=>bytes.subarray(0,6)),/size/);});
++test('every reviewed source is required, not merely same filename',()=>{const f=mount(),p=proofs(f.snapshot);assertReviewedAttachments(f.snapshot,p);assert.throws(()=>assertReviewedAttachments(f.snapshot,p.slice(1)),/attachment missing or changed/);assert.throws(()=>assertReviewedAttachments(f.snapshot,p.map(x=>({...x,sha256:'f'.repeat(64)}))),/attachment missing or changed/);});
++test('receipt exact row ID and hash checked',()=>{const f=mount(),p=proofs(f.snapshot);f.snapshot.rescanEvidence={version:1,scans:[{scanId:'scan',head:'a'.repeat(64),captureSha256:'a'.repeat(64),attachmentId:p[0].id,attachmentRevision:'r1',attachmentSha256:p[0].sha256,takeoffId:'t',takeoffRevision:'r1',takeoffSha256:'a'.repeat(64)}]};assertReviewedAttachments(f.snapshot,p);assert.throws(()=>assertReviewedAttachments(f.snapshot,p.map(x=>({...x,id:'other-'+x.id}))),/scan attachment/);});
++test('attachment proof order stable, changed metadata invalidates stamp',()=>{const f=mount(),p=proofs(f.snapshot);assert.equal(assertReviewedAttachments(f.snapshot,p),assertReviewedAttachments(f.snapshot,[...p].reverse()));assert.notEqual(assertReviewedAttachments(f.snapshot,p),assertReviewedAttachments(f.snapshot,p.map(x=>({...x,revision:'e'.repeat(64)}))));});
++test('native review checks source before native inventory and rejects absent source',async()=>{const f=mount();f.ports.verifyOriginalAttachments=async()=>{throw Error('original job attachment missing');};await assert.rejects(f.run(),/original job attachment missing/);assert.equal(f.reads(),0);});
++test('verified source rechecked after computation, change holds result',async()=>{const f=mount();let n=0;f.ports.verifyOriginalAttachments=async()=>digest(++n);await assert.rejects(f.run(),/review changed during operation/);assert.equal(n,2);});
++test('verified source stamps invalidate older selections, no write or price',async()=>{const f=mount();let rev=1;f.ports.verifyOriginalAttachments=async()=>digest(rev);const r=await f.run();assert.equal(r.originalAttachmentsVerified,true);assert.equal(r.writeAuthorized,false);assert.equal(r.pricingAuthorized,false);rev++;await assert.rejects(f.run({library:{context:r.view.context,choices:[]}}),/stale unified review/);});
++test('optional offline port never claims verified native attachments',async()=>{const r=await mount().run();assert.equal(r.originalAttachmentsVerified,false);});
++test('private actual PDF bytes oracle when explicitly supplied', {skip:!process.env.QC_PRIVATE_PDF},()=>{const actual=readFileSync(process.env.QC_PRIVATE_PDF!);assert.equal(inspectUpload(actual,'original',actual.length),sha(actual));assert.ok(actual.length<=50*1024*1024);});
++
++const preparedFixture=()=>{const f=mount();const preflight={scope,quoteUpdatedAt:f.snapshot.quoteUpdatedAt,nativeFingerprint:f.snapshot.nativeFingerprint,native:f.native,writeAuthorized:false as const};return {f,preflight,prepared:prepareReviewedPublication(f.binding,preflight,f.snapshot.inputs,proofs(f.snapshot))};};
++test('operator snapshot factory validates native source and produces exact scope-bound bytes',()=>{const {f,preflight,prepared}=preparedFixture();assert.equal(prepared.pointer.snapshotSha256,sha(prepared.bytes));assert.equal(prepared.pointer.userId,f.binding.userId);assert.equal(JSON.parse(prepared.bytes.toString()).version,1);assert.throws(()=>prepareReviewedPublication(f.binding,preflight,f.snapshot.inputs,[]),/attachment missing/);assert.throws(()=>prepareReviewedPublication(f.binding,{...preflight,nativeFingerprint:'0'.repeat(64)},f.snapshot.inputs,proofs(f.snapshot)),/preflight fingerprint/);});
++test('pointer rejects wrong job, user, tenant, unexpected fields and invalid hash',()=>{const {f,prepared}=preparedFixture();for(const p of [{...prepared.pointer,userId:'wrong'},{...prepared.pointer,scope:{...scope,quoteId:'wrong'}},{...prepared.pointer,scope:{...scope,companyId:'wrong'}},{...prepared.pointer,snapshotSha256:'../x'},{...prepared.pointer,approved:true}])assert.throws(()=>parseReviewPointer(p,f.binding));});
++test('private publication is recoverable and idempotent; pointer can advance without restart',async()=>{const root=await mkdtemp(join(tmpdir(),'qc-pilot-'));try{const {f,preflight,prepared}=preparedFixture();await assert.rejects(readReviewPointer(root,f.binding));const a=await publishReviewedSnapshot(root,f.binding,prepared);await publishReviewedSnapshot(root,f.binding,prepared);assert.deepEqual(await readReviewPointer(root,f.binding),a);assert.deepEqual(await readPublishedSnapshot(root,f.binding,a.snapshotSha256),prepared.bytes);const next=prepareReviewedPublication(f.binding,{...preflight,quoteUpdatedAt:'2026-11-29T11:00:00Z'},f.snapshot.inputs,proofs(f.snapshot));await publishReviewedSnapshot(root,f.binding,next);assert.notEqual(next.pointer.snapshotSha256,a.snapshotSha256);await assert.rejects(readPublishedSnapshot(root,f.binding,a.snapshotSha256),/publication changed/);assert.deepEqual(await readPublishedSnapshot(root,f.binding,next.pointer.snapshotSha256),next.bytes);assert.deepEqual(readFileSync(join(root,a.snapshotSha256)),prepared.bytes);}finally{await rm(root,{recursive:true,force:true});}});
++test('tampered content cannot be read or silently republished',async()=>{const root=await mkdtemp(join(tmpdir(),'qc-pilot-'));try{const {f,prepared}=preparedFixture();await publishReviewedSnapshot(root,f.binding,prepared);await writeFile(join(root,prepared.pointer.snapshotSha256),'{}');await assert.rejects(readPublishedSnapshot(root,f.binding,prepared.pointer.snapshotSha256),/bytes changed/);await assert.rejects(publishReviewedSnapshot(root,f.binding,prepared),/immutable publication conflict/);}finally{await rm(root,{recursive:true,force:true});}});
++test('symlink pointer and hash entry fail closed',async()=>{const root=await mkdtemp(join(tmpdir(),'qc-pilot-'));try{const {f,prepared}=preparedFixture();await publishReviewedSnapshot(root,f.binding,prepared);await unlink(join(root,prepared.pointer.snapshotSha256));await writeFile(join(root,'external'),prepared.bytes);await symlink(join(root,'external'),join(root,prepared.pointer.snapshotSha256));await assert.rejects(readPublishedSnapshot(root,f.binding,prepared.pointer.snapshotSha256));await unlink(join(root,'review-current.json'));await writeFile(join(root,'pointer-other'),JSON.stringify(prepared.pointer));await symlink(join(root,'pointer-other'),join(root,'review-current.json'));await assert.rejects(readReviewPointer(root,f.binding));}finally{await rm(root,{recursive:true,force:true});}});
+--- /dev/null
++++ b/scripts/intelligence-pilot/accept-native-intake.cjs
+@@ -0,0 +1,22 @@
++/** Operator smoke test, not a full job qualification. Requires actual isolated app,
++ * existing empty draft, authenticated storage state and privately supplied PDF. */
++const {chromium}=require('@playwright/test');
++const assert=require('node:assert/strict');
++const fs=require('node:fs');
++(async()=>{
++ assert.equal(process.env.QC_PILOT_ISOLATED_CONFIRM,'isolated-test-job');
++ const origin=new URL(process.env.QC_PILOT_ORIGIN);assert(['localhost','127.0.0.1','[::1]'].includes(origin.hostname));assert(['http:','https:'].includes(origin.protocol));assert.equal(origin.pathname,'/');assert(!origin.username&&!origin.password&&!origin.search&&!origin.hash);
++ const {QC_PILOT_WORKSPACE:workspace,QC_PILOT_QUOTE:quote,QC_PILOT_STORAGE_STATE:storageState,QC_PILOT_PDF:pdf}=process.env;
++ assert(/^[\w-]+$/.test(workspace||'')&&/^[\w-]+$/.test(quote||''));assert(storageState&&pdf&&fs.statSync(pdf).isFile());
++ const n=Number(process.env.QC_PILOT_PAGE||1);assert(Number.isSafeInteger(n)&&n>0);
++ const browser=await chromium.launch();try{
++ const context=await browser.newContext({storageState});const page=await context.newPage();const errors=[];page.on('pageerror',()=>errors.push('page error'));
++ const timeout=120000;await page.goto(`${origin.origin}/${workspace}/quotes/${quote}/summary`);await page.getByRole('link',{name:'Open Intelligence'}).click({timeout});
++ const intake=page.getByRole('region',{name:'Intelligence test job setup'});await intake.waitFor({timeout});assert.equal(await intake.getByRole('combobox',{name:'Original document'}).count(),0,'requires empty test job');
++ await intake.locator('input[type=file]').setInputFiles(pdf);await intake.getByRole('combobox',{name:'Original document'}).waitFor({timeout});
++ await intake.getByRole('button',{name:'Choose roof plan page'}).click({timeout});await page.getByRole('button',{name:'Cancel',exact:true}).click({timeout});await intake.getByText('Page selection cancelled.',{exact:false}).waitFor({timeout});
++ await intake.getByRole('button',{name:'Choose roof plan page'}).click({timeout});await page.getByRole('button',{name:`Page ${n}`,exact:true}).click({timeout});await page.getByRole('button',{name:'Use this page'}).click({timeout});
++ await intake.getByText('Plan attached — measurements not confirmed').waitFor({timeout});await page.reload();await intake.getByRole('combobox',{name:'Original document'}).waitFor({timeout});await intake.getByText('Plan attached — measurements not confirmed').waitFor({timeout});assert.equal(await intake.getByRole('link',{name:'Open Digital Takeoff'}).count(),0);assert.equal(errors.length,0);
++ console.log('Native intake smoke passed: entry, original upload, cancel/retry, plan selection and reload. Not scan, RLS, pricing or full-job qualification.');
++ }finally{await browser.close();}
++})().catch(()=>{console.error('Native intake smoke failed; inspect the isolated application locally. No credentials or source contents logged.');process.exitCode=1;});
+--- /dev/null
++++ b/scripts/intelligence-pilot/publish-reviewed-snapshot.ts
+@@ -0,0 +1,16 @@
++/** Explicitly authorized operator only. Inputs are private, acquired and reviewed separately. */
++import {readFile} from 'node:fs/promises';
++import {isAbsolute} from 'node:path';
++import {parsePilotBinding} from '../../app/lib/intelligence/quantities/native-mount';
++import {prepareReviewedPublication,publishReviewedSnapshot} from '../../app/lib/intelligence/quantities/pilot-publication';
++import {ensure} from '../../app/lib/intelligence/contracts/validation';
++async function main(){
++ ensure(process.env.QC_INTELLIGENCE_PUBLISH_CONFIRMED==='true','explicit operator confirmation');
++ const binding=parsePilotBinding(process.env),root=process.env.QC_INTELLIGENCE_PUBLICATION_DIR;
++ ensure(binding&&root&&isAbsolute(root),'private pilot binding/publication directory');
++ const [preflight,inputs,originals,rescans]=process.argv.slice(2);ensure(preflight&&inputs&&originals,'preflight, reviewed inputs, original proofs and optional rescan evidence required');
++ const read=async(p:string)=>{ensure(isAbsolute(p),'absolute private input path');const b=await readFile(p);ensure(b.byteLength<=2_000_000,'private input limit');return JSON.parse(b.toString('utf8'));};
++ const prepared=prepareReviewedPublication(binding,await read(preflight),await read(inputs),await read(originals),rescans?await read(rescans):undefined);
++ await publishReviewedSnapshot(root,binding,prepared);console.log('Reviewed snapshot published for the bound isolated test job. This does not approve measurements or authorize pricing.');
++}
++main().catch(()=>{console.error('Publication held: check authorized native preflight, source proofs and reviewed evidence locally.');process.exitCode=1;});

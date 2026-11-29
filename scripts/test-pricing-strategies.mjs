@@ -7,43 +7,29 @@
 // Run from projects/quotecore-plus:
 //   node scripts/test-pricing-strategies.mjs
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
 
-// Load .env.local just so process.env shape matches other scripts (not used here).
+// Compile the ACTUAL native sources, including their shared decimal primitive.
+// The strict TypeScript regression runner separately checks type correctness.
+// No .env.local, DB, provider or copied pricing formula is needed.
+const require = createRequire(import.meta.url);
+const ts = require('typescript');
+const work = mkdtempSync(join(tmpdir(), 'qc-native-pricing-'));
+let native;
 try {
-  const raw = readFileSync('.env.local', 'utf8');
-  for (const line of raw.split(/\r?\n/)) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/i);
-    if (!m) continue;
-    let v = m[2];
-    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-    if (process.env[m[1]] === undefined) process.env[m[1]] = v;
+  for (const name of ['engine', 'decimal-quantity']) {
+    const source = readFileSync(new URL(`../app/lib/pricing/${name}.ts`, import.meta.url), 'utf8');
+    const out = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }, reportDiagnostics: true });
+    if (out.diagnostics?.some(d => d.category === ts.DiagnosticCategory.Error)) throw new Error(`Cannot transpile native ${name}`);
+    writeFileSync(join(work, `${name}.js`), out.outputText);
   }
-} catch {}
-
-// Import via the tsconfig path alias-free relative path. The engine file is
-// pure TS but uses no Next or supabase imports in this helper, so a transient
-// tsx-free run works via a tiny extract: re-implement the helper here as a
-// reference and assert that the engine's logic matches when imported via a
-// CommonJS-friendly transpile. Cleaner approach: just inline the helper math
-// as the source of truth for this test and confirm shape parity below.
-
-// --- Helper under test (mirror of computeMaterialCostByStrategy) -----------
-function computeMaterialCostByStrategy({ strategy, totalQuantity, materialRate, packPrice, packSize, packCoverageM2 }) {
-  if (totalQuantity <= 0) return 0;
-  switch (strategy) {
-    case 'per_unit':
-      return totalQuantity * materialRate;
-    case 'per_pack_length':
-    case 'per_pack_area':
-    case 'per_pack_volume':
-      if (!packPrice || !packSize || packSize <= 0) return 0;
-      return Math.ceil(totalQuantity / packSize) * packPrice;
-    case 'per_pack_coverage':
-      if (!packPrice || !packCoverageM2 || packCoverageM2 <= 0) return 0;
-      return Math.ceil(totalQuantity / packCoverageM2) * packPrice;
-  }
-}
+  native = require(join(work, 'engine.js'));
+} finally { rmSync(work, { recursive: true, force: true }); }
+const computeMaterialCostByStrategy = args => native.computeMaterialCostByStrategy(args).cost;
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const fail = (msg) => { console.error('FAIL:', msg); process.exit(1); };
@@ -51,7 +37,7 @@ const pass = (msg) => log('PASS:', msg);
 
 let passes = 0;
 function expect(label, actual, expected) {
-  if (Math.abs(actual - expected) > 0.0001) fail(`${label}: expected ${expected}, got ${actual}`);
+  if (!Number.isFinite(actual) || actual !== expected) fail(`${label}: expected ${expected}, got ${actual}`);
   pass(`${label}: ${actual}`);
   passes++;
 }
@@ -122,6 +108,13 @@ expect('per_pack_length: pack_size=0 -> $0 (defensive divide-by-zero guard)',
   computeMaterialCostByStrategy({ strategy: 'per_pack_length', totalQuantity: 10, materialRate: 0, packPrice: 50, packSize: 0, packCoverageM2: null }),
   0);
 
+// Invalid pricing must be distinguished from approved zero pricing, not merely
+// produce the same numeric cost. These assertions directly inspect the engine.
+const example = { strategy: 'per_pack_area', totalQuantity: 0.28, materialRate: 0, packPrice: 100, packSize: 0.04, packCoverageM2: null };
+assert.deepEqual(native.computeMaterialCostByStrategy(example), { cost: 700, packDataMissing: false }); passes++;
+assert.deepEqual(native.computeMaterialCostByStrategy({ ...example, packPrice: null }), { cost: 0, packDataMissing: true }); passes++;
+assert.deepEqual(native.computeMaterialCostByStrategy({ ...example, packPrice: 0 }), { cost: 0, packDataMissing: false }); passes++;
+assert.deepEqual(native.computeMaterialCostByStrategy({ ...example, totalQuantity: 0.2801 }), { cost: 800, packDataMissing: false }); passes++;
 log(`---`);
 log(`All ${passes} pricing strategy assertions passed.`);
 process.exit(0);

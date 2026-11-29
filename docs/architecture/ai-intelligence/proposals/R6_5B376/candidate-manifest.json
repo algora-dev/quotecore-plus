@@ -1,0 +1,74 @@
+{
+  "stage": "R6.5B3.7.6",
+  "patch_sha256": "b6fcee1a33e4f1adb439d5d62c9219af621cca80429f06fd6e43bccc929f845c",
+  "changes": {
+    "app/(auth)/[workspaceSlug]/quotes/[id]/intelligence-review/page.tsx": {
+      "before": "215af043e41b5396529325c6c6b833549a76688b633ca10b9fb9dae47693cb59",
+      "after": "bd237340d35b83e31a1325d804f30a783ec4d75e11285b23b94b5fe9254b84dc"
+    },
+    "app/(auth)/[workspaceSlug]/quotes/[id]/takeoff/actions.ts": {
+      "before": "f8ddac7f1a0a4e5982aec4fbe037cfd97e6c3e8244dae1a9b416c396adc116b6",
+      "after": "91d4eb8ea0c9c25c26e867d0e96bc4c550145b6e0c7e1c1b40eb2c2374c9e170"
+    },
+    "app/(auth)/[workspaceSlug]/quotes/[id]/takeoff/page.tsx": {
+      "before": "a145a43f9b72bc600a257a3c7ff6f575583e2a8f2f07d37e74177f982536f96a",
+      "after": "3e06562054a7af4517bf7ff23c55040321ea74d91e2169b825f436dbe8a027dc"
+    },
+    "app/api/takeoff/ai-scan-v3/route.ts": {
+      "before": "28962975cc03f4b461ac456e077d0b6f52be41078c7f1c5b1895bedb1c15943d",
+      "after": "9ccbc08cff4f2818d3216ff6126dda067297c70ef5441e218e2a1b23b0df678b"
+    },
+    "app/api/takeoff/calibration/route.ts": {
+      "before": "caf42c607dba1d838a3abd2e1e9d43fcd584045b0be39b403cd430b79a04d458",
+      "after": "614a36e7e555a1d3954f5264f9076e9e558bc54a31813e52a8a28efa7937ea0c"
+    },
+    "app/api/takeoff/scan-jobs/route.ts": {
+      "before": "88c5352fd71bb6e2356c1a05b84a8566578b1058d479a0dc70e8d29205a45cd6",
+      "after": "3bc8e88daecd8138f186534f3422f8c0091699195d5ace4243ed158188bea514"
+    },
+    "app/components/PdfPagePicker.tsx": {
+      "before": "54e27e62f5dcf8da4ccc6803a2c4da936a21297539908cc9cb239654f76d0b3b",
+      "after": "42ea54f4f536672dc0985ef81ba8434f55d4ac6e7bce8863cc5b03929f0d1c4f"
+    },
+    "app/components/intelligence/PilotJobIntake.tsx": {
+      "before": "f0aa42998b25d2de483e8d0dc351960f87cfdbaf2157361bf81e5afe8a91fb44",
+      "after": "97a678f6ea6165a50759527d2d0baa1f832548d886de47050eb9611852b07c17"
+    },
+    "app/lib/intelligence/quantities/pilot-intake.ts": {
+      "before": "6c6296e200ba4a0f4c4f9c1343405152266ac6f17a1e7ee5dd428c56ed93f09c",
+      "after": "d24622f96f80524ee590ba12352608977717140bf60b5f11d44f1ea0f5e8ae6b"
+    },
+    "app/lib/intelligence/quantities/pilot-publication.ts": {
+      "before": "586a32f5eb2bf3a20461c784ac58b1c0a9f7503dd5d6937d4ff5322c05273ed8",
+      "after": "237e8d4e97446c8e42ebf20268c99691e90b86cb9fedffb3810aa1021f9f6a76"
+    },
+    "app/lib/intelligence/quantities/pilot-recovery.ts": {
+      "before": null,
+      "after": "ea18eda12c12c28fb70bbe6533a80ada5303742b7a34eedf4de73aad9de344ea"
+    },
+    "app/lib/intelligence/quantities/pilot-takeoff-guard.ts": {
+      "before": null,
+      "after": "334859a2dde7afcfa9991d9de570c2be1929269dcf63a38ec74ceadcff3c13c0"
+    },
+    "app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts": {
+      "before": "cdf27aa438c1ffc78497477124d7df99d4db56ee8d688a5ae299ada548bd4431",
+      "after": "9cbe305787290097321f7a8ebb85f50bcd6f1c48dad4aa301922f34bda5213ec"
+    },
+    "app/lib/takeoff/pdfPageHints.ts": {
+      "before": null,
+      "after": "f019eb095c25878db6950e9fd6bae00869d19822a0fd6a47897172ee0162ed58"
+    },
+    "app/lib/takeoff/pdfPickerSession.ts": {
+      "before": null,
+      "after": "959ba9a825bc700df5fd3c8601f946865c07eba28ab06db76ebfb14fa8beb245"
+    },
+    "tests/convergence/r65b375-intake.test.ts": {
+      "before": "be08f7e6d4115f12af62790051702eda3f7ff8e89f2d3cb1df871278ea47b8c8",
+      "after": "9e6bd4d98a6f32d99b4b1d9203a854cd7eefaedbfc72828dfff3a13cdddc3041"
+    },
+    "tests/convergence/r65b376-hardening.test.ts": {
+      "before": null,
+      "after": "eb60d1ad27e1e92053a441455103d2e62064245129686616e3d40dc98856f775"
+    }
+  }
+}

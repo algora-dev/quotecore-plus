@@ -1,0 +1,57 @@
+{
+  "fixture": "Lot7 existing conditional geometry; synthetic catalog only",
+  "foundation": 156.4082,
+  "roofProjection": 168.6092,
+  "gross": 186.03966821393047,
+  "net": null,
+  "ridge": 21.84,
+  "hip": 22.248763613241806,
+  "valley": 16.05407405892242,
+  "perimeter": 65.89814826725154,
+  "faces": 10,
+  "ledgerRows": 115,
+  "geometryHead": "21e3a035e7e281e002b1d5b349ee46975ccb279d5bdda1a31b393d74434b50e8",
+  "selectedLibraryIds": [
+    "flashings",
+    "installation",
+    "metal-roofing",
+    "site-services"
+  ],
+  "rows": [
+    {
+      "requirement": "cover",
+      "quantity": 186.03966821393047,
+      "basis": "gross-surface",
+      "library": "metal-roofing",
+      "item": "roof",
+      "state": "selected-for-review"
+    },
+    {
+      "requirement": "ridge",
+      "quantity": 21.84,
+      "basis": "physical-length",
+      "library": "flashings",
+      "item": "ridge",
+      "state": "selected-for-review"
+    },
+    {
+      "requirement": "install",
+      "quantity": 186.03966821393047,
+      "basis": "gross-surface",
+      "library": "installation",
+      "item": "fit",
+      "state": "selected-for-review"
+    },
+    {
+      "requirement": "service",
+      "quantity": 186.03966821393047,
+      "basis": "gross-surface",
+      "library": "site-services",
+      "item": "service",
+      "state": "selected-for-review"
+    }
+  ],
+  "quantityApproved": false,
+  "pricingAuthorized": false,
+  "writeAuthorized": false
+}

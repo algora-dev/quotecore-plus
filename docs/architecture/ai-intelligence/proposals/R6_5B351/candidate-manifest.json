@@ -1,0 +1,34 @@
+{
+  "stage": "R6.5B3.5.1",
+  "patch_sha256": "9150157e7a7f81f567a7f47efd77f0ef138dd64cd89491242f2c897ccf86bdbe",
+  "changes": {
+    "app/lib/takeoff/planEvidence.ts": {
+      "before": "ea7dd5453c3c7d9b15878e1e7259e7e6b2212b5bb2d96a341612a05eca331691",
+      "after": "f65c913f3ae5c7a1f8132ef5eef422afb7a6d04bd80546a896a77ef6733186ca"
+    },
+    "app/lib/takeoff/dimensionSourceAssociation.ts": {
+      "before": "2f158172130a23f670d9c418673421ed334a90ded35d0c951f20a4fa6e06bf7e",
+      "after": "c52d20ff0bf5bbf597b2aa37fe96bec5a73fcbea65d3ea8d3516acc21de9adeb"
+    },
+    "app/lib/takeoff/measurementInvestigation.ts": {
+      "before": null,
+      "after": "6a2cb4a7019d7ac16d30da837aa6a68490bed266a74edef906b9e691ee351473"
+    },
+    "app/lib/intelligence/policy/measurement-reasoning.ts": {
+      "before": null,
+      "after": "51c72722703035de7034c1e921f294c1bb0b115c1cb6886b97586196e1c810f8"
+    },
+    "app/components/takeoff/DimensionSourceReview.tsx": {
+      "before": "f0f55c220727992376661623ae2e065b772bae90b96767cbc956ad6114bedd93",
+      "after": "1380507007b026b7af7ceb61d87b9e891716564a20ebbfce0f926a42c1c98de6"
+    },
+    "tests/convergence/r65b35-source-association.test.ts": {
+      "before": "bdf2b0880aa3c914548b447ee8429f66b1fc89907422ff0d5728424d7388c869",
+      "after": "0b3e741b9dcf9a848df02e22aff05620ca5b5bff98325829a511727daeeb8ccc"
+    },
+    "tests/convergence/r65b351-reasoning.test.ts": {
+      "before": null,
+      "after": "df437fcb9c03d94218dd1bea80f5189c5e014b280a5533f70d4a0e0adc650010"
+    }
+  }
+}

@@ -1,0 +1,2 @@
+# START HERE — R6.5B3.7.2
+Read docs/architecture/ai-intelligence/proposals/R6_5B372/INTEGRATION_HANDOFF.md and ACCEPTANCE_REGISTER.csv. Preserved cumulative review source plus staged patch, not deployed. Mandatory 1% rescan tolerance, exact counts, same source/boundary and all-pair checks. Run new cumulative runner. Real native build/auth/independent scans remain unqualified. Keep private project evidence separate; no commercial pricing/production.

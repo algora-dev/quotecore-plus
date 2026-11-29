@@ -1,0 +1,15 @@
+Capability,Status,Evidence_or_gate
+Editable tolerance 0-100 percent,offline implemented,Server parser and exact arithmetic tests; default 1 percent
+Relaxed setting reason and default advisory,offline implemented,Policy included in review stamp and DTO
+Invalid settings and stale choices,offline tested,Native mock ports and context checks
+Exact counts and structural holds,offline tested,No waiver at 100 percent
+Original measurements preserved,offline tested,No changes to ledger engine
+Cross-view dimensions datum heights pixel spans and pitch evidence,offline tested,Additional original-reading comparisons
+Targeted investigation queue,offline tested,Source locators and deterministic grouped tasks
+Native UI editing and reset,implemented syntax checked,Live app browser acceptance pending
+Persistent user company job settings,not implemented,Requires native policy persistence and permissions
+Automatic targeted rescans,not implemented,Requires actual source retrieval and dispatch
+Trusted reference selection and batch supersession,not implemented,Requires independent acquisition and durable audit
+Independent real source catchment parser check,private limited qualification,Not native roof cover qualification
+Actual native authentication and live app,not qualified,Credentials and app dependency build unavailable
+Commercial prices orders production,blocked,All authority flags false

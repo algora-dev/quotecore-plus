@@ -1,0 +1,434 @@
+--- a/app/lib/takeoff/planEvidence.ts
++++ b/app/lib/takeoff/planEvidence.ts
+@@ -35,7 +35,7 @@
+ /** Conservative candidate association: centered, parallel label near exactly
+  * one straight span. Not a dimension-symbol detector. Ambiguity is preserved.
+  * Only explicit units; no country/unit inference or use of printed scale ratio. */
+-export function extractPlanReferences(expected:PlanSource,input:PlanEvidence):PlanExtraction {
++export function extractPlanReferences(expected:PlanSource,input:PlanEvidence,unitByLabel?:ReadonlyMap<string,DistanceUnit>,strictWitnesses=false):PlanExtraction {
+  if(!expected||!input||!sameIdentity(expected.identity,input.identity))return hold('stale_or_wrong_source');
+  if(input.complete!==true)return hold('incomplete_parser_evidence');
+  const {sourceWidth:w,sourceHeight:h,view,labels,segments}=input;
+@@ -48,7 +48,7 @@
+  const diagnostics:string[]=[];const references:ReferenceProposal[]=[];let witnessChecks=0,pairChecks=0;
+  const spans=segments.filter(s=>inside(s.p1,view)&&inside(s.p2,view)).map(s=>({...s,length:distance(s.p1,s.p2),segmentIds:[s.id]})).filter(s=>s.length*scale>=20);
+  for(const l of labels.filter(l=>inside(l.center,view))){
+-  const parsed=parseDistanceSuggestion(l.text,null);if(!parsed||!Number.isFinite(parsed.distance)||parsed.distance<=0)continue;
++  const parsed=parseDistanceSuggestion(l.text,unitByLabel?.get(l.id)??null);if(!parsed||!Number.isFinite(parsed.distance)||parsed.distance<=0)continue;
+   const dn=Math.hypot(l.direction.x,l.direction.y);
+   const matches=spans.filter(s=>{if(s.length*scale<40)return false;const dx=s.p2.x-s.p1.x,dy=s.p2.y-s.p1.y,ux=dx/s.length,uy=dy/s.length;const vx=l.center.x-s.p1.x,vy=l.center.y-s.p1.y;const along=vx*ux+vy*uy,off=Math.abs(vx*uy-vy*ux);return Math.abs((ux*l.direction.x+uy*l.direction.y)/dn)>=0.985&&Math.abs(along/s.length-0.5)<=0.15&&off*scale<=Math.min(24,s.length*scale*0.15);});
+   // Some CAD dimension lines are interrupted around their printed label.
+@@ -78,7 +78,7 @@
+   // endpoint marks, and retain the association as a proposal even then.
+   const witnesses=(p:Point)=>segments.filter(t=>{witnessChecks++;if(s.segmentIds.includes(t.id)||!inside(t.p1,view)||!inside(t.p2,view))return false;const len=distance(t.p1,t.p2);if(len*scale<2||len*scale>32)return false;const tx=t.p2.x-t.p1.x,ty=t.p2.y-t.p1.y;const cross=Math.abs((s.p2.x-s.p1.x)*ty-(s.p2.y-s.p1.y)*tx)/(len*s.length);const u=((p.x-t.p1.x)*tx+(p.y-t.p1.y)*ty)/(len*len);const closest={x:t.p1.x+Math.max(0,Math.min(1,u))*tx,y:t.p1.y+Math.max(0,Math.min(1,u))*ty};return cross>=0.5&&distance(closest,p)*scale<=2;});
+   if(witnessChecks+2*segments.length>500_000)return hold('extraction_budget_exceeded');
+-  const byId=(a:PlanSegment,b:PlanSegment)=>a.id<b.id?-1:a.id>b.id?1:0;const first=witnesses(s.p1).sort(byId),second=witnesses(s.p2).sort(byId);const a=first.find(a=>second.length>1||second.length===1&&a.id!==second[0].id);const b=a&&second.find(b=>b.id!==a.id);if(!a||!b){diagnostics.push(`${l.id}:missing_endpoint_marks`);continue;}
++  const byId=(a:PlanSegment,b:PlanSegment)=>a.id<b.id?-1:a.id>b.id?1:0;const first=witnesses(s.p1).sort(byId),second=witnesses(s.p2).sort(byId);if(strictWitnesses&&(first.length!==1||second.length!==1)){diagnostics.push(`${l.id}:${first.length&&second.length?'ambiguous_endpoint_marks':'missing_endpoint_marks'}`);continue;}const a=first.find(a=>second.length>1||second.length===1&&a.id!==second[0].id);const b=a&&second.find(b=>b.id!==a.id);if(!a||!b){diagnostics.push(`${l.id}:missing_endpoint_marks`);continue;}
+   references.push({id:`${l.id.length}:${l.id}:${s.id}`,labelId:l.id,segmentId:s.id,label:l.text,sceneP1:applyAffine(mapped.transform,s.p1),sceneP2:applyAffine(mapped.transform,s.p2),confirmedDistance:parsed.distance,confirmedUnit:parsed.unit,sourceLabelCenter:{...l.center},endpointWitnessIds:[a.id,b.id],segmentIds:s.segmentIds});
+  }
+  const counts=new Map<string,number>();for(const r of references)for(const id of r.segmentIds??[r.segmentId])counts.set(id,(counts.get(id)??0)+1);
+--- /dev/null
++++ b/app/lib/takeoff/dimensionSourceAssociation.ts
+@@ -0,0 +1,100 @@
++/** R6.5B3.5. Read-only PDF evidence -> dimension constraints. The expected
++ * registry is supplied by a trusted, authorized loader after human/independent
++ * review of view scope, topology and semantic station registration. This is
++ * deterministic association, not proof that a drawing or registration is true. */
++import {bindPdfCapture,type PdfCapture,type PdfViewport} from './pdfPlanVectors';
++import {extractPlanReferences,type Box,type PlanSource,type ReferenceProposal} from './planEvidence';
++import {normaliseUnitWord,parseDistanceSuggestion} from './calibrationCandidates';
++import {reconstructDimensionGeometry,type Binding,type Dimension,type ReconstructionInput,type Result,type Citation} from './dimensionGeometry';
++import type {DistanceUnit,Point} from './calibrationTypes';
++type Axis='x'|'y';
++export type Registration={localAxis:Axis;physicalAxis:Axis;stations:{id:string;pixel:number}[]};
++export type Zone={id:string;box:Box;registration:Registration[];labels:{id:string;raw:string}[]};
++export type SourceRegistration={sourceId:string;sourceRevision:string;source:PlanSource;rasterSha256:string;viewport:PdfViewport;zones:Zone[];unitNoteLabelId?:string};
++export type AssociationBinding={geometry:Binding;topology:Omit<ReconstructionInput,'dimensions'>;registrations:SourceRegistration[]};
++export type AssociationInput={captures:{sourceId:string;capture:PdfCapture}[]};
++export type AssociationRow={sourceId:string;zoneId:string;labelId:string;raw:string;center:Point;status:'associated'|'held'|'conflicting';reason?:string;dimension?:Dimension;endpoints?:[Point,Point];segmentIds?:readonly string[];witnessIds?:readonly [string,string]};
++export type AssociationSource={sourceId:string;sourceRevision:string;documentHash:string;pageIndex:number;viewId:string;pageId:string;imageRevision:string;rasterSha256:string;sourceWidth:number;sourceHeight:number};
++export type AssociationResult={planId:string;sources:AssociationSource[];state:'held'|'reconstructed';revision:string;rows:AssociationRow[];findings:{code:string;sourceId?:string;zoneId?:string;labelId?:string}[];geometry:Result|null;writeAuthorized:false;quantityApproved:false};
++const id=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(s)&&!['constructor','prototype'].includes(s);
++const axes:Axis[]=['x','y'];
++const finite=(x:unknown):x is number=>typeof x==='number'&&Number.isFinite(x);
++const inside=(p:Point,b:Box)=>p.x>=b.x&&p.x<=b.x+b.width&&p.y>=b.y&&p.y<=b.y+b.height;
++const boxValid=(b:Box,w:number,h:number)=>b&&[b.x,b.y,b.width,b.height].every(finite)&&b.x>=0&&b.y>=0&&b.width>0&&b.height>0&&b.x+b.width<=w&&b.y+b.height<=h;
++const sameViewport=(a:PdfViewport,b:PdfViewport)=>a&&b&&a.width===b.width&&a.height===b.height&&a.transform?.length===6&&b.transform?.length===6&&a.transform.every((n,i)=>finite(n)&&n===b.transform[i]);
++const noteUnit=(s:string):DistanceUnit|null=>{const m=s.trim().match(/^all dimensions (?:are )?in (mm|cm|m|millimetres|millimeters|centimetres|centimeters|metres|meters|feet|inches|ft|in)\.?$/i);return m?normaliseUnitWord(m[1]):null;};
++const cite=(sourceId:string,labelId:string,raw:string):Citation=>({sourceId,locator:`pdf-label:${labelId}`,raw});
++export function associatePhysicalDimensions(expected:AssociationBinding,input:AssociationInput):AssociationResult{
++ const out:AssociationResult={planId:expected?.geometry?.planId??'',sources:[],state:'held',revision:expected?.geometry?.revision??'',rows:[],findings:[],geometry:null,writeAuthorized:false,quantityApproved:false};
++ const issue=(code:string,sourceId?:string,zoneId?:string,labelId?:string)=>out.findings.push({code,sourceId,zoneId,labelId});
++ try{
++ const g=expected.geometry,template=expected.topology,regs=expected.registrations;
++ if(!g||!template||!Array.isArray(regs)||!Array.isArray(input.captures)||regs.length<1||regs.length>16||input.captures.length!==regs.length||new Set(regs.map(r=>r.sourceId)).size!==regs.length||new Set(input.captures.map(c=>c.sourceId)).size!==regs.length||!regs.some(r=>r.sourceId===g.planId)||Object.prototype.hasOwnProperty.call(template,'dimensions')){issue('invalid_association_scope');return out;}
++ // No dimension constraints from unreviewed sources and no silent revision selection.
++ if(g.revision!==template.revision||g.planId!==template.planId||g.rasterSha256!==template.rasterSha256||g.sourceWidth!==template.sourceWidth||g.sourceHeight!==template.sourceHeight||JSON.stringify(g.sources)!==JSON.stringify(template.sources)){issue('stale_geometry_binding');return out;}
++ const dimensions:Dimension[]=[];let zoneCount=0;
++ for(const reg of regs){
++  const sid=reg.sourceId,src=g.sources.find(s=>s.id===sid),p=reg.source,c=input.captures.find(c=>c.sourceId===sid)?.capture;
++  if(!id(sid)||!src||!p||!c||src.documentHash!==p.identity.documentHash||src.pageIndex!==p.identity.pageIndex||src.viewId!==p.identity.viewId||src.revision!==reg.sourceRevision||!sameViewport(reg.viewport,c.viewport)||!boxValid(p.view,p.sourceWidth,p.sourceHeight)||!Array.isArray(reg.zones)||!reg.zones.length||reg.zones.length>16||new Set(reg.zones.map(z=>z.id)).size!==reg.zones.length||(sid===g.planId&&(reg.rasterSha256!==g.rasterSha256||p.sourceWidth!==g.sourceWidth||p.sourceHeight!==g.sourceHeight))){issue('source_registration_mismatch',sid);continue;}
++  zoneCount+=reg.zones.length;if(zoneCount>32){issue('association_budget_exceeded');return out;}
++  const bound=bindPdfCapture(c,p,reg.rasterSha256);if(bound.state==='held'){issue(bound.reason,sid);continue;}
++  out.sources.push({sourceId:sid,sourceRevision:reg.sourceRevision,documentHash:src.documentHash,pageIndex:src.pageIndex,viewId:src.viewId,pageId:p.identity.pageId,imageRevision:p.identity.imageRevision,rasterSha256:reg.rasterSha256,sourceWidth:p.sourceWidth,sourceHeight:p.sourceHeight});
++  const ev=bound.evidence;const labels=ev.labels;
++  if(!labels.every(l=>l&&id(l.id)&&typeof l.text==='string'&&l.text.length<=128&&l.center&&finite(l.center.x)&&finite(l.center.y))||new Set(labels.map(l=>l.id)).size!==labels.length){issue('invalid_label_registry',sid);continue;}
++  // A note is applicable only when explicitly selected from this exact view.
++  // Contradictory recognized notes anywhere in the reviewed view hold the source.
++  const notes=labels.filter(l=>inside(l.center,p.view)&&noteUnit(l.text));
++  const unitLabel=notes.find(l=>l.id===reg.unitNoteLabelId),unit=unitLabel?noteUnit(unitLabel.text):null;
++  if((reg.unitNoteLabelId&&!unitLabel)||new Set(notes.map(l=>noteUnit(l.text))).size>1){issue('unit_note_conflict_or_missing',sid);continue;}
++  const consumedLabels=new Set<string>(),consumedSegments=new Set<string>();
++  for(const z of reg.zones){
++   if(!id(z.id)||!boxValid(z.box,p.sourceWidth,p.sourceHeight)||!inside({x:z.box.x,y:z.box.y},p.view)||!inside({x:z.box.x+z.box.width,y:z.box.y+z.box.height},p.view)||!Array.isArray(z.labels)||!z.labels.length||z.labels.length>500||!z.labels.every(l=>id(l.id)&&typeof l.raw==='string'&&l.raw.length<=128)||new Set(z.labels.map(l=>l.id)).size!==z.labels.length||!Array.isArray(z.registration)||z.registration.length<1||z.registration.length>2||new Set(z.registration.map(r=>r.localAxis)).size!==z.registration.length||new Set(z.registration.map(r=>r.physicalAxis)).size!==z.registration.length){issue('invalid_dimension_zone',sid,z.id);continue;}
++   const validRegistration=z.registration.every(r=>axes.includes(r.localAxis)&&axes.includes(r.physicalAxis)&&Array.isArray(r.stations)&&r.stations.length>=2&&r.stations.length<=64&&new Set(r.stations.map(s=>s.id)).size===r.stations.length&&new Set(r.stations.map(s=>s.pixel)).size===r.stations.length&&r.stations.every(s=>id(s.id)&&finite(s.pixel)&&s.pixel>=0&&s.pixel<=(r.localAxis==='x'?p.sourceWidth:p.sourceHeight)&&template.stations[r.physicalAxis].some(t=>t.id===s.id&&(sid!==g.planId||r.localAxis===r.physicalAxis&&t.pixel===s.pixel))));
++   if(!validRegistration||z.registration.some(r=>{
++    const sorted=[...r.stations].sort((a,b)=>a.pixel-b.pixel).map(s=>template.stations[r.physicalAxis].find(t=>t.id===s.id)!.pixel);
++    return !sorted.every((p,i)=>i===0||p>sorted[i-1])&&!sorted.every((p,i)=>i===0||p<sorted[i-1]);
++   })){issue('invalid_station_registration',sid,z.id);continue;}
++   const selected=labels.filter(l=>inside(l.center,z.box));if(!selected.length){issue('empty_dimension_zone',sid,z.id);continue;}
++   if(selected.length!==z.labels.length||selected.some(l=>!z.labels.some(e=>e.id===l.id&&e.raw===l.text))){issue('dimension_label_inventory_mismatch',sid,z.id);continue;}
++   if(selected.some(l=>consumedLabels.has(l.id))){issue('overlapping_label_zones',sid,z.id);continue;}selected.forEach(l=>consumedLabels.add(l.id));
++   const units=new Map<string,DistanceUnit>();
++   for(const l of selected)if(!parseDistanceSuggestion(l.text,null)&&unit&&parseDistanceSuggestion(l.text,unit))units.set(l.id,unit);
++   // Existing native span and endpoint-mark recognition; full segment set is
++   // validated but only geometry entirely inside the dimension zone is eligible.
++   const zoneSource={...p,view:z.box};const extraction=extractPlanReferences(zoneSource,{...ev,view:z.box,labels:selected},units,true);
++   if(extraction.state==='held'){issue(extraction.reason,sid,z.id);continue;}
++   const scale=extraction.scene.sourceToScene[0];
++   const point=(p:Point)=>({x:p.x/scale,y:p.y/scale});
++   const match=(r:ReferenceProposal):{reg:Registration;from:string;to:string;ends:[Point,Point]}|null=>{
++    const ends:[Point,Point]=[point(r.sceneP1),point(r.sceneP2)];const [a,b]=ends,dx=b.x-a.x,dy=b.y-a.y;
++    // Endpoint projection is not a physical scale. Tolerance is fixed at two
++    // native scene pixels; no nearest-neighbour choice when multiple fit.
++    const axis:Axis=Math.abs(dx)>=Math.abs(dy)?'x':'y';if(Math.abs(axis==='x'?dy:dx)*scale>0.5)return null;
++    const reg=z.registration.find(r=>r.localAxis===axis);if(!reg)return null;
++    const aMatches=reg.stations.filter(s=>Math.abs(s.pixel-a[axis])*scale<=2),bMatches=reg.stations.filter(s=>Math.abs(s.pixel-b[axis])*scale<=2);
++    return aMatches.length===1&&bMatches.length===1&&aMatches[0].id!==bMatches[0].id?{reg,from:aMatches[0].id,to:bMatches[0].id,ends}:null;
++   };
++   for(const l of selected){
++    const row:AssociationRow={sourceId:sid,zoneId:z.id,labelId:l.id,raw:l.text,center:l.center,status:'held'};out.rows.push(row);
++    const fail=(reason:string)=>{row.reason=reason;issue(reason,sid,z.id,l.id);};
++    const refs=extraction.references.filter(r=>r.labelId===l.id);if(refs.length!==1){fail(extraction.diagnostics.find(d=>d.startsWith(l.id+':'))?.slice(l.id.length+1)??'unreadable_or_missing_dimension');continue;}
++    const ref=refs[0];row.endpoints=[point(ref.sceneP1),point(ref.sceneP2)];row.segmentIds=ref.segmentIds;row.witnessIds=ref.endpointWitnessIds;
++    if(!ref.segmentIds?.length||!ref.endpointWitnessIds||ref.segmentIds.some(s=>consumedSegments.has(s))){fail('shared_or_missing_span_evidence');continue;}
++    const m=match(ref);if(!m){fail('ambiguous_or_unregistered_station');continue;}
++    const d:Dimension={id:`d${dimensions.length}`,axis:m.reg.physicalAxis,from:m.from,to:m.to,text:l.text,cite:cite(sid,l.id,l.text)};
++    if(units.has(l.id)&&unitLabel&&unit){d.unitNote=unit;d.unitEvidence=cite(sid,unitLabel.id,unitLabel.text);}
++    ref.segmentIds.forEach(s=>consumedSegments.add(s));dimensions.push(d);row.dimension=d;row.status='associated';
++   }
++  }
++ }
++ if(out.findings.length||!dimensions.length)return out;
++ const result=reconstructDimensionGeometry(g,{...template,dimensions});out.geometry=result;
++ if(result.state==='held'){
++  // The violated equation is not necessarily the erroneous dimension. Mark
++  // the entire affected axis rather than blame or discard one observation.
++  for(const axis of axes)if(result.findings.some(f=>f.code===`dimension_${axis}_conflict`))for(const row of out.rows)if(row.dimension?.axis===axis){row.status='conflicting';row.reason='axis_conflict_in_chain';}
++  issue('physical_constraint_conflict_or_incomplete');return out;
++ }
++ out.state='reconstructed';return out;
++ }catch{issue('invalid_association_input');return out;}
++}
+--- a/app/components/takeoff/MeasurementEvidenceReview.tsx
++++ b/app/components/takeoff/MeasurementEvidenceReview.tsx
+@@ -1,5 +1,8 @@
+ 'use client';
+ import {useEffect,useMemo,useState} from 'react';
++import {DimensionSourceReview,associationMatchesReview} from './DimensionSourceReview';
++import type {AssociationResult} from '../../lib/takeoff/dimensionSourceAssociation';
++type SourceReview={result:AssociationResult;expectedRevision:string};
+ import {DimensionGeometryReview} from './DimensionGeometryReview';
+ import type {Result as DimensionGeometryResult} from '../../lib/takeoff/dimensionGeometry';
+ type PhysicalReview={result:DimensionGeometryResult;expectedRevision:string};
+@@ -10,11 +13,11 @@
+ /** Mount inside existing takeoff/assistant review surface. Source blob must be
+  * the exact normalized raster loaded through native authorized page reader.
+  * Read only; corrections use existing calibration and precision edit workflows. */
+-export function MeasurementEvidenceReview({review,sourceBlob,physical}:{review:MeasurementReview;sourceBlob:Blob|null;physical?:PhysicalReview}){
++export function MeasurementEvidenceReview({review,sourceBlob,physical,association}:{review:MeasurementReview;sourceBlob:Blob|null;physical?:PhysicalReview;association?:SourceReview}){
+  if(review.state==='held')return <p role="status">Measurement review unavailable: {reviewReason(review.reason)}</p>;
+- return <Evidence key={JSON.stringify([review.frame.quoteId,review.frame.scene.pageId,review.frame.scene.imageRevision,review.frame.scene.frameKey,review.frame.rasterSha256,review.frame.viewId,review.frame.calibrationRevision,review.frame.scanRevision,review.frame.geometryEvidenceRevision,review.frame.componentEvidenceRevision])} review={review} sourceBlob={sourceBlob} physical={physical}/>;
++ return <Evidence key={JSON.stringify([review.frame.quoteId,review.frame.scene.pageId,review.frame.scene.imageRevision,review.frame.scene.frameKey,review.frame.rasterSha256,review.frame.viewId,review.frame.calibrationRevision,review.frame.scanRevision,review.frame.geometryEvidenceRevision,review.frame.componentEvidenceRevision])} review={review} sourceBlob={sourceBlob} physical={physical} association={association}/>;
+ }
+-function Evidence({review,sourceBlob,physical}:{review:ReviewDocument;sourceBlob:Blob|null;physical?:PhysicalReview}){
++function Evidence({review,sourceBlob,physical,association}:{review:ReviewDocument;sourceBlob:Blob|null;physical?:PhysicalReview;association?:SourceReview}){
+  const {sourceWidth:w,sourceHeight:h}=review.frame.scene;
+  const [loaded,setLoaded]=useState<{blob:Blob;url:string}|null>(null),[error,setError]=useState('');
+  const [layer,setLayer]=useState<ReviewLayer>('calibration'),[mode,setMode]=useState<'compare'|'original'|'marked'>('compare'),[focus,setFocus]=useState<string|null>(null),[opacity,setOpacity]=useState(100),[coverageFocus,setCoverageFocus]=useState<CoverageKind|null>(null),[componentFocus,setComponentFocus]=useState<ComponentIssue|null>(null);
+@@ -60,6 +63,7 @@
+     <p>Amber = missing, red = extra, purple = duplicate, cyan = possible classification discrepancy, pink = unclassified. Same-position lines on separate physical levels are not duplicates. No automatic correction or deduction.</p>
+    </>}
+   </div>
+-  {physical&&<DimensionGeometryReview result={physical.result} expectedRevision={physical.expectedRevision} review={review} sourceUrl={src??null}/>}
++  {association&&<DimensionSourceReview result={association.result} expectedRevision={association.expectedRevision} review={review} sourceUrl={src??null}/>}
++  {association?association.result.state==='reconstructed'&&association.result.geometry&&associationMatchesReview(association.result,review,association.expectedRevision)&&<DimensionGeometryReview result={association.result.geometry} expectedRevision={association.expectedRevision} review={review} sourceUrl={src??null}/>:physical&&<DimensionGeometryReview result={physical.result} expectedRevision={physical.expectedRevision} review={review} sourceUrl={src??null}/>}
+  </section>;
+ }
+--- /dev/null
++++ b/app/components/takeoff/DimensionSourceReview.tsx
+@@ -0,0 +1,45 @@
++'use client';
++import {useState} from 'react';
++import type {AssociationResult,AssociationRow} from '../../lib/takeoff/dimensionSourceAssociation';
++import type {ReviewDocument} from '../../lib/takeoff/measurementReviewDisplay';
++import {reviewReason} from '../../lib/takeoff/measurementReviewDisplay';
++const actions:Record<string,string>={
++ dimension_label_inventory_mismatch:'Compare the reviewed label inventory against the original drawing; recover missing text or inspect unexpected text.',
++ unreadable_or_missing_dimension:'Inspect the raw dimension text and units; recover fragments from the original PDF or an independently verified crop.',
++ missing_endpoint_marks:'Inspect the full dimension span and both endpoint marks on the original drawing.',
++ ambiguous_endpoint_marks:'Inspect overlapping or duplicate marks; do not choose a witness automatically.',
++ ambiguous_span:'Inspect competing source spans and their endpoint marks.',
++ ambiguous_or_unregistered_station:'Verify which physical station each endpoint refers to; do not snap to a nearest station.',
++ axis_conflict_in_chain:'Review all dimensions on this physical axis across the current plan and section; no single observation has been identified as wrong.',
++ physical_constraint_conflict_or_incomplete:'Inspect the physical constraint findings and all related dimensions. Do not average conflicting values.',
++ unit_note_conflict_or_missing:'Verify the applicable written unit note and any explicit unit exceptions.',
++ source_registration_mismatch:'Reload and verify the correct document, revision, viewport and registered view.',
++ pdf_capture_binding_mismatch:'Reload the exact original PDF and matching raster revision.',
++};
++const rowKey=(r:AssociationRow)=>JSON.stringify([r.sourceId,r.zoneId,r.labelId]);
++export function associationMatchesReview(result:AssociationResult,review:ReviewDocument,expectedRevision:string){
++ const src=result.sources.find(s=>s.sourceId===result.planId),f=review.frame;
++ return result.revision===expectedRevision&&!!src&&src.rasterSha256===f.rasterSha256&&src.viewId===f.viewId&&src.pageId===f.scene.pageId&&src.imageRevision===f.scene.imageRevision&&src.sourceWidth===f.scene.sourceWidth&&src.sourceHeight===f.scene.sourceHeight;
++}
++/** Original plan pixels only. Cross-view source rows are shown as text until
++ * an independently authorized and raster-verified secondary view is loaded. */
++export function DimensionSourceReview({result,review,expectedRevision,sourceUrl}:{result:AssociationResult;review:ReviewDocument;expectedRevision:string;sourceUrl:string|null}){
++ const [selected,setSelected]=useState<string|null>(null);
++ if(!associationMatchesReview(result,review,expectedRevision))return <p role="status">Dimension association source or revision could not be matched. Reload the exact original review source.</p>;
++ const {sourceWidth:w,sourceHeight:h}=review.frame.scene;
++ const planRows=result.rows.filter(r=>r.sourceId===result.planId),active=planRows.find(r=>rowKey(r)===selected);
++ const points=active?[active.center,...(active.endpoints??[])]:[];
++ const pad=Math.max(w,h)*.035;
++ const bounds=points.length?{x:Math.max(0,Math.min(...points.map(p=>p.x))-pad),y:Math.max(0,Math.min(...points.map(p=>p.y))-pad),right:Math.min(w,Math.max(...points.map(p=>p.x))+pad),bottom:Math.min(h,Math.max(...points.map(p=>p.y))+pad)}:null;
++ const view=bounds?`${bounds.x} ${bounds.y} ${bounds.right-bounds.x} ${bounds.bottom-bounds.y}`:`0 0 ${w} ${h}`;
++ return <section className="space-y-3 rounded-lg border p-3" aria-label="Written dimension source association">
++  <h3 className="font-semibold">Written dimension association — {result.state==='held'?'Investigation required':'Reconstruction candidate'}</h3>
++  <p>Original PDF labels, endpoint marks and independently registered physical stations. No quantity approval or calibration change. Roof scope and topology still require independent review.</p>
++  <button type="button" className="rounded border px-3 py-1" onClick={()=>setSelected(null)}>Fit original drawing</button>
++  {sourceUrl?<svg viewBox={view} className="block w-full" style={{maxHeight:420}} role="img" aria-label="Original plan with dimension source evidence"><image href={sourceUrl} width={w} height={h}/>{(active?[active]:planRows).map(r=>{const color=r.status==='associated'?'#0e7490':'#b91c1c';return <g key={rowKey(r)}>{r.endpoints&&<line x1={r.endpoints[0].x} y1={r.endpoints[0].y} x2={r.endpoints[1].x} y2={r.endpoints[1].y} stroke={color} strokeWidth={3} vectorEffect="non-scaling-stroke"/>}<circle cx={r.center.x} cy={r.center.y} r={Math.max(w,h)*.007} fill="none" stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke"/></g>;})}</svg>:<p>Original raster not verified; overlay withheld.</p>}
++  <div className="overflow-x-auto"><table className="w-full text-left"><caption className="text-left font-semibold">Source dimensions — select a plan row to inspect its label and endpoints</caption><thead><tr><th>Source</th><th>Written text</th><th>Stations</th><th>Evidence / status</th></tr></thead><tbody>{result.rows.map(r=><tr key={rowKey(r)} className="border-t align-top"><td>{r.sourceId} / {r.zoneId}</td><td>{r.sourceId===result.planId?<button type="button" className="underline" onClick={()=>setSelected(rowKey(r))}>{r.raw}</button>:r.raw}</td><td>{r.dimension?`${r.dimension.axis}: ${r.dimension.from} → ${r.dimension.to}`:'Unresolved'}{r.dimension?.unitEvidence&&<p className="text-xs">{r.dimension.unitEvidence.raw}</p>}</td><td>{r.status}{r.reason&&<p>{actions[r.reason]??reviewReason(r.reason)}</p>}<details><summary>Evidence IDs</summary><p>{r.labelId}; spans: {r.segmentIds?.join(', ')??'—'}; marks: {r.witnessIds?.join(', ')??'—'}</p></details></td></tr>)}</tbody></table></div>
++  <p>Other source views are listed by source and zone. Their original raster must be independently verified before a graphical overlay is shown.</p>
++  {result.findings.length>0&&<ul className="list-disc pl-5">{result.findings.map((f,i)=><li key={i}>{[f.sourceId,f.zoneId,f.labelId].filter(Boolean).join(' / ')} {actions[f.code]??reviewReason(f.code)}</li>)}</ul>}
++  {result.geometry?.findings.filter(f=>f.code.includes('conflict')).map((f,i)=><p key={i}>{reviewReason(f.code)}: {f.ids.join(', ')} {f.residual===undefined?'':`— residual ${f.residual.toPrecision(5)}`}. The residual does not establish which dimension is wrong.</p>)}
++ </section>;
++}
+--- /dev/null
++++ b/tests/convergence/r65b35-source-association.test.ts
+@@ -0,0 +1,56 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {associatePhysicalDimensions,type AssociationBinding,type AssociationInput,type SourceRegistration} from '../../app/lib/takeoff/dimensionSourceAssociation';
++import type {PlanLabel,PlanSegment} from '../../app/lib/takeoff/planEvidence';
++import type {PdfCapture} from '../../app/lib/takeoff/pdfPlanVectors';
++import type {Binding,GridPoint} from '../../app/lib/takeoff/dimensionGeometry';
++const sha=(c:string)=>c.repeat(64), p=(x:string,y:string):GridPoint=>({x,y});
++function fixture(){
++ const geometry:Binding={revision:'job-r1',sources:[{id:'plan',documentHash:sha('a'),pageIndex:0,viewId:'roof',revision:'r1',kind:'plan'},{id:'section',documentHash:sha('b'),pageIndex:0,viewId:'section',revision:'r2',kind:'section'}],planId:'plan',rasterSha256:sha('c'),sourceWidth:1000,sourceHeight:800};
++ const stations={x:[{id:'a',pixel:100},{id:'b',pixel:300},{id:'c',pixel:700}],y:[{id:'a',pixel:200},{id:'b',pixel:600}]};
++ const cite={sourceId:'plan',locator:'reviewed-outline',raw:'Reviewed footprint'};
++ const topology:AssociationBinding['topology']={...structuredClone(geometry),stations,footprints:[{id:'roof',points:[p('a','a'),p('c','a'),p('c','b'),p('a','b')],cite}],faces:[],heights:[],openings:[],scope:{facesComplete:false,openingsComplete:false,cite},scaleSpreadLimitPct:2};
++ const viewport={width:1000,height:800,transform:[1,0,0,-1,0,800]};
++ const make=(sourceId:string,rasterSha256:string):{reg:SourceRegistration;capture:PdfCapture;labels:PlanLabel[];segments:PlanSegment[]}=>{
++  const s=geometry.sources.find(s=>s.id===sourceId)!;const labels:PlanLabel[]=[],segments:PlanSegment[]=[];
++  return {reg:{sourceId,sourceRevision:s.revision,source:{identity:{documentHash:s.documentHash,pageIndex:s.pageIndex,pageId:sourceId,imageRevision:'raster-v1',viewId:s.viewId},sourceWidth:1000,sourceHeight:800,view:{x:0,y:0,width:1000,height:800}},rasterSha256,viewport,zones:[]},capture:{documentHash:s.documentHash,pageIndex:s.pageIndex,rasterSha256,viewport:structuredClone(viewport),vectors:{state:'extracted',labels,segments,closedStrokes:[],writeAuthorized:false}},labels,segments};
++ };
++ const plan=make('plan',sha('c')),section=make('section',sha('d'));
++ function dim(s:ReturnType<typeof make>,id:string,raw:string,a:[number,number],b:[number,number]){
++  const [x,y]=a,[u,v]=b,h=y===v;const push=(id:string,x:number,y:number,u:number,v:number)=>s.segments.push({id,p1:{x,y},p2:{x:u,y:v}});
++  push(id+'-span',x,y,u,v);for(const [i,[xx,yy]] of [a,b].entries())push(id+'-mark'+i,xx-(h?0:5),yy-(h?5:0),xx+(h?0:5),yy+(h?5:0));
++  s.labels.push({id,text:raw,center:{x:(x+u)/2-(h?0:4),y:(y+v)/2-(h?4:0)},direction:h?{x:1,y:0}:{x:0,y:1}});
++ }
++ dim(plan,'left','3000',[100,100],[300,100]);dim(plan,'right','3000',[300,140],[700,140]);dim(plan,'height','5 m',[800,200],[800,600]);
++ plan.labels.push({id:'units',text:'All dimensions in mm',center:{x:400,y:750},direction:{x:1,y:0}});plan.reg.unitNoteLabelId='units';
++ plan.reg.zones=[{id:'width',box:{x:80,y:80,width:640,height:80},registration:[{localAxis:'x',physicalAxis:'x',stations:stations.x}],labels:[{id:'left',raw:'3000'},{id:'right',raw:'3000'}]},{id:'height',box:{x:780,y:180,width:40,height:440},registration:[{localAxis:'y',physicalAxis:'y',stations:stations.y}],labels:[{id:'height',raw:'5 m'}]}];
++ dim(section,'overall','6 m',[120,100],[880,100]);section.reg.zones=[{id:'width',box:{x:100,y:70,width:800,height:60},registration:[{localAxis:'x',physicalAxis:'x',stations:[{id:'c',pixel:120},{id:'a',pixel:880}]}],labels:[{id:'overall',raw:'6 m'}]}];
++ const expected:AssociationBinding={geometry,topology,registrations:[plan.reg,section.reg]},input:AssociationInput={captures:[{sourceId:'plan',capture:plan.capture},{sourceId:'section',capture:section.capture}]};
++ return {expected,input,plan,section,dim};
++}
++const run=(f=fixture())=>associatePhysicalDimensions(f.expected,f.input);
++const held=(f:ReturnType<typeof fixture>,reason:string)=>{const r=run(f);assert.equal(r.state,'held');assert.ok(r.findings.some(x=>x.code===reason),JSON.stringify(r));assert.equal(r.geometry?.totals??null,null);};
++test('nonuniform plan chain and reversed independent section reconstruct 30m² with original unit note and evidence',()=>{const r=run();assert.equal(r.state,'reconstructed',JSON.stringify(r));assert.equal(r.geometry?.state,'plan_candidate');assert.equal(r.geometry?.totals?.planM2,30);assert.equal(r.geometry?.scaleStatus,'inconsistent_proportions');assert.equal(r.geometry?.totals?.grossM2,null);assert.equal(r.rows[0].raw,'3000');assert.equal(r.rows[0].dimension?.unitEvidence?.raw,'All dimensions in mm');assert.deepEqual(r.rows[0].witnessIds,['left-mark0','left-mark1']);assert.equal(r.rows[3].dimension?.from,'c');assert.equal(r.writeAuthorized,false);assert.equal(r.quantityApproved,false);});
++test('cross-view contradictory dimensions retained and held',()=>{const f=fixture();f.section.labels[0].text='6.1 m';f.section.reg.zones[0].labels[0].raw='6.1 m';held(f,'physical_constraint_conflict_or_incomplete');assert.ok(run(f).geometry?.findings.some(x=>x.code==='dimension_x_conflict'));});
++test('wrong original PDF hash',()=>{const f=fixture();f.section.capture.documentHash=sha('e');held(f,'pdf_capture_binding_mismatch');});
++test('wrong raster hash',()=>{const f=fixture();f.section.capture.rasterSha256=sha('e');held(f,'pdf_capture_binding_mismatch');});
++test('same dimensions but changed viewport transform',()=>{const f=fixture();f.section.capture.viewport={...f.section.capture.viewport,transform:[1,0,0,-1,1,800]};held(f,'source_registration_mismatch');});
++test('stale registered source revision',()=>{const f=fixture();f.section.reg.sourceRevision='r0';held(f,'source_registration_mismatch');});
++test('no missing registered source',()=>{const f=fixture();f.input.captures.pop();held(f,'invalid_association_scope');});
++test('no silent omission of redundant label',()=>{const f=fixture();f.plan.labels.splice(0,1);held(f,'dimension_label_inventory_mismatch');});
++test('unexpected extra label in reviewed zone is held',()=>{const f=fixture();f.plan.labels.push({...f.plan.labels[0],id:'extra'});held(f,'dimension_label_inventory_mismatch');});
++test('edited raw text not in reviewed inventory is held',()=>{const f=fixture();f.plan.labels[0].text='4000';held(f,'dimension_label_inventory_mismatch');});
++test('bare dimension without selected unit note is held',()=>{const f=fixture();delete f.plan.reg.unitNoteLabelId;held(f,'unreadable_or_missing_dimension');});
++test('conflicting unit notes hold',()=>{const f=fixture();f.plan.labels.push({...f.plan.labels.at(-1)!,id:'other-unit',text:'All dimensions in cm'});held(f,'unit_note_conflict_or_missing');});
++test('missing witness holds',()=>{const f=fixture();f.plan.segments.splice(1,1);held(f,'missing_endpoint_marks');});
++test('ambiguous witness holds instead of selecting arbitrary mark',()=>{const f=fixture();f.plan.segments.push({...f.plan.segments[1],id:'duplicate-mark'});held(f,'ambiguous_endpoint_marks');});
++test('ambiguous parallel span holds',()=>{const f=fixture();f.plan.segments.push({id:'extra-span',p1:{x:100,y:102},p2:{x:300,y:102}});held(f,'ambiguous_span');});
++test('station not registered at dimension endpoint holds',()=>{const f=fixture();f.section.reg.zones[0].registration[0].stations[0].pixel=150;held(f,'ambiguous_or_unregistered_station');});
++test('ambiguous local stations hold even with valid canonical station IDs',()=>{const f=fixture();f.section.reg.zones[0].registration[0].stations.push({id:'b',pixel:121});held(f,'ambiguous_or_unregistered_station');});
++test('nonmonotonic cross-view registration holds',()=>{const f=fixture();f.section.reg.zones[0].registration[0].stations.push({id:'b',pixel:900});held(f,'invalid_station_registration');});
++test('plan station registration must match original reviewed station',()=>{const f=fixture();f.plan.reg.zones[0].registration[0].stations=structuredClone(f.plan.reg.zones[0].registration[0].stations);f.plan.reg.zones[0].registration[0].stations[0].pixel=101;held(f,'invalid_station_registration');});
++test('overlapping zones cannot duplicate labels',()=>{const f=fixture();f.plan.reg.zones.push({...f.plan.reg.zones[0],id:'duplicate-zone'});held(f,'overlapping_label_zones');});
++test('unsupported parser evidence holds',()=>{const f=fixture();f.section.capture.vectors={state:'held',reason:'unsupported_curved_or_unknown_path',writeAuthorized:false};held(f,'unsupported_curved_or_unknown_path');});
++test('unresolved split label cannot be silently discarded',()=>{const f=fixture();f.plan.labels[0].text='3';f.plan.reg.zones[0].labels[0].raw='3';f.plan.labels.push({id:'fragment',text:'000',center:{x:204,y:96},direction:{x:1,y:0}});f.plan.reg.zones[0].labels.push({id:'fragment',raw:'000'});const r=run(f);assert.equal(r.state,'held');assert.equal(r.geometry,null);});
++test('cannot insert dimensions into trusted topology template',()=>{const f=fixture();Object.assign(f.expected.topology,{dimensions:[]});held(f,'invalid_association_scope');});
++test('conflicting chain flags all affected physical-axis rows rather than blaming one dimension',()=>{const f=fixture();f.section.labels[0].text='6.1 m';f.section.reg.zones[0].labels[0].raw='6.1 m';const r=run(f);assert.equal(r.state,'held');assert.equal(r.rows.filter(x=>x.status==='conflicting').length,3);assert.ok(r.rows.filter(x=>x.dimension?.axis==='y').every(x=>x.status==='associated'));assert.equal(r.geometry?.totals,null);});
+--- /dev/null
++++ b/tests/plan-r65b35/source-fixtures.py
+@@ -0,0 +1,58 @@
++"""Generate actual PDFs, independent physical truth and source station registration.
++No project/customer data; section orientation deliberately differs from plan.
++"""
++import fitz, json, math, random, sys
++from pathlib import Path
++out=Path(sys.argv[1]);out.mkdir(parents=True,exist_ok=True)
++rng=random.Random(63535);doc=fitz.open();cases=[]
++for i in range(64):
++    kind=['valid','valid','valid','valid','conflict','missing_mark','ambiguous_mark','missing_label'][i%8]
++    w1,w2,h1,h2=[rng.randint(20,60)/10 for _ in range(4)]; W=w1+w2;H=h1+h2
++    # Independent graphic spans deliberately unrelated to physical proportions.
++    X=[140,340,760];Y=[270,440,680]; raw=[f'{round(w1*1000)}',f'{round(w2*1000)}',f'{h1:.1f} m',f'{h2:.1f} m']
++    views=[]
++    for which in ['plan','section']:
++        page=doc.new_page(width=1000,height=850); dims=[];zones=[]
++        def dim(a,b,text,zone,axis,stations,missing=False,duplicate=False,missing_label=False):
++            a,b=fitz.Point(a),fitz.Point(b);vertical=abs(a.x-b.x)<1e-9;page.draw_line(a,b)
++            for j,p in enumerate([a,b]):
++                if missing and j==0:continue
++                d=fitz.Point(4,0) if vertical else fitz.Point(0,4);page.draw_line(p-d,p+d)
++                if duplicate and j==0:page.draw_line(p-d*1.5,p+d*1.5)
++            tw=fitz.get_text_length(text,fontsize=8)
++            if not missing_label:
++                if vertical:page.insert_text((a.x-3,(a.y+b.y)/2+tw/2),text,fontsize=8,rotate=90)
++                else:page.insert_text(((a.x+b.x)/2-tw/2,a.y-3),text,fontsize=8)
++            dims.append(dict(raw=text,a=list(a),b=list(b),zone=zone,axis=axis,stations=stations))
++        if which=='plan':
++            dim((X[0],110),(X[1],110),raw[0],'width','x',['a','b'],missing_label=kind=='missing_label')
++            dim((X[1],160),(X[2],160),raw[1],'width','x',['b','c'],missing=kind=='missing_mark',duplicate=kind=='ambiguous_mark')
++            dim((850,Y[0]),(850,Y[1]),raw[2],'height','y',['a','b'])
++            dim((900,Y[1]),(900,Y[2]),raw[3],'height','y',['b','c'])
++            page.draw_rect(fitz.Rect(X[0],Y[0],X[2],Y[2]));page.draw_line((X[0],Y[1]),(X[2],Y[1]));page.insert_text((130,790),'All dimensions in mm',fontsize=8)
++            zones=[dict(id='width',box=[110,80,790,190],axis='x',stations=list(zip(['a','b','c'],[(x,110) for x in X]))),dict(id='height',box=[820,240,930,710],axis='y',stations=list(zip(['a','b','c'],[(850,y) for y in Y])))]
++            rotation=0
++        else:
++            text=f'{W+(0.2 if kind=="conflict" else 0):.1f} m'
++            dim((180,140),(820,140),text,'width','x',['c','a']);page.draw_line((180,300),(820,300))
++            zones=[dict(id='width',box=[140,110,860,175],axis='x',stations=[('c',(180,140)),('a',(820,140))])]
++            rotation=[0,90,180,270][(i//8+i%4)%4]
++        if i%3==0:page.set_cropbox(fitz.Rect(40,35,960,815))
++        page.set_rotation(rotation)
++        # Independent mapping through PyMuPDF crop and rotation matrices.
++        crop=page.cropbox_position;scale=min(3000/page.rect.width,4)
++        def point(q):
++            p=(fitz.Point(q)-crop)*page.rotation_matrix;return [p.x*scale,p.y*scale]
++        def box(b):
++            x,y,u,v=b;ps=[point(p) for p in [(x,y),(u,y),(u,v),(x,v)]];xx=[p[0] for p in ps];yy=[p[1] for p in ps];return dict(x=min(xx),y=min(yy),width=max(xx)-min(xx),height=max(yy)-min(yy))
++        for z in zones:
++            local='y' if rotation%180 and z['axis']=='x' else z['axis'];idx=0 if local=='x' else 1
++            z['registration']=[dict(localAxis=local,physicalAxis=z['axis'],stations=[dict(id=k,pixel=point(p)[idx]) for k,p in z.pop('stations')])];z['box']=box(z['box']);z.pop('axis')
++        for d in dims:d['a']=point(d['a']);d['b']=point(d['b'])
++        v=dict(sourceId=which,index=page.number,rotation=rotation,scale=scale,width=math.ceil(page.rect.width*scale),height=math.ceil(page.rect.height*scale),zones=zones,dims=dims)
++        if which=='plan':v['stations']={'x':[dict(id=k,pixel=point((x,Y[0]))[0]) for k,x in zip('abc',X)],'y':[dict(id=k,pixel=point((X[0],y))[1]) for k,y in zip('abc',Y)]}
++        views.append(v)
++    # Different pitches achieve a common ridge level with different runs.
++    rise=1.5;k1=math.hypot(h1,rise);k2=math.hypot(h2,rise)
++    cases.append(dict(id=i,kind=kind,views=views,expected=dict(plan=W*H,gross=W*(k1+k2),ridge=W,perimeter=2*W+2*(k1+k2),pitch1=math.degrees(math.atan(rise/h1)),pitch2=math.degrees(math.atan(rise/h2)))))
++doc.save(out/'plans.pdf');doc.close();(out/'expected.json').write_text(json.dumps(cases))
+--- /dev/null
++++ b/tests/plan-r65b35/check-worker.mjs
+@@ -0,0 +1,72 @@
++/** Actual bundled PDF.js worker oracle. Test-only copy exposes its existing
++ * MessageHandler for transport; no parser code replaced or production worker edited.
++ * Public SDK/browser render is a separate integration gate. */
++import assert from 'node:assert/strict';
++import {readFileSync,writeFileSync} from 'node:fs';
++import {createHash} from 'node:crypto';
++import {createRequire} from 'node:module';
++import {MessageChannel} from 'node:worker_threads';
++import {pathToFileURL} from 'node:url';
++import path from 'node:path';
++const [compiled,fixtureDir,workerPath]=process.argv.slice(2);const require=createRequire(import.meta.url);
++const {readPdfPageVectors,bindPdfCapture}=require(path.resolve(compiled,'pdfPlanVectors.js'));
++const {associatePhysicalDimensions}=require(path.resolve(compiled,'dimensionSourceAssociation.js'));
++const version='6.3.289',source=readFileSync(workerPath,'utf8');assert.ok(source.includes(`pdfjsVersion = ${version}`));
++const copy=path.resolve(fixtureDir,'worker-test.mjs');writeFileSync(copy,source+'\nexport {MessageHandler};\n');
++// Node 22.16 lacks these newer JS built-ins; equivalent test-only shims.
++Promise.try??=((fn,...args)=>new Promise(resolve=>resolve(fn(...args))));
++Uint8Array.prototype.toHex??=function(){return Buffer.from(this).toString('hex')};
++const {WorkerMessageHandler,MessageHandler}=await import(pathToFileURL(copy).href);
++const {port1,port2}=new MessageChannel();WorkerMessageHandler.initializeFromPort(port2);
++const main=new MessageHandler('main','worker',port1);main.on('ready',()=>{});main.on('test',()=>{});port1.start();port2.start();
++const data=readFileSync(path.join(fixtureDir,'plans.pdf')),documentHash=createHash('sha256').update(data).digest('hex');
++const name=await main.sendWithPromise('GetDocRequest',{docId:'fixture',apiVersion:version,data:new Uint8Array(data),evaluatorOptions:{ignoreErrors:false,isOffscreenCanvasSupported:false,isImageDecoderSupported:false,useSystemFonts:true,disableFontFace:true,useWasm:false}});
++const h=new MessageHandler('fixture',name,port1);const ready=new Promise((resolve,reject)=>{h.on('GetDoc',resolve);h.on('DocException',reject)});
++for(const a of ['DataLoaded','DocProgress','commonobj','obj','StartRenderPage'])h.on(a,()=>{});h.on('FetchBinaryData',()=>{throw Error('External binary fetch forbidden in fixture')});h.send('Ready',null);
++const cases=JSON.parse(readFileSync(path.join(fixtureDir,'expected.json'),'utf8'));assert.equal((await ready).pdfInfo.numPages,cases.length*2);
++const stream=async(action,index)=>{const reader=h.sendWithStream(action,{pageId:index,pageIndex:index,intent:2,cacheKey:`fixture-${index}`,includeMarkedContent:true,disableNormalization:false}).getReader();const result=[];for(;;){const {done,value}=await reader.read();if(done)return result;result.push(value);}};
++const p=(x,y)=>({x,y});const close=(a,b,tol=1e-7)=>assert.ok(Number.isFinite(a)&&Math.abs(a-b)<tol,`${a} vs ${b}`);
++let valid=0,held=0,quantityChecks=0,endpointChecks=0,maxQuantityError=0,maxEndpointError=0;const reasons={},examples=[];
++try{for(const f of cases){
++ const captures=[],registrations=[],sources=[];const sh=(ch)=>ch.repeat(64);
++ for(const v of f.views){
++  const pg=await h.sendWithPromise('GetPage',{pageIndex:v.index});assert.equal(pg.rotate,v.rotation);
++  const [x0,y0,x1,y1]=pg.view,s=v.scale,w=(x1-x0)*s,hg=(y1-y0)*s;
++  const t={0:[s,0,0,-s,-x0*s,y1*s],90:[0,s,s,0,-y0*s,-x0*s],180:[-s,0,0,s,x1*s,-y0*s],270:[0,-s,-s,0,y1*s,x1*s]}[pg.rotate];
++  const viewport={width:pg.rotate%180?hg:w,height:pg.rotate%180?w:hg,transform:t};assert.equal(Math.ceil(viewport.width),v.width);assert.equal(Math.ceil(viewport.height),v.height);
++  const page={pageNumber:v.index+1,getOperatorList:async()=>{const chunks=await stream('GetOperatorList',v.index);assert.equal(chunks.at(-1).lastChunk,true);return {fnArray:chunks.flatMap(c=>c.fnArray),argsArray:chunks.flatMap(c=>c.argsArray)};},getTextContent:async()=>({items:(await stream('GetTextContent',v.index)).flatMap(c=>c.items)})};
++  const vectors=await readPdfPageVectors(version,page,viewport);assert.equal(vectors.state,'extracted',JSON.stringify({f,v,vectors}));
++  const rasterSha256=sh(v.sourceId==='plan'?'a':'b'); // fixture identity, not rendered-raster proof
++  const source={identity:{documentHash,pageIndex:v.index,pageId:`p${v.index}`,imageRevision:'fixture-raster',viewId:v.sourceId},sourceWidth:v.width,sourceHeight:v.height,view:{x:0,y:0,width:v.width,height:v.height}};
++  // Independent fixture manifest contains raw text and known dimension positions.
++  // Resolve parser-specific IDs only; missing labels deliberately receive an
++  // expected sentinel ID so the inventory gate detects the omission.
++  const zones=v.zones.map(z=>({...z,labels:v.dims.filter(d=>d.zone===z.id).map((d,i)=>{
++   const cx=(d.a[0]+d.b[0])/2,cy=(d.a[1]+d.b[1])/2;
++   const matches=vectors.labels.filter(l=>l.text===d.raw&&Math.hypot(l.center.x-cx,l.center.y-cy)<40);
++   assert.ok(matches.length<=1);return {id:matches[0]?.id??`missing-${i}`,raw:d.raw};
++  })}));
++  const unitNoteLabelId=vectors.labels.find(l=>l.text==='All dimensions in mm')?.id;
++  if(v.sourceId==='plan')assert.ok(unitNoteLabelId);
++  registrations.push({sourceId:v.sourceId,sourceRevision:'design-r1',source,rasterSha256,viewport,zones,unitNoteLabelId});
++  captures.push({sourceId:v.sourceId,capture:{documentHash,rasterSha256,pageIndex:v.index,viewport,vectors}});
++  sources.push({id:v.sourceId,documentHash,pageIndex:v.index,viewId:v.sourceId,revision:'design-r1',kind:v.sourceId});
++ }
++ const plan=f.views[0],geometry={revision:'fixture-r1',sources,planId:'plan',rasterSha256:sh('a'),sourceWidth:plan.width,sourceHeight:plan.height};
++ const cite=(sourceId,raw)=>({sourceId,raw,locator:'fixture-reviewed-role'}),pc=raw=>cite('plan',raw),sc=raw=>cite('section',raw);
++ const topology={...geometry,stations:plan.stations,footprints:[{id:'roof',points:[p('a','a'),p('c','a'),p('c','c'),p('a','c')],cite:pc('footprint')}],faces:[{id:'north',points:[p('a','a'),p('c','a'),p('c','b'),p('a','b')],cite:pc('north'),pitchDeg:f.expected.pitch1,pitchEvidence:sc('fixture pitch'),directionEvidence:pc('fall north'),downhill:{from:p('a','b'),to:p('a','a')}},{id:'south',points:[p('a','b'),p('c','b'),p('c','c'),p('a','c')],cite:pc('south'),pitchDeg:f.expected.pitch2,pitchEvidence:sc('fixture pitch'),directionEvidence:pc('fall south'),downhill:{from:p('a','b'),to:p('a','c')}}],heights:[{id:'eave',faceId:'north',at:p('a','a'),metres:3,cite:sc('fixture eave 3m')},{id:'eave2',faceId:'south',at:p('a','c'),metres:3,cite:sc('fixture eave 3m')}],openings:[],scope:{facesComplete:true,openingsComplete:true,cite:pc('fixture scope')},scaleSpreadLimitPct:2};
++ const r=associatePhysicalDimensions({geometry,topology,registrations},{captures});
++ if((f.id===0||f.kind==='conflict'&&!examples.some(x=>x.fixture.kind==='conflict')))examples.push({fixture:f,result:r});
++ if(f.kind!=='valid'){
++  assert.equal(r.state,'held',JSON.stringify({f,r}));assert.equal(r.geometry?.totals??null,null);
++  const reason={conflict:'physical_constraint_conflict_or_incomplete',missing_mark:'missing_endpoint_marks',ambiguous_mark:'ambiguous_endpoint_marks',missing_label:'dimension_label_inventory_mismatch'}[f.kind];assert.ok(r.findings.some(x=>x.code===reason),JSON.stringify({f,r}));reasons[reason]=(reasons[reason]??0)+1;held++;continue;
++ }
++ assert.equal(r.state,'reconstructed',JSON.stringify({f,r}));assert.equal(r.geometry.state,'roof_candidate',JSON.stringify({f,r}));assert.equal(r.geometry.scaleStatus,'inconsistent_proportions');assert.equal(r.quantityApproved,false);assert.equal(r.writeAuthorized,false);
++ const pairs=[[r.geometry.totals.planM2,f.expected.plan],[r.geometry.totals.grossM2,f.expected.gross],[r.geometry.totals.netM2,f.expected.gross],[r.geometry.totals.edgeM.ridge,f.expected.ridge],[r.geometry.totals.edgeM.perimeter,f.expected.perimeter],[r.geometry.totals.openingCount,0]];
++ for(const [a,b] of pairs){close(a,b);quantityChecks++;maxQuantityError=Math.max(maxQuantityError,Math.abs(a-b));}
++ for(const row of r.rows){const view=f.views.find(v=>v.sourceId===row.sourceId);const d=view.dims.find(d=>d.raw===row.raw&&d.zone===row.zoneId&&d.stations.includes(row.dimension.from)&&d.stations.includes(row.dimension.to));assert.ok(d);const [a,b]=row.endpoints;const dist=(p,q)=>Math.hypot(p.x-q[0],p.y-q[1]);const error=Math.min(Math.max(dist(a,d.a),dist(b,d.b)),Math.max(dist(a,d.b),dist(b,d.a)));assert.ok(error<0.001,JSON.stringify({d,row,error}));endpointChecks+=2;maxEndpointError=Math.max(maxEndpointError,error);}
++ valid++;
++}
++if(process.argv[5])writeFileSync(process.argv[5],JSON.stringify(examples,null,2));
++console.log(JSON.stringify({actualPdfPages:cases.length*2,valid,held,quantityChecks,endpointChecks,maxQuantityError,maxEndpointError,reasons},null,2));
++}finally{await h.sendWithPromise('Terminate',null);port1.close();port2.close();}
+--- /dev/null
++++ b/tests/plan-r65b35/build-demo.py
+@@ -0,0 +1,21 @@
++"""Standalone research review, NOT mounted React or verified PDF.js raster parity."""
++import base64, fitz, json, sys
++from pathlib import Path
++pdf, evidence, out=map(Path,sys.argv[1:4]);doc=fitz.open(pdf);data=json.loads(evidence.read_text())
++for c in data:
++    c['images']={v['sourceId']:'data:image/png;base64,'+base64.b64encode(doc[v['index']].get_pixmap(matrix=fitz.Matrix(v['scale'],v['scale']),alpha=False).tobytes('png')).decode() for v in c['fixture']['views']}
++    for v in c['fixture']['views']:
++        pix=doc[v['index']].get_pixmap(matrix=fitz.Matrix(v['scale'],v['scale']),alpha=False)
++        assert (pix.width,pix.height)==(v['width'],v['height'])
++html='''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QuoteCore+ | R6.5B3.5 source association review</title><style>
++*{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;margin:0;background:#f5f6f8;color:#152033}main{max-width:1160px;margin:auto;padding:24px}h1{font-size:26px;margin:.2em 0}h2{font-size:18px}p{margin:.5em 0}header,.panel{background:white;border:1px solid #d7dde5;border-radius:12px;padding:18px;margin-bottom:14px}button{font:inherit;border:1px solid #cbd5e1;background:white;border-radius:7px;padding:8px 12px;margin:3px;cursor:pointer;color:inherit}button[aria-pressed=true]{border-color:#c2410c;background:#fff7ed;color:#9a3412}button:focus-visible{outline:3px solid #fb923c}button.link{border:0;padding:0;text-decoration:underline;text-align:left}small,.sub{color:#475569}.columns{display:grid;grid-template-columns:1fr 1fr;gap:14px}.columns>*{min-width:0}svg{display:block;width:100%;max-height:530px;border:1px solid #e2e8f0;background:#fff}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;border-bottom:1px solid #e2e8f0;padding:8px;vertical-align:top}th{background:#f8fafc}.table{overflow-x:auto}.good{color:#0e7490}.bad{color:#b91c1c}.kpis{display:flex;flex-wrap:wrap;gap:14px}.kpi{min-width:140px;border-left:3px solid #ea580c;padding-left:10px}.kpi strong{font-size:21px;display:block}#findings{overflow-wrap:anywhere}@media(max-width:700px){main{padding:10px}.columns{grid-template-columns:1fr}header,.panel{padding:12px}h1{font-size:22px}} </style></head><body><main>
++<header><p class="sub">QUOTECORE+ INTELLIGENCE · EXPERIMENTAL REVIEW</p><h1>Written dimensions → physical geometry</h1><p>R6.5B3.5 | Generated two-view PDF benchmark. Actual bundled PDF worker extraction, independently registered fixture stations and conditional reconstruction. The images are PyMuPDF research renders, not verified production PDF.js raster captures. No pricing or quantity approval.</p><div id="cases" aria-label="Example cases"></div></header>
++<section class="panel"><h2 id="status"></h2><p id="summary"></p><div class="kpis" id="kpis"></div></section>
++<div class="columns"><section class="panel"><h2>Original drawing · source evidence</h2><div id="views"></div><div><button id="toggle" aria-pressed="true">Evidence overlay</button><button id="fit">Fit drawing</button></div><svg id="original" role="img" aria-label="Original PDF research render with source dimension overlay"></svg><p class="sub">Teal: associated. Red: held or conflicting. Select a table row to inspect its source and span.</p></section><section class="panel"><h2>Physical plan · metres</h2><div id="physical"></div><p class="sub">Equal physical axes. Not a warped or recalibrated drawing. Fixture topology, pitch and heights were independently supplied, not extracted automatically.</p></section></div>
++<section class="panel"><h2>Dimension constraint ledger</h2><div class="table"><table><thead><tr><th>Source / label</th><th>Written text</th><th>Physical stations</th><th>State</th></tr></thead><tbody id="rows"></tbody></table></div><h2>Investigation findings</h2><div id="findings"></div></section>
++</main><script id="evidence" type="application/json">DATA</script><script>
++const data=JSON.parse(document.getElementById('evidence').textContent),$=id=>document.getElementById(id),NS='http://www.w3.org/2000/svg';let index=0,view='plan',overlay=true,focus=null;const node=(tag,text,parent,cls)=>{let e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;parent?.append(e);return e};const svg=(tag,attrs,parent)=>{let e=document.createElementNS(NS,tag);for(let [k,v] of Object.entries(attrs))e.setAttribute(k,v);parent.append(e);return e};const button=(parent,label,on,active)=>{let b=node('button',label,parent);b.setAttribute('aria-pressed',String(active));b.onclick=on;return b};const fmt=x=>x==null?'Not established':x.toFixed(3);function current(){return data[index]}function select(i){index=i;view='plan';focus=null;render()}
++function draw(){let c=current(),v=c.fixture.views.find(v=>v.sourceId===view),o=$('original');o.replaceChildren();let rr=c.result.rows.filter(r=>r.sourceId===view);let a=focus?rr.find(r=>r.labelId===focus):null;let ps=a?[a.center,...(a.endpoints||[])]:[],pad=Math.max(v.width,v.height)*.04;let box=[0,0,v.width,v.height];if(ps.length){let x=Math.max(0,Math.min(...ps.map(p=>p.x))-pad),y=Math.max(0,Math.min(...ps.map(p=>p.y))-pad),right=Math.min(v.width,Math.max(...ps.map(p=>p.x))+pad),bottom=Math.min(v.height,Math.max(...ps.map(p=>p.y))+pad);box=[x,y,right-x,bottom-y]};o.setAttribute('viewBox',box.join(' '));svg('image',{href:c.images[view],width:v.width,height:v.height},o);if(overlay)for(let r of a?[a]:rr){let color=r.status==='associated'?'#0e7490':'#b91c1c';if(r.endpoints){let [p,q]=r.endpoints;svg('line',{x1:p.x,y1:p.y,x2:q.x,y2:q.y,stroke:color,'stroke-width':3,'vector-effect':'non-scaling-stroke'},o)}svg('circle',{cx:r.center.x,cy:r.center.y,r:Math.max(v.width,v.height)*.009,stroke:color,fill:'none','stroke-width':2,'vector-effect':'non-scaling-stroke'},o)}$('toggle').setAttribute('aria-pressed',String(overlay));$('views').replaceChildren();for(let v of c.fixture.views)button($('views'),v.sourceId,()=>{view=v.sourceId;focus=null;draw()},view===v.sourceId)}
++function render(){let c=current(),r=c.result,g=r.geometry,t=g?.totals;$('cases').replaceChildren();data.forEach((d,i)=>button($('cases'),d.fixture.kind==='valid'?'Consistent two-view chain':'Contradictory section',()=>select(i),i===index));$('status').textContent=r.state==='held'?'Held — investigation required':'Conditional roof candidate';$('status').className=r.state==='held'?'bad':'good';$('summary').textContent=r.state==='held'?'No quantity emitted: all affected physical-axis observations require investigation.':'Written dimensions reconcile despite nonuniform source proportions. This is not field validation.';$('kpis').replaceChildren();for(let [label,val] of [['Projected area (m²)',t?.planM2],['Gross surface (m²)',t?.grossM2],['Unique ridge (m)',t?.edgeM?.ridge]]){let e=node('div',null,$('kpis'),'kpi');node('small',label,e);node('strong',fmt(val),e)}$('physical').replaceChildren();if(g?.footprints?.length&&r.state!=='held'){let ps=g.footprints.flatMap(p=>p.points),w=Math.max(...ps.map(p=>p.x)),h=Math.max(...ps.map(p=>p.y)),pad=Math.max(w,h)*.08;let s=svg('svg',{viewBox:[-pad,-pad,w+2*pad,h+2*pad].join(' '),role:'img','aria-label':'Reconstructed physical plan'},$('physical'));for(let f of g.faces)svg('polygon',{points:f.points.map(p=>p.x+','+p.y).join(' '),fill:'#dbeafe',stroke:'#2563eb','stroke-width':pad*.08},s);for(let f of g.footprints)svg('polygon',{points:f.points.map(p=>p.x+','+p.y).join(' '),fill:'none',stroke:'#b45309','stroke-width':pad*.08},s);node('p',w.toFixed(2)+' × '+h.toFixed(2)+' m',$('physical'))}else node('p','Physical quantities withheld.',$('physical'),'bad');$('rows').replaceChildren();for(let row of r.rows){let tr=node('tr',null,$('rows'));node('td',row.sourceId+' / '+row.labelId,tr);let td=node('td',null,tr),b=node('button',row.raw,td,'link');b.onclick=()=>{view=row.sourceId;focus=row.labelId;draw()};node('td',row.dimension?row.dimension.axis+': '+row.dimension.from+' → '+row.dimension.to:'Unresolved',tr);let st=node('td',row.status,tr,row.status==='associated'?'good':'bad');if(row.reason)node('small',' · '+row.reason,st);if(row.dimension?.unitEvidence)node('div',row.dimension.unitEvidence.raw,st,'sub');node('div','spans: '+(row.segmentIds||[]).join(', ')+'; marks: '+(row.witnessIds||[]).join(', '),st,'sub')}$('findings').replaceChildren();for(let f of [...r.findings,...(g?.findings||[])])node('p',f.code+' '+(f.ids||[]).join(', ')+(f.residual==null?'':' · residual '+f.residual.toFixed(4)), $('findings'));if(r.state==='held')node('p','Review the complete affected chain; a residual does not identify the incorrect source.', $('findings'),'bad');draw()}
++$('toggle').onclick=()=>{overlay=!overlay;draw()};$('fit').onclick=()=>{focus=null;draw()};render();</script></body></html>'''
++out.write_text(html.replace('DATA',json.dumps(data,separators=(',',':')).replace('<','\\u003c')))

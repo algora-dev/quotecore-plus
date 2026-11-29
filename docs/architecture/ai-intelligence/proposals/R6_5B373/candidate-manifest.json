@@ -1,0 +1,30 @@
+{
+  "stage": "R6.5B3.7.3",
+  "patch_sha256": "6f30385382e2be02c1646e3ae3eb84342d8c89088e0197d97c2171328e096152",
+  "changes": {
+    "app/(auth)/[workspaceSlug]/quotes/[id]/intelligence-review/page.tsx": {
+      "before": "c37395f91d8177536fd8e921c3e2e758c89a8d965c76ef1c7466cc7c0a818761",
+      "after": "8c58a8f6ecdb7a28a706e01cc8790c2a0948dccefed954c74511020c15673a1f"
+    },
+    "app/components/intelligence/UnifiedQuantityReview.tsx": {
+      "before": "3f9ec7997206472dc70e6630340ec5a7d743dac6688506749062d80ae9318963",
+      "after": "dfef490dca77a8fd8e26db1c9bb09510132c39821b52b3e6ea46b0a5f24e0efb"
+    },
+    "app/lib/intelligence/quantities/native-mount.ts": {
+      "before": "20d0fa31130353e5a95bd70c55c14c5f1988484ab67f021e8b72bc5d14921163",
+      "after": "23392b45d598ce34d4b987601bab993ed42c4a691ec5a3781603852396299c04"
+    },
+    "app/lib/intelligence/quantities/rescan-evidence.ts": {
+      "before": "4c576dcd4c1bef68b8738614b83548b7a604f9cb2674ebdfcb1bcf953973018f",
+      "after": "35a78dbbabbb8fa240ac79e814b4807e42e61555d8dc68a2225be0ef173b39ea"
+    },
+    "app/lib/intelligence/quantities/rescan-investigation.ts": {
+      "before": null,
+      "after": "b0795a546230f7539eaea7fbc7cb0fb9d5d7ffbba4642ae8dba6a0e83d0024f5"
+    },
+    "tests/convergence/r65b373-convergence.test.ts": {
+      "before": null,
+      "after": "c1c64b9dc4909745bb6913e4e6162a0ab4a6a7c7f4d31d0c1d47b4953755d0a6"
+    }
+  }
+}

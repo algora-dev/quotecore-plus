@@ -1,3 +1,4 @@
+import {isReservedPilotQuote,PILOT_TAKEOFF_HOLD} from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
 import { withPurchasedScan } from '@/app/lib/billing/custom/usage/scan-server';
 import { resolveBillingType } from '@/app/lib/billing/company-type';
 /**
@@ -733,6 +734,7 @@ async function handleScanPost(req: NextRequest, customMetered = false) {
     if (quoteError || !quote) {
       return NextResponse.json({ success: false, error: 'Quote not found.' }, { status: 404 });
     }
+    if (isReservedPilotQuote(quoteId)) return NextResponse.json({success:false,error:PILOT_TAKEOFF_HOLD},{status:409});
     const { data: company } = await supabase.from('companies')
       .select('default_trade').eq('id', profile.company_id).single();
     if (company?.default_trade !== 'roofing') {
@@ -1535,5 +1537,12 @@ async function handleScanPost(req: NextRequest, customMetered = false) {
 
 /** P2 custom admission wraps the unchanged geometry/model pipeline. */
 export async function POST(req: NextRequest) {
+  // Refuse before the purchased/legacy scan admission can reserve tokens.
+  // Only the explicitly isolated pilot is affected.
+  if (isReservedPilotQuote(process.env.QC_INTELLIGENCE_QUOTE??'')) {
+    if (Number(req.headers.get('content-length')??0)>26*1024*1024) return NextResponse.json({success:false,error:'Plan image too large.'},{status:413});
+    try {const body=await req.clone().json();if(isReservedPilotQuote(body?.quoteId))return NextResponse.json({success:false,error:PILOT_TAKEOFF_HOLD},{status:409});}
+    catch{return NextResponse.json({success:false,error:'Invalid scan request.'},{status:400});}
+  }
   return withPurchasedScan(req, handleScanPost);
 }

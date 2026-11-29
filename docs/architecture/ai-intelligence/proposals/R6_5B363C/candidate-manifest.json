@@ -1,0 +1,18 @@
+{
+  "stage": "R6.5B3.6.3C",
+  "patch_sha256": "6240abd7bc4eb9a4c9a040ddcfd8bef446598d8f546ba952c3f32e101893066b",
+  "changes": {
+    "app/lib/intelligence/quantities/library-matching.ts": {
+      "before": null,
+      "after": "8c4e14f1142541f5dff57bad5d67c4635fe5a43991764867bd85f56450cba1d8"
+    },
+    "app/lib/intelligence/quantities/library-readiness.ts": {
+      "before": null,
+      "after": "b0b99cc96815938eab2a08349d1b814bf7d2af4605390b6fddd9bb359e17a994"
+    },
+    "tests/convergence/r65b363c-library-matching.test.ts": {
+      "before": null,
+      "after": "5624b09467deb2aa85a25ce8bc7fa7d06ede22759dc7f8a87eff5bb027614d04"
+    }
+  }
+}

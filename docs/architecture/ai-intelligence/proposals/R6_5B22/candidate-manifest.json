@@ -1,0 +1,42 @@
+{
+  "stage": "R6.5B2.2; apply after R6.5A2, R6.5B1, R6.5B2",
+  "patch_sha256": "aed93d738a36d1b2491f984af9198a3d9228f9f4c93883930c2b9c688c65d009",
+  "changes": {
+    "app/lib/takeoff/planEvidence.ts": {
+      "before": "6b3a9a392246a406cccdb0fdfa435bd9c8022fa5c75bcfd329d6a00853a84843",
+      "after": "d201f1325e66374c219480a847f0633b840963b17da9980382dad563614230f4"
+    },
+    "app/lib/takeoff/calibrationRecovery.ts": {
+      "before": "162f42ee4583b3b686d27ba54dbf449310251070a11656a3747cd336f4c5713b",
+      "after": "257f5e44d540bc4fd2bc53d948ebb466bfa7f78d266c47a18d8004da58053276"
+    },
+    "app/lib/takeoff/measurementReview.ts": {
+      "before": null,
+      "after": "f3dd2bd845a9870058744eda875c651fa0bfcbf3bd3b1f96b32a47d6deeccec5"
+    },
+    "app/lib/takeoff/measurementReviewDisplay.ts": {
+      "before": null,
+      "after": "0160178a733bc46df445e2fb0bc704876e285d1e24d9ab4bacf270d3bafa6ab5"
+    },
+    "app/components/takeoff/MeasurementEvidenceReview.tsx": {
+      "before": null,
+      "after": "609113efceca732f67896421b649422e9d039964fbb36aa451c1c45c1064811b"
+    },
+    "tests/convergence/r65b22-review.test.ts": {
+      "before": null,
+      "after": "92d93877199505026c9f0690db902eaeaed102b2c661345aaa595e962e07a8e9"
+    },
+    "tests/plan-r65b22/pdf-gap-oracle.py": {
+      "before": null,
+      "after": "79335d5adf8ae2cdec45a40727339349e30616d7d8b0bad3acc06b448c9502d2"
+    },
+    "tests/plan-r65b22/review-demo-fixture.py": {
+      "before": null,
+      "after": "1029ab16827280f90e0a41859079dba14db36f4f1b958485c4ef1d001f32691e"
+    },
+    "tests/plan-r65b22/build-review-demo.cjs": {
+      "before": null,
+      "after": "c2cdc15ade6c55452fb98faedc23e0aaf471cf620de3c029c6dc650cdd3cd6aa"
+    }
+  }
+}

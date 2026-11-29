@@ -1,10 +1,10 @@
 /** Adapter into the EXISTING engine; never a second pricing implementation. */
 import { applyPitchAndWaste, type PitchType, type WasteType, type PricingStrategy } from '@/app/lib/pricing/engine';
-import { traceComponentCalc, type CalcAuditOverride } from '@/app/lib/pricing/calcTracer';
+import { traceComponentCalc, savedPurchaseConflict, type CalcAuditOverride } from '@/app/lib/pricing/calcTracer';
 import { isRecord } from '../section-permissions';
 import { fieldNumber, ProposalError, row, rows, type ComponentChanges } from './action-domain';
 import { assistantMoney } from './money';
-import { storageNumber, storedMeasurement } from './storage-number';
+import { storageNumber, storedMeasurement, sumStoredMeasurements } from './storage-number';
 import type { ChangeRow } from './contracts';
 const pitchTypes = ['none', 'rafter', 'valley_hip'];
 const wasteTypes = ['none', 'percent', 'fixed', 'fixed_per_segment'];
@@ -19,6 +19,13 @@ export function componentResult(snapshot: Record<string, unknown>, change: Compo
     const library = snapshot.library === null ? {} : row(snapshot.library, 'library');
     if (c.component_library_id != null && snapshot.library === null)
         throw new ProposalError('The source library component is missing. Open the builder to review its pricing before changing this line.');
+    // A saved cover width means the line may contain area entries with a
+    // lineal sell rate. The existing P3 library snapshot omits sold_by/width.
+    // Never pass such rows through the scalar editor, even on a rate-only edit.
+    if (Number(c.cover_width_mm ?? 0) > 0 || Number(library.cover_width_mm ?? 0) > 0 || library.sold_by === 'lineal')
+        throw new ProposalError('This component uses effective cover width. Use the native editor until its area/lineal basis is available to this action.');
+    if (c.is_quantity_overridden === true)
+        throw new ProposalError('This component has an overridden quantity. Review the override before recalculating its cost.');
     const entries = rows(snapshot.entries, 'component entries');
     if (entries.length === 0)
         throw new ProposalError('This component has no source measurement entries. Open the builder to repair its measurements before changing its calculation.');
@@ -34,6 +41,11 @@ export function componentResult(snapshot: Record<string, unknown>, change: Compo
     const pitchType = String(c.pitch_type ?? 'none');
     const wasteType = change.waste_percent !== undefined ? 'percent' : String(c.waste_type ?? 'none');
     const strategy = String(library.pricing_strategy ?? 'per_unit');
+    // Rate/geometry changes do not authorize a different pack price or capacity.
+    // A complete prior pack audit is the saved commercial snapshot; if it
+    // differs, the existing editor must reconcile instead of silently repricing.
+    if (savedPurchaseConflict(c.calc_audit, {pricingStrategy:strategy,packPrice:library.pack_price,packSize:library.pack_size,packCoverageM2:library.pack_coverage_m2}))
+        throw new ProposalError('The saved purchasing settings differ from the current library. Review pricing in the native editor before making this change.');
     if (!pitchTypes.includes(pitchType) || !wasteTypes.includes(wasteType) || !strategies.includes(strategy))
         throw new ProposalError('This component calculation variant is not supported safely.');
     if (change.material_rate !== undefined && strategy !== 'per_unit')
@@ -56,7 +68,9 @@ export function componentResult(snapshot: Record<string, unknown>, change: Compo
         return { id: String(e.id), raw_value: raw, value_after_waste: geometryChange ? storageNumber(calculated.afterWaste) : fieldNumber(e.value_after_waste, 'measured quantity'),
             pitch_degrees: geometryChange ? (pitchType === 'none' ? null : deg) : (e.pitch_degrees ?? null), afterPitch: calculated.afterPitch, sortOrder: fieldNumber(e.sort_order, 'sort order', 0), isCombined: e.is_combined === true, combinedFrom: e.is_combined === true ? rows(e.combined_from, 'combined source entries').map(x => ({ raw: fieldNumber(x.raw, 'combined raw'), after: fieldNumber(x.after, 'combined measured'), sort: fieldNumber(x.sort, 'combined order', 0) })) : undefined };
     });
-    const total = storageNumber(adjusted.reduce((sum, e) => sum + e.value_after_waste, 0));
+    const total = sumStoredMeasurements(adjusted.map(e => e.value_after_waste));
+    if (!geometryChange && c.final_quantity != null && storageNumber(total) !== fieldNumber(c.final_quantity, 'saved quantity'))
+        throw new ProposalError('The stored priced quantity differs from its entries. Reconcile the native quantity before changing rates.');
     const previousAudit = isRecord(c.calc_audit) ? c.calc_audit : null;
     const overrides: CalcAuditOverride[] = Array.isArray(previousAudit?.overrides) ? previousAudit.overrides as CalcAuditOverride[] : [];
     const now = new Date().toISOString();

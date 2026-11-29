@@ -1,0 +1,14 @@
+{
+  "stage": "R6.5B3.6.2",
+  "patch_sha256": "40f1e1e2383d2af75c75b859e31fc3084af3a9d1c7af4ab1b296c9ad0489d201",
+  "changes": {
+    "app/lib/takeoff/dimensionMaterialReview.ts": {
+      "before": null,
+      "after": "1fedcc8e781f1848e45bc6248c0c9ae241d62169285c6f0d9c94e9f3fda25fda"
+    },
+    "tests/convergence/r65b362-material-review.test.ts": {
+      "before": null,
+      "after": "2df47c7504e15be36e0dd44f9c61a83fc8eeef896a1854ba318aadd5d0363be8"
+    }
+  }
+}

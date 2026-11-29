@@ -1,0 +1,46 @@
+{
+  "stage": "R6.5B3.7.5",
+  "patch_sha256": "a86a02e776322e10230b06c5ef7f1b951073e07e13b0885de2d7652c44d1ab5a",
+  "changes": {
+    "app/lib/intelligence/quantities/pilot-intake.ts": {
+      "before": null,
+      "after": "6c6296e200ba4a0f4c4f9c1343405152266ac6f17a1e7ee5dd428c56ed93f09c"
+    },
+    "app/lib/intelligence/quantities/native-mount.ts": {
+      "before": "a72446e510ea6c126552529ffaada5d997ebb89f0482335fde8523530827e3c4",
+      "after": "19900514a0b7e70b02a2de7763d3e7f021e9368ac91441afb86897a826559ab1"
+    },
+    "app/lib/intelligence/quantities/pilot-publication.ts": {
+      "before": null,
+      "after": "586a32f5eb2bf3a20461c784ac58b1c0a9f7503dd5d6937d4ff5322c05273ed8"
+    },
+    "app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts": {
+      "before": "27491ff8292d786a63e93b2c929232b2800516e887c66f86fd9d8acb87196603",
+      "after": "cdf27aa438c1ffc78497477124d7df99d4db56ee8d688a5ae299ada548bd4431"
+    },
+    "app/components/intelligence/PilotJobIntake.tsx": {
+      "before": null,
+      "after": "f0aa42998b25d2de483e8d0dc351960f87cfdbaf2157361bf81e5afe8a91fb44"
+    },
+    "app/(auth)/[workspaceSlug]/quotes/[id]/intelligence-review/page.tsx": {
+      "before": "8c58a8f6ecdb7a28a706e01cc8790c2a0948dccefed954c74511020c15673a1f",
+      "after": "215af043e41b5396529325c6c6b833549a76688b633ca10b9fb9dae47693cb59"
+    },
+    "app/(auth)/[workspaceSlug]/quotes/[id]/summary/page.tsx": {
+      "before": "6b3a264f3d2e677829a9b0f33b995dcab2b034a79f7ee5f55c61a7ff47a9d5b2",
+      "after": "aa81c866cf6f85ef9e98d4650b85a97eff522a0aa72f661d418dcedfe34437d6"
+    },
+    "tests/convergence/r65b375-intake.test.ts": {
+      "before": null,
+      "after": "be08f7e6d4115f12af62790051702eda3f7ff8e89f2d3cb1df871278ea47b8c8"
+    },
+    "scripts/intelligence-pilot/accept-native-intake.cjs": {
+      "before": null,
+      "after": "5b707921bb68bbf69a703e2e43c7e8a065cd74ede64057d88d9e0a683fbd98c1"
+    },
+    "scripts/intelligence-pilot/publish-reviewed-snapshot.ts": {
+      "before": null,
+      "after": "b05217af555ec738d2a4198274a28afd7fec9fbdb84fb9b700b95c23a863580e"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "stage": "R6.5B3.6.3A",
+  "patch_sha256": "cb2e3f7fd479e3f2484dad7aad9b00cec68c2b5e499016c9695f237d2d26ec62",
+  "changes": {
+    "app/lib/intelligence/quantities/physical-ledger.ts": {
+      "before": null,
+      "after": "e89b66c6c1432dd401ac63475e0447b78966637bf28feeb806fcf34f7b058868"
+    },
+    "app/lib/intelligence/quantities/multi-library-review.ts": {
+      "before": null,
+      "after": "5dcf601ecaa43b9f752e2345d4abfceea68645722274e935708b640c9b4fdd0f"
+    },
+    "tests/convergence/r65b363a-ledger.test.ts": {
+      "before": null,
+      "after": "59b7293a54861877e9943410c34a5c6864b1240be3a81fd80ecd5d2076b65022"
+    }
+  }
+}

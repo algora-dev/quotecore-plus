@@ -1,0 +1,190 @@
+TAP version 13
+# Subtest: inclusive decimal boundary is order independent; no display rounding
+ok 1 - inclusive decimal boundary is order independent; no display rounding
+  ---
+  duration_ms: 1.327183
+  type: 'test'
+  ...
+# Subtest: exact count rule even if relative difference is under 1%
+ok 2 - exact count rule even if relative difference is under 1%
+  ---
+  duration_ms: 0.316558
+  type: 'test'
+  ...
+# Subtest: invalid finite, negative values refused
+ok 3 - invalid finite, negative values refused
+  ---
+  duration_ms: 0.193502
+  type: 'test'
+  ...
+# Subtest: independent integer arithmetic oracle for 20000 deterministic pairs
+ok 4 - independent integer arithmetic oracle for 20000 deterministic pairs
+  ---
+  duration_ms: 20.053983
+  type: 'test'
+  ...
+# Subtest: recorded identical complete scans numerically pass without proving independence
+ok 5 - recorded identical complete scans numerically pass without proving independence
+  ---
+  duration_ms: 31.840224
+  type: 'test'
+  ...
+# Subtest: small coordinate change maps mesh edges to stable station identities
+ok 6 - small coordinate change maps mesh edges to stable station identities
+  ---
+  duration_ms: 13.465845
+  type: 'test'
+  ...
+# Subtest: area over 1% held even if length is within tolerance
+ok 7 - area over 1% held even if length is within tolerance
+  ---
+  duration_ms: 11.524054
+  type: 'test'
+  ...
+# Subtest: compensating changes cannot hide a component discrepancy
+ok 8 - compensating changes cannot hide a component discrepancy
+  ---
+  duration_ms: 9.711871
+  type: 'test'
+  ...
+# Subtest: raw original difference holds despite identical derived geometry
+ok 9 - raw original difference holds despite identical derived geometry
+  ---
+  duration_ms: 10.039566
+  type: 'test'
+  ...
+# Subtest: individual source opening change or omission is not interchangeable
+ok 10 - individual source opening change or omission is not interchangeable
+  ---
+  duration_ms: 12.979531
+  type: 'test'
+  ...
+# Subtest: unknown net surface remains held even when both scans agree
+ok 11 - unknown net surface remains held even when both scans agree
+  ---
+  duration_ms: 10.530576
+  type: 'test'
+  ...
+# Subtest: missing raw readings cannot pass
+ok 12 - missing raw readings cannot pass
+  ---
+  duration_ms: 8.124898
+  type: 'test'
+  ...
+# Subtest: unknown raw readings cannot pass
+ok 13 - unknown raw readings cannot pass
+  ---
+  duration_ms: 9.239217
+  type: 'test'
+  ...
+# Subtest: different attachment identity holds even for equal measurements
+ok 14 - different attachment identity holds even for equal measurements
+  ---
+  duration_ms: 8.147892
+  type: 'test'
+  ...
+# Subtest: changed document revision/hash rejected or held
+ok 15 - changed document revision/hash rejected or held
+  ---
+  duration_ms: 10.932603
+  type: 'test'
+  ...
+# Subtest: duplicate capture, scan ID, head and takeoff revision rejected
+ok 16 - duplicate capture, scan ID, head and takeoff revision rejected
+  ---
+  duration_ms: 7.115825
+  type: 'test'
+  ...
+# Subtest: all revisions required in order, no cherry-picking or stale head
+ok 17 - all revisions required in order, no cherry-picking or stale head
+  ---
+  duration_ms: 12.432696
+  type: 'test'
+  ...
+# Subtest: all pairs prevent gradual drift even if successive scans agree
+ok 18 - all pairs prevent gradual drift even if successive scans agree
+  ---
+  duration_ms: 18.406227
+  type: 'test'
+  ...
+# Subtest: forged historical derived row with rehashed chain is independently rejected
+ok 19 - forged historical derived row with rehashed chain is independently rejected
+  ---
+  duration_ms: 8.717562
+  type: 'test'
+  ...
+# Subtest: scope mismatch, one scan and malformed receipt fail closed
+ok 20 - scope mismatch, one scan and malformed receipt fail closed
+  ---
+  duration_ms: 5.285554
+  type: 'test'
+  ...
+# Subtest: legacy snapshot on strict native route is inspectable but cannot calculate
+ok 21 - legacy snapshot on strict native route is inspectable but cannot calculate
+  ---
+  duration_ms: 19.794883
+  type: 'test'
+  ...
+# Subtest: held v2 report returned; native material requests rejected server-side
+ok 22 - held v2 report returned; native material requests rejected server-side
+  ---
+  duration_ms: 35.968572
+  type: 'test'
+  ...
+# Subtest: passing v2 gate permits conditional native methods only, no authority
+ok 23 - passing v2 gate permits conditional native methods only, no authority
+  ---
+  duration_ms: 52.143453
+  type: 'test'
+  ...
+# Subtest: snapshot v2 evidence required, legacy cannot smuggle evidence
+ok 24 - snapshot v2 evidence required, legacy cannot smuggle evidence
+  ---
+  duration_ms: 11.367559
+  type: 'test'
+  ...
+# Subtest: retained source, takeoff and capture artifacts match pinned bytes
+ok 25 - retained source, takeoff and capture artifacts match pinned bytes
+  ---
+  duration_ms: 8.164022
+  type: 'test'
+  ...
+# Subtest: a re-pinned but unrelated capture cannot satisfy the ledger
+ok 26 - a re-pinned but unrelated capture cannot satisfy the ledger
+  ---
+  duration_ms: 7.61309
+  type: 'test'
+  ...
+# Subtest: passing numerical report without retained artifacts cannot calculate
+ok 27 - passing numerical report without retained artifacts cannot calculate
+  ---
+  duration_ms: 35.097809
+  type: 'test'
+  ...
+# Subtest: native review rereads pinned artifacts and rejects changes during computation
+ok 28 - native review rereads pinned artifacts and rejects changes during computation
+  ---
+  duration_ms: 50.160835
+  type: 'test'
+  ...
+# Subtest: actual filesystem evidence adapter reads regular bounded files only
+ok 29 - actual filesystem evidence adapter reads regular bounded files only
+  ---
+  duration_ms: 25.56309
+  type: 'test'
+  ...
+# Subtest: every registered source attachment is checked, not merely the main plan
+ok 30 - every registered source attachment is checked, not merely the main plan
+  ---
+  duration_ms: 19.21724
+  type: 'test'
+  ...
+1..30
+# tests 30
+# suites 0
+# pass 30
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 580.721997

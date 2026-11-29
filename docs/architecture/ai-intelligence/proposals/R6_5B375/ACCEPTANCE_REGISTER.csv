@@ -1,0 +1,15 @@
+id,gate,status,evidence_required
+01,Exact cumulative patch staging,PASS_LOCAL,Manifest and runner output
+02,Core intake and publication validation,PASS_LOCAL,Focused test output
+03,Actual application dependency build,NOT_RUN,Current branch clean build
+04,Real authenticated access and cross-tenant denial,BLOCKED,Native auth/RLS tests and revocation
+05,Native PDF upload and page picker runtime,NOT_RUN,Actual synthetic then private PDF intake smoke
+06,Storage source bytes and metadata RLS,NOT_RUN,Exact row and bucket object checks under user identity
+07,Private original/page association,PARTIAL,Durable page/raster provenance and source revision
+08,Measurement-only native acquisition,BLOCKER,Independent attempts and no commercial writes including autosave
+09,Independent rescan and reference accuracy,BLOCKER,Two independent same-scope records plus accuracy/completeness evidence
+10,Automatic evidence orchestration and resume,BLOCKER,No operator JSON or restart for user flow
+11,Unified native UX desktop/mobile,NOT_RUN,Actual source-linked review and recovery scenarios
+12,Native material and actual library review,NOT_RUN,Conditional results and matching against test library
+13,Zero unauthorized pricing or provider calls,NOT_RUN,Database before/after and provider audit in real runtime
+14,Owner end-to-end acceptance,NO_GO,All preceding required gates passed

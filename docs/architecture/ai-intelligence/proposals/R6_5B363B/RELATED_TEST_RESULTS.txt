@@ -1,0 +1,352 @@
+TAP version 13
+# Subtest: metric reconstruction is not pixel calibration; even distorted drawing yields actual dimensions
+ok 1 - metric reconstruction is not pixel calibration; even distorted drawing yields actual dimensions
+  ---
+  duration_ms: 11.234719
+  type: 'test'
+  ...
+# Subtest: physical surface differs from purchase coverage, native root schedule reconciles
+ok 2 - physical surface differs from purchase coverage, native root schedule reconciles
+  ---
+  duration_ms: 47.583667
+  type: 'test'
+  ...
+# Subtest: known opening is held; never silently filled
+ok 3 - known opening is held; never silently filled
+  ---
+  duration_ms: 1.856149
+  type: 'test'
+  ...
+# Subtest: missing topology held
+ok 4 - missing topology held
+  ---
+  duration_ms: 0.338092
+  type: 'test'
+  ...
+# Subtest: stale source held
+ok 5 - stale source held
+  ---
+  duration_ms: 0.160934
+  type: 'test'
+  ...
+# Subtest: contradictory dimension held
+ok 6 - contradictory dimension held
+  ---
+  duration_ms: 0.357051
+  type: 'test'
+  ...
+# Subtest: unconstrained dimension held
+ok 7 - unconstrained dimension held
+  ---
+  duration_ms: 0.3503
+  type: 'test'
+  ...
+# Subtest: product rules may not be approved by simulation
+ok 8 - product rules may not be approved by simulation
+  ---
+  duration_ms: 0.675251
+  type: 'test'
+  ...
+# Subtest: invalid product cover held
+ok 9 - invalid product cover held
+  ---
+  duration_ms: 1.787634
+  type: 'test'
+  ...
+# Subtest: stock length too short held by native solver
+ok 10 - stock length too short held by native solver
+  ---
+  duration_ms: 2.529327
+  type: 'test'
+  ...
+# Subtest: explicit scenario assumptions required
+ok 11 - explicit scenario assumptions required
+  ---
+  duration_ms: 0.642832
+  type: 'test'
+  ...
+# Subtest: changing cover invalidates scenario identity without changing geometry
+ok 12 - changing cover invalidates scenario identity without changing geometry
+  ---
+  duration_ms: 1.488282
+  type: 'test'
+  ...
+# Subtest: coplanar split held rather than introducing a false material seam
+ok 13 - coplanar split held rather than introducing a false material seam
+  ---
+  duration_ms: 2.172688
+  type: 'test'
+  ...
+# Subtest: does not mutate sources or scenario
+ok 14 - does not mutate sources or scenario
+  ---
+  duration_ms: 21.26825
+  type: 'test'
+  ...
+# Subtest: raw source, station pixels, written text and calibration reference retained without changing geometry
+ok 15 - raw source, station pixels, written text and calibration reference retained without changing geometry
+  ---
+  duration_ms: 12.977285
+  type: 'test'
+  ...
+# Subtest: projection and actual surface independent, pitch not applied twice
+ok 16 - projection and actual surface independent, pitch not applied twice
+  ---
+  duration_ms: 9.573795
+  type: 'test'
+  ...
+# Subtest: known openings are partial and net not zero when completeness missing
+ok 17 - known openings are partial and net not zero when completeness missing
+  ---
+  duration_ms: 7.278433
+  type: 'test'
+  ...
+# Subtest: zero known openings not a complete zero
+ok 18 - zero known openings not a complete zero
+  ---
+  duration_ms: 4.114095
+  type: 'test'
+  ...
+# Subtest: complete empty openings are a real zero
+ok 19 - complete empty openings are a real zero
+  ---
+  duration_ms: 4.643266
+  type: 'test'
+  ...
+# Subtest: shared ridge captured once, projected vs 3D edge length retained
+ok 20 - shared ridge captured once, projected vs 3D edge length retained
+  ---
+  duration_ms: 8.713944
+  type: 'test'
+  ...
+# Subtest: held contradictory input stays as observation; no candidate areas
+ok 21 - held contradictory input stays as observation; no candidate areas
+  ---
+  duration_ms: 2.319259
+  type: 'test'
+  ...
+# Subtest: ledger is detached and deep-frozen, original data unaffected
+ok 22 - ledger is detached and deep-frozen, original data unaffected
+  ---
+  duration_ms: 1.948338
+  type: 'test'
+  ...
+# Subtest: supersede without deleting prior raw evidence; stale heads rejected
+ok 23 - supersede without deleting prior raw evidence; stale heads rejected
+  ---
+  duration_ms: 6.56939
+  type: 'test'
+  ...
+# Subtest: tampered snapshot or wrong tenant rejected
+ok 24 - tampered snapshot or wrong tenant rejected
+  ---
+  duration_ms: 5.443376
+  type: 'test'
+  ...
+# Subtest: wrong raw source or ambiguous pixel basis rejected
+ok 25 - wrong raw source or ambiguous pixel basis rejected
+  ---
+  duration_ms: 0.665877
+  type: 'test'
+  ...
+# Subtest: serialized chain can be verified using trusted head
+ok 26 - serialized chain can be verified using trusted head
+  ---
+  duration_ms: 2.443197
+  type: 'test'
+  ...
+# Subtest: three independent products, labour and service libraries allowed, never auto-selected
+ok 27 - three independent products, labour and service libraries allowed, never auto-selected
+  ---
+  duration_ms: 6.813519
+  type: 'test'
+  ...
+# Subtest: compatible alternatives from another library remain ambiguous
+ok 28 - compatible alternatives from another library remain ambiguous
+  ---
+  duration_ms: 2.397367
+  type: 'test'
+  ...
+# Subtest: material substitution, mismatched basis, inactive and missing rules are not compatible
+ok 29 - material substitution, mismatched basis, inactive and missing rules are not compatible
+  ---
+  duration_ms: 5.328462
+  type: 'test'
+  ...
+# Subtest: stale library version, catalog epoch, changed requirement or corrected geometry invalidate selection
+ok 30 - stale library version, catalog epoch, changed requirement or corrected geometry invalidate selection
+  ---
+  duration_ms: 10.346154
+  type: 'test'
+  ...
+# Subtest: overall and per-face duplicate coverage rejected, distinct non-overlapping faces accepted
+ok 31 - overall and per-face duplicate coverage rejected, distinct non-overlapping faces accepted
+  ---
+  duration_ms: 3.767
+  type: 'test'
+  ...
+# Subtest: unknown net measurement cannot be selected
+ok 32 - unknown net measurement cannot be selected
+  ---
+  duration_ms: 3.855414
+  type: 'test'
+  ...
+# Subtest: wrong catalog scope or mixed revisions rejected
+ok 33 - wrong catalog scope or mixed revisions rejected
+  ---
+  duration_ms: 3.036585
+  type: 'test'
+  ...
+# Subtest: duplicate item identity and tampered explicit choice rejected
+ok 34 - duplicate item identity and tampered explicit choice rejected
+  ---
+  duration_ms: 4.19039
+  type: 'test'
+  ...
+# Subtest: catalog ordering immaterial, no rates accepted in metadata contract
+ok 35 - catalog ordering immaterial, no rates accepted in metadata contract
+  ---
+  duration_ms: 4.017058
+  type: 'test'
+  ...
+# Subtest: aggregate edge group overlaps individual edge; never doubles shared ridge
+ok 36 - aggregate edge group overlaps individual edge; never doubles shared ridge
+  ---
+  duration_ms: 3.858648
+  type: 'test'
+  ...
+# Subtest: different material systems can be selected on disjoint faces; item IDs namespaced by library
+ok 37 - different material systems can be selected on disjoint faces; item IDs namespaced by library
+  ---
+  duration_ms: 3.229206
+  type: 'test'
+  ...
+# Subtest: unknown source evidence rejected, product rule unit mismatch held
+ok 38 - unknown source evidence rejected, product rule unit mismatch held
+  ---
+  duration_ms: 3.811918
+  type: 'test'
+  ...
+# Subtest: opening perimeter remains unknown until complete scope
+ok 39 - opening perimeter remains unknown until complete scope
+  ---
+  duration_ms: 4.75857
+  type: 'test'
+  ...
+# Subtest: gross area and waste independent, ledger unchanged
+ok 40 - gross area and waste independent, ledger unchanged
+  ---
+  duration_ms: 15.981651
+  type: 'test'
+  ...
+# Subtest: net with known opening and pack rounding
+ok 41 - net with known opening and pack rounding
+  ---
+  duration_ms: 8.61177
+  type: 'test'
+  ...
+# Subtest: unknown net never selected
+ok 42 - unknown net never selected
+  ---
+  duration_ms: 6.320223
+  type: 'test'
+  ...
+# Subtest: native offcuts and allowance are separate alternatives
+ok 43 - native offcuts and allowance are separate alternatives
+  ---
+  duration_ms: 42.494376
+  type: 'test'
+  ...
+# Subtest: native offcuts cannot accept known hole, wrong family, or face scope
+ok 44 - native offcuts cannot accept known hole, wrong family, or face scope
+  ---
+  duration_ms: 13.653669
+  type: 'test'
+  ...
+# Subtest: no extra waste field allowed on offcuts
+ok 45 - no extra waste field allowed on offcuts
+  ---
+  duration_ms: 3.987884
+  type: 'test'
+  ...
+# Subtest: no pitch reapplication or projected basis allowance
+ok 46 - no pitch reapplication or projected basis allowance
+  ---
+  duration_ms: 7.602483
+  type: 'test'
+  ...
+# Subtest: physical length allowance uses true length
+ok 47 - physical length allowance uses true length
+  ---
+  duration_ms: 3.626687
+  type: 'test'
+  ...
+# Subtest: spacing aggregate held; physical edge uses native strict-next
+ok 48 - spacing aggregate held; physical edge uses native strict-next
+  ---
+  duration_ms: 16.509225
+  type: 'test'
+  ...
+# Subtest: area density and pack quantities distinct from area
+ok 49 - area density and pack quantities distinct from area
+  ---
+  duration_ms: 3.877307
+  type: 'test'
+  ...
+# Subtest: labour stays physical and does not receive material waste
+ok 50 - labour stays physical and does not receive material waste
+  ---
+  duration_ms: 3.636512
+  type: 'test'
+  ...
+# Subtest: stale measurement, rules and tampered scenario rejected
+ok 51 - stale measurement, rules and tampered scenario rejected
+  ---
+  duration_ms: 9.527065
+  type: 'test'
+  ...
+# Subtest: duplicate or missing alternative choice cannot be approved
+ok 52 - duplicate or missing alternative choice cannot be approved
+  ---
+  duration_ms: 15.681407
+  type: 'test'
+  ...
+# Subtest: invalid allowances, zero pack and fractional item packs rejected
+ok 53 - invalid allowances, zero pack and fractional item packs rejected
+  ---
+  duration_ms: 10.850988
+  type: 'test'
+  ...
+# Subtest: descriptive name audit only, no match authority
+ok 54 - descriptive name audit only, no match authority
+  ---
+  duration_ms: 2.578612
+  type: 'test'
+  ...
+# Subtest: generic and missing metadata reported
+ok 55 - generic and missing metadata reported
+  ---
+  duration_ms: 0.133432
+  type: 'test'
+  ...
+# Subtest: normalized alias collision across libraries surfaced
+ok 56 - normalized alias collision across libraries surfaced
+  ---
+  duration_ms: 0.28416
+  type: 'test'
+  ...
+# Subtest: invalid blank labels and duplicate ids rejected
+ok 57 - invalid blank labels and duplicate ids rejected
+  ---
+  duration_ms: 0.228436
+  type: 'test'
+  ...
+1..57
+# tests 57
+# suites 0
+# pass 57
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 255.711084

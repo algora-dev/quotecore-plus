@@ -1,0 +1,8 @@
+R6.5B3.7.1 final exact staged candidate — offline verification
+Baseline B37 cumulative exit 0; established suites 314 + 22 + 498 + 109 = 943.
+Final cumulative runner exit 0; established suites 314 + 22 + 528 + 109 = 973 (includes the new 30 tests).
+101 additional native tests passed; 22 separate pricing strategy assertions passed (regression only, no live pricing).
+All focused stage reruns passed, including 30/30 B371; strict targeted TypeScript and native route/adapter/UI TSX transpile syntax checks passed.
+Previous independent integer and translated geometry oracles, PDF, GEOS coverage/line, Cartesian face oracles passed. Prior injected test workstation desktop/mobile interactions passed, not actual native app React/SDK mount.
+Private Lot 7 cumulative replay passed; independent source vector and conditional material conservation audits completed, results separately packaged. Two native pilot replays byte-identical. No fresh private project data or raw private logs in public source.
+Native app dependencies unavailable (npm ci offline ENOTCACHED zwitch); no live auth/RLS, actual SDK build or native route browser run. No provider calls, writes, deployment, order or pricing authorization.

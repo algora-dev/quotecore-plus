@@ -1,0 +1,46 @@
+{
+  "stage": "R6.5B3.2; apply after R6.5B3",
+  "patch_sha256": "01cc555f6be1c50ff96b231335e46f5744e5f309f0a518121b3b47efde7b1629",
+  "changes": {
+    "app/lib/takeoff/componentCompleteness.ts": {
+      "before": null,
+      "after": "472ef631c6dab8c33cf38943f630be8ed7c0810b0b8a4a6f883dd2a6a4421ea6"
+    },
+    "app/lib/takeoff/faceQuantityReview.ts": {
+      "before": null,
+      "after": "463469cd0c1671b2ca61f652fa163339e30017e99a2aa270f6826b565e9ecc65"
+    },
+    "app/lib/takeoff/measurementReview.ts": {
+      "before": "1d546d404ac0a08224497b6b1eda2f9921c94ef87a6b38620202f4f8a8a84ff5",
+      "after": "960774136b402142fd87fa4e898f3efed23c413f077527ce47e14c1c0ed3c5bb"
+    },
+    "app/lib/takeoff/measurementReviewDisplay.ts": {
+      "before": "70acf6b9aeb85713298fd102bd73c6430fb85cd790cc294ecd266740ebae4407",
+      "after": "1c82cde42562880acc09723a6a6c0cbf5b17f42d5114ec97c88a07e8da65ad43"
+    },
+    "app/components/takeoff/MeasurementEvidenceReview.tsx": {
+      "before": "5546060a41b3ca99be6ce3164694f0a88d725943415ad99e8e0f394fedbc315a",
+      "after": "37532f233f234fc2e75c997b8d0304b02465ba4732ed8542f21af245fef68ecb"
+    },
+    "tests/convergence/r65b32-components.test.ts": {
+      "before": null,
+      "after": "51d543e5e6362cf6d86ec6d116f534358836f9582e14366fc41120dab1167f6e"
+    },
+    "tests/convergence/r65b32-face-quantity.test.ts": {
+      "before": null,
+      "after": "3d03b16f460b73321761ab8f92a554faf773011855f95aff1d3be5438bcf0067"
+    },
+    "tests/plan-r65b32/line-oracle.py": {
+      "before": null,
+      "after": "0a41ef3449880a1ce79f8c33c70dd53ffb8ebbd4bfd1cd46b91c64e450f66fda"
+    },
+    "tests/plan-r65b32/check-line-oracle.cjs": {
+      "before": null,
+      "after": "ce5a8b8c559c4c98f95ca8ae527241dc66d177d41d6ef21a800bdccac0848880"
+    },
+    "tests/plan-r65b32/check-face-oracle.cjs": {
+      "before": null,
+      "after": "eab711a55d82a74d1f1c9b34e06fdd2a7c955c324e8fb88028701bd1efad9733"
+    }
+  }
+}

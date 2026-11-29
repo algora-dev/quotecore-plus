@@ -1,0 +1,160 @@
+TAP version 13
+# Subtest: default, zero, fractional, and upper bound are validated without silent coercion
+ok 1 - default, zero, fractional, and upper bound are validated without silent coercion
+  ---
+  duration_ms: 2.650962
+  type: 'test'
+  ...
+# Subtest: decimal thresholds are inclusive and symmetric at 0, 0.25, 1.5 and 100 percent
+ok 2 - decimal thresholds are inclusive and symmetric at 0, 0.25, 1.5 and 100 percent
+  ---
+  duration_ms: 0.771652
+  type: 'test'
+  ...
+# Subtest: independent basis-point oracle for 20000 variable-tolerance cases
+ok 3 - independent basis-point oracle for 20000 variable-tolerance cases
+  ---
+  duration_ms: 52.165823
+  type: 'test'
+  ...
+# Subtest: zero reference and exact counts cannot be relaxed
+ok 4 - zero reference and exact counts cannot be relaxed
+  ---
+  duration_ms: 0.363767
+  type: 'test'
+  ...
+# Subtest: strict custom tolerance can hold while default passes
+ok 5 - strict custom tolerance can hold while default passes
+  ---
+  duration_ms: 39.691698
+  type: 'test'
+  ...
+# Subtest: relaxed tolerance reports default deviations without changing original measurements
+ok 6 - relaxed tolerance reports default deviations without changing original measurements
+  ---
+  duration_ms: 15.814985
+  type: 'test'
+  ...
+# Subtest: missing opening, missing original reading and unknown net cannot be relaxed
+ok 7 - missing opening, missing original reading and unknown net cannot be relaxed
+  ---
+  duration_ms: 36.833665
+  type: 'test'
+  ...
+# Subtest: count mismatch is separately classified and always held
+ok 8 - count mismatch is separately classified and always held
+  ---
+  duration_ms: 10.806813
+  type: 'test'
+  ...
+# Subtest: all-pairs drift still holds under a custom threshold
+ok 9 - all-pairs drift still holds under a custom threshold
+  ---
+  duration_ms: 15.508654
+  type: 'test'
+  ...
+# Subtest: missing evidence requests a genuinely independent scan even under relaxed policy
+ok 10 - missing evidence requests a genuinely independent scan even under relaxed policy
+  ---
+  duration_ms: 2.539775
+  type: 'test'
+  ...
+# Subtest: discrepancies are grouped by feature across scan pairs and point at source locators
+ok 11 - discrepancies are grouped by feature across scan pairs and point at source locators
+  ---
+  duration_ms: 35.917946
+  type: 'test'
+  ...
+# Subtest: source mismatch is prioritized ahead of numerical work
+ok 12 - source mismatch is prioritized ahead of numerical work
+  ---
+  duration_ms: 19.35842
+  type: 'test'
+  ...
+# Subtest: relaxed default deviations become advisory tasks, not invisible
+ok 13 - relaxed default deviations become advisory tasks, not invisible
+  ---
+  duration_ms: 10.083074
+  type: 'test'
+  ...
+# Subtest: plan is pinned to measurement head and policy; no mutation
+ok 14 - plan is pinned to measurement head and policy; no mutation
+  ---
+  duration_ms: 22.591779
+  type: 'test'
+  ...
+# Subtest: passing numeric report still requires independent accuracy review
+ok 15 - passing numeric report still requires independent accuracy review
+  ---
+  duration_ms: 8.759671
+  type: 'test'
+  ...
+# Subtest: native request policy is validated before access, no untrusted fields accepted
+ok 16 - native request policy is validated before access, no untrusted fields accepted
+  ---
+  duration_ms: 9.889632
+  type: 'test'
+  ...
+# Subtest: native policy edit re-evaluates and invalidates prior context; no price authorization
+ok 17 - native policy edit re-evaluates and invalidates prior context; no price authorization
+  ---
+  duration_ms: 92.273738
+  type: 'test'
+  ...
+# Subtest: method scenario context cannot survive policy or rationale change
+ok 18 - method scenario context cannot survive policy or rationale change
+  ---
+  duration_ms: 97.614035
+  type: 'test'
+  ...
+# Subtest: omitting policy on follow-up resets to default and cannot reuse prior context
+ok 19 - omitting policy on follow-up resets to default and cannot reuse prior context
+  ---
+  duration_ms: 55.897271
+  type: 'test'
+  ...
+# Subtest: relaxed policy cannot bypass missing receipts or retained bytes
+ok 20 - relaxed policy cannot bypass missing receipts or retained bytes
+  ---
+  duration_ms: 97.784702
+  type: 'test'
+  ...
+# Subtest: unused datum height discrepancy is detected even when derived physical quantities agree
+ok 21 - unused datum height discrepancy is detected even when derived physical quantities agree
+  ---
+  duration_ms: 9.525454
+  type: 'test'
+  ...
+# Subtest: removed section dimension and redundant pitch checks cannot be hidden by equal physical totals
+ok 22 - removed section dimension and redundant pitch checks cannot be hidden by equal physical totals
+  ---
+  duration_ms: 18.912779
+  type: 'test'
+  ...
+# Subtest: changed registered source span cannot hide behind unchanged physical geometry
+ok 23 - changed registered source span cannot hide behind unchanged physical geometry
+  ---
+  duration_ms: 7.322516
+  type: 'test'
+  ...
+# Subtest: changed pixel calibration reference must be reviewed regardless of tolerance
+ok 24 - changed pixel calibration reference must be reviewed regardless of tolerance
+  ---
+  duration_ms: 9.236558
+  type: 'test'
+  ...
+# Subtest: truncated investigation never hides absolute accuracy requirement
+ok 25 - truncated investigation never hides absolute accuracy requirement
+  ---
+  duration_ms: 9.909982
+  type: 'test'
+  ...
+1..25
+# tests 25
+# suites 0
+# pass 25
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 821.726261

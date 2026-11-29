@@ -1,0 +1,515 @@
+--- a/app/lib/takeoff/precision/precisionGeometry.ts
++++ b/app/lib/takeoff/precision/precisionGeometry.ts
+@@ -57,16 +57,24 @@
+   return true;
+ }
+ 
+-/** |signed| area via the shoelace sum (always >= 0). */
++/** Translate to a local origin before the shoelace sum to avoid cancellation
++ * when the same small polygon is far from the coordinate origin. */
++function signedTwiceArea(vertices: readonly Vertex[]): number {
++  if (!vertices.length) return 0;
++  const origin = vertices[0].point;
++  let sum = 0, correction = 0;
++  for (let i = 1; i + 1 < vertices.length; i++) {
++    const a = vertices[i].point, b = vertices[i + 1].point;
++    const term = (a.x-origin.x)*(b.y-origin.y)-(a.y-origin.y)*(b.x-origin.x);
++    const y = term - correction, next = sum + y;
++    correction = (next - sum) - y;
++    sum = next;
++  }
++  return sum;
++}
++
+ export function polygonArea(vertices: readonly Vertex[]): number {
+-  const n = vertices.length;
+-  let twice = 0;
+-  for (let i = 0; i < n; i++) {
+-    const a = vertices[i].point;
+-    const b = vertices[(i + 1) % n].point;
+-    twice += a.x * b.y - b.x * a.y;
+-  }
+-  return Math.abs(twice) / 2;
++  return Math.abs(signedTwiceArea(vertices)) / 2;
+ }
+ 
+ export function polygonPerimeter(vertices: readonly Vertex[], closed: boolean): number {
+@@ -83,60 +91,45 @@
+ 
+ /** Sign of the polygon winding (+1 CCW in standard axes, -1 CW); 0 when degenerate. */
+ export function windingSign(vertices: readonly Vertex[]): number {
+-  const n = vertices.length;
+-  let twice = 0;
+-  for (let i = 0; i < n; i++) {
+-    const a = vertices[i].point;
+-    const b = vertices[(i + 1) % n].point;
+-    twice += a.x * b.y - b.x * a.y;
+-  }
+-  return Math.sign(twice);
++  return Math.sign(signedTwiceArea(vertices));
+ }
+ 
+ // ─── Self-intersection (simple polygon check) ────────────────────────────
+ 
+-function segmentsIntersect(
+-  p1: Point, p2: Point, p3: Point, p4: Point,
+-  tolerance: number,
+-): boolean {
+-  const d1x = p2.x - p1.x, d1y = p2.y - p1.y;
+-  const d2x = p4.x - p3.x, d2y = p4.y - p3.y;
+-  const denom = d1x * d2y - d1y * d2x;
+-  if (Math.abs(denom) > SELF_INTERSECTION_TOLERANCE) {
+-    const t = ((p3.x - p1.x) * d2y - (p3.y - p1.y) * d2x) / denom;
+-    const u = ((p3.x - p1.x) * d1y - (p3.y - p1.y) * d1x) / denom;
+-    // Strictly interior crossings count; shared endpoints (t/u at 0/1 within
+-    // tolerance) are the polygon's own joints and do not count.
+-    const eps = tolerance;
+-    return t > eps && t < 1 - eps && u > eps && u < 1 - eps;
+-  }
+-  // Parallel/collinear: treat as intersecting only when overlapping over a
+-  // measurable length (overlapping edges invalidate the boundary per §8.4).
+-  const cross = (p3.x - p1.x) * d1y - (p3.y - p1.y) * d1x;
+-  if (Math.abs(cross) > GEOMETRY_TOLERANCE * (1 + Math.hypot(d1x, d1y))) return false;
+-  // Collinear: project p3/p4 onto segment p1..p2 and test overlap.
+-  const len2 = d1x * d1x + d1y * d1y;
+-  if (len2 <= GEOMETRY_TOLERANCE * GEOMETRY_TOLERANCE) return false;
+-  const t3 = ((p3.x - p1.x) * d1x + (p3.y - p1.y) * d1y) / len2;
+-  const t4 = ((p4.x - p1.x) * d1x + (p4.y - p1.y) * d1y) / len2;
+-  const lo = Math.max(0, Math.min(t3, t4));
+-  const hi = Math.min(1, Math.max(t3, t4));
+-  return hi - lo > GEOMETRY_TOLERANCE;
++function segmentsIntersect(p1: Point, p2: Point, p3: Point, p4: Point, tolerance: number): boolean {
++  // Disjoint bounding boxes cannot intersect; avoid expensive predicates
++  // for most pairs of edges on a normal outline.
++  if (Math.max(p1.x,p2.x)+tolerance<Math.min(p3.x,p4.x) || Math.max(p3.x,p4.x)+tolerance<Math.min(p1.x,p2.x) || Math.max(p1.y,p2.y)+tolerance<Math.min(p3.y,p4.y) || Math.max(p3.y,p4.y)+tolerance<Math.min(p1.y,p2.y)) return false;
++  // Distance-to-line tolerance is in scene units, not dimensionless t/u.
++  const side = (a: Point, b: Point, p: Point) => {
++    const dx=b.x-a.x, dy=b.y-a.y;
++    const d=(dx*(p.y-a.y)-dy*(p.x-a.x))/Math.hypot(dx,dy);
++    return d > tolerance ? 1 : d < -tolerance ? -1 : 0;
++  };
++  const on = (a: Point,b: Point,p: Point) => p.x>=Math.min(a.x,b.x)-tolerance && p.x<=Math.max(a.x,b.x)+tolerance && p.y>=Math.min(a.y,b.y)-tolerance && p.y<=Math.max(a.y,b.y)+tolerance;
++  const a=side(p1,p2,p3), b=side(p1,p2,p4), c=side(p3,p4,p1), d=side(p3,p4,p2);
++  return (a*b<0 && c*d<0) || (a===0&&on(p1,p2,p3)) || (b===0&&on(p1,p2,p4)) || (c===0&&on(p3,p4,p1)) || (d===0&&on(p3,p4,p2));
+ }
+ 
+ /**
+  * Self-intersection test for a CLOSED outline. Adjacent edges (sharing a
+  * vertex) never count. Returns the first offending pair of vertex indices,
+  * or null when the boundary is simple. Tolerance policy (spec §8.4): proper
+- * crossings and overlapping collinear edges invalidate; exact vertex-sharing
+- * at joints does not.
++ * crossings, non-adjacent touches and overlapping edges invalidate; normal
++ * adjacent joints do not.
+  */
+ export function findSelfIntersection(
+   vertices: readonly Vertex[],
+   tolerance: number = GEOMETRY_TOLERANCE,
+ ): readonly [number, number] | null {
+   const n = vertices.length;
+-  if (n < 4) return null; // triangle cannot self-intersect
++  if (n < 3) return null;
++  // Adjacent edges may share their joint, but may not retrace one another.
++  for (let i=0;i<n;i++) {
++    const a=vertices[(i+n-1)%n].point,b=vertices[i].point,c=vertices[(i+1)%n].point;
++    const ux=a.x-b.x,uy=a.y-b.y,vx=c.x-b.x,vy=c.y-b.y;
++    if (ux*vx+uy*vy>0 && Math.abs(ux*vy-uy*vx)<=tolerance*Math.min(Math.hypot(ux,uy),Math.hypot(vx,vy))) return [(i+n-1)%n,i];
++  }
+   for (let i = 0; i < n; i++) {
+     const j = (i + 1) % n;
+     for (let k = i + 1; k < n; k++) {
+@@ -217,7 +210,7 @@
+     }
+     if (verticesDistinct(vertices) && vertices.length >= MIN_CLOSED_OUTLINE_VERTICES) {
+       const area = polygonArea(vertices);
+-      if (area <= GEOMETRY_TOLERANCE) {
++      if (!Number.isFinite(area) || area <= GEOMETRY_TOLERANCE) {
+         issues.push({
+           code: 'degenerate-area',
+           severity: 'blocking',
+--- a/app/lib/takeoff/calibrationRecompute.ts
++++ b/app/lib/takeoff/calibrationRecompute.ts
+@@ -8,6 +8,7 @@
+ // counts) are skipped and listed.
+ import type { EffectiveCalibration } from './calibrationTypes';
+ import { METERS_PER_FOOT } from './calibrationCandidates';
++import { polygonArea, polygonPerimeter, verticesDistinct, findSelfIntersection, GEOMETRY_TOLERANCE } from './precision/precisionGeometry';
+ 
+ export type RecomputeMeasurementType =
+   | 'line'
+@@ -113,24 +114,22 @@
+   skipped: RecomputeSkipped[];
+ }
+ 
++// Bound quadratic topology validation for untrusted/stored geometry. Native
++// scene paths are normally small; larger polygons need explicit review.
++export const MAX_RECOMPUTE_POINTS = 2048;
++function validPoints(points: ReadonlyArray<{x:number;y:number}>): boolean {
++  return Array.isArray(points) && points.length <= MAX_RECOMPUTE_POINTS &&
++    Array.from(points).every(p=>p!=null && Number.isFinite(p.x) && Number.isFinite(p.y));
++}
+ function polygonPixelArea(points: ReadonlyArray<{ x: number; y: number }>): number {
+-  let sum = 0;
+-  for (let i = 0; i < points.length; i++) {
+-    const j = (i + 1) % points.length;
+-    sum += points[i].x * points[j].y;
+-    sum -= points[j].x * points[i].y;
+-  }
+-  return Math.abs(sum / 2);
+-}
+-
++  if (!validPoints(points) || points.length<3) return NaN;
++  const vertices=points.map((point,i)=>({point,id:String(i)}));
++  const area=polygonArea(vertices);
++  return Number.isFinite(area) && area>GEOMETRY_TOLERANCE && verticesDistinct(vertices) && !findSelfIntersection(vertices) ? area : NaN;
++}
+ function polylinePixelLength(points: ReadonlyArray<{ x: number; y: number }>): number {
+-  let total = 0;
+-  for (let i = 1; i < points.length; i++) {
+-    const dx = points[i].x - points[i - 1].x;
+-    const dy = points[i].y - points[i - 1].y;
+-    total += Math.sqrt(dx * dx + dy * dy);
+-  }
+-  return total;
++  if (!validPoints(points) || points.length<2 || points.some((p,i)=>i>0 && Math.hypot(p.x-points[i-1].x,p.y-points[i-1].y)<=GEOMETRY_TOLERANCE)) return NaN;
++  return polygonPerimeter(points.map((point,i)=>({point,id:String(i)})),false);
+ }
+ 
+ /** Pitch factor identical to app/lib/pricing/engine.ts rafterPitchFactor. */
+@@ -166,7 +165,7 @@
+ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeResult {
+   const { measurements, roofAreas, oldScale, newCalibration } = input;
+ 
+-  if (!newCalibration || !Number.isFinite(newCalibration.scale) || newCalibration.scale <= 0) {
++  if (!newCalibration || !Number.isFinite(newCalibration.scale) || newCalibration.scale <= 0 || !['meters','feet'].includes(newCalibration.unit)) {
+     throw new Error('computeCalibrationRecompute: invalid newCalibration');
+   }
+   if (oldScale !== null && (!Number.isFinite(oldScale) || oldScale <= 0)) {
+@@ -184,6 +183,8 @@
+ 
+   // --- Roof areas first: their recomputed plan areas feed derived entries. ---
+   const newPlanAreaByRoofAreaId = new Map<string, number>();
++  const roofIds = new Set<string>();
++  const measurementIds = new Set<string>();
+   for (const ra of roofAreas) {
+     if (!ra || typeof ra.id !== 'string' || !Array.isArray(ra.points) || ra.points.length < 3) {
+       errors.push({
+@@ -193,12 +194,14 @@
+       });
+       continue;
+     }
++    if (roofIds.has(ra.id)) { errors.push({recordId:ra.id,code:'INVALID_RECORD',message:'duplicate roof geometry identity'}); continue; }
++    roofIds.add(ra.id);
+     const pxArea = polygonPixelArea(ra.points);
+     if (!Number.isFinite(pxArea) || pxArea <= 0) {
+       errors.push({
+         recordId: ra.id,
+         code: 'MISSING_GEOMETRY',
+-        message: 'roof area polygon has zero pixel area - cannot rescale',
++        message: 'roof area polygon has invalid geometry or zero pixel area - cannot rescale',
+       });
+       continue;
+     }
+@@ -217,8 +220,11 @@
+       continue;
+     }
+ 
++    if (measurementIds.has(m.id)) { errors.push({recordId:m.id,code:'INVALID_RECORD',message:'duplicate measurement identity'}); continue; }
++    measurementIds.add(m.id);
+     // Scale-independent: point counts.
+     if (m.type === 'point') {
++      if (!Number.isSafeInteger(m.value) || m.value<=0) { errors.push({recordId:m.id,code:'INVALID_RECORD',message:'invalid point count'}); continue; }
+       skipped.push({ id: m.id, type: m.type, reason: 'count is scale-independent' });
+       continue;
+     }
+@@ -275,23 +281,24 @@
+           errors.push({
+             recordId: m.id,
+             code: 'MISSING_GEOMETRY',
+-            message: 'source polygon has zero pixel area - cannot rescale derived entry',
++            message: 'source polygon has invalid geometry or zero pixel area - cannot rescale derived entry',
+           });
+           continue;
+         }
+         newPlan = pxArea * s * s;
+-      } else if (oldScale !== null) {
++      } else if (oldScale !== null && ei.value_basis !== 'pitched') {
+         newPlan = ei.plan_value! * (s / oldScale) * (s / oldScale);
+       } else {
+         errors.push({
+           recordId: m.id,
+           code: 'MISSING_OLD_SCALE',
+-          message: 'derived entry has no resolvable source polygon and no prior calibration - resolve or remove it before recalibrating',
++          message: 'derived entry has no resolvable source polygon or usable plan-only fallback - resolve or remove it before recalibrating',
+         });
+         continue;
+       }
+ 
+       const pitch = resolved?.pitch ?? 0;
++      if (ei.value_basis === 'pitched' && (resolved?.pitch == null || !Number.isFinite(pitch) || pitch<0 || pitch>=90)) { errors.push({recordId:m.id,code:'INVALID_RECORD',message:'pitched entry needs a valid source pitch'}); continue; }
+       const newValue =
+         ei.value_basis === 'pitched' ? newPlan * rafterPitchFactor(pitch) : newPlan;
+ 
+@@ -305,7 +312,7 @@
+     }
+ 
+     // Geometry-bearing records.
+-    if (!hasGeometry(m)) {
++    if (!hasGeometry(m) || !validPoints(m.points!)) {
+       errors.push({
+         recordId: m.id,
+         code: 'MISSING_GEOMETRY',
+@@ -317,8 +324,8 @@
+     const pts = m.points!;
+     switch (m.type) {
+       case 'line': {
+-        if (pts.length < 2) {
+-          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'line needs 2 points' });
++        if (pts.length !== 2) {
++          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'line needs exactly 2 points' });
+           continue;
+         }
+         const px = polylinePixelLength(pts.slice(0, 2));
+@@ -342,7 +349,7 @@
+       case 'length_x_height_freestyle':
+       case 'multi_lineal_lxh_freestyle': {
+         const height = m.entryInputs?.height_m;
+-        if (typeof height !== 'number' || !(height > 0)) {
++        if (typeof height !== 'number' || !Number.isFinite(height) || !(height > 0)) {
+           errors.push({
+             recordId: m.id,
+             code: 'INVALID_RECORD',
+@@ -364,7 +371,7 @@
+           continue;
+         }
+         const depth = m.entryInputs?.depth_m;
+-        if (typeof depth !== 'number' || !(depth > 0)) {
++        if (typeof depth !== 'number' || !Number.isFinite(depth) || !(depth > 0)) {
+           errors.push({
+             recordId: m.id,
+             code: 'INVALID_RECORD',
+@@ -374,7 +381,7 @@
+         }
+         const pxArea = polygonPixelArea(pts);
+         if (!(pxArea > 0)) {
+-          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'volume_3d polygon has zero pixel area - cannot rescale' });
++          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'volume_3d polygon has invalid geometry or zero pixel area - cannot rescale' });
+           continue;
+         }
+         measurementUpdates.push({ id: m.id, type: m.type, value: pxArea * sMeters * sMeters * depth });
+@@ -387,7 +394,7 @@
+         }
+         const pxArea = polygonPixelArea(pts);
+         if (!(pxArea > 0)) {
+-          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'area polygon has zero pixel area - cannot rescale' });
++          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'area polygon has invalid geometry or zero pixel area - cannot rescale' });
+           continue;
+         }
+         measurementUpdates.push({ id: m.id, type: m.type, value: pxArea * s * s });
+@@ -403,12 +410,16 @@
+     }
+   }
+ 
++  // A failed recalibration has no usable update payload, even when some rows
++  // were individually valid. Callers must resolve errors and retry.
++  for (const u of measurementUpdates) if (!Number.isFinite(u.value) || u.value<=0 || (u.planValue!==undefined && (!Number.isFinite(u.planValue)||u.planValue<=0))) errors.push({recordId:u.id,code:'INVALID_RECORD',message:'invalid recomputed quantity'});
++  for (const u of roofAreaUpdates) if (!Number.isFinite(u.area)||u.area<=0) errors.push({recordId:u.id,code:'INVALID_RECORD',message:'invalid recomputed roof area'});
+   return {
+     ok: errors.length === 0,
+     errors,
+-    measurementUpdates,
+-    roofAreaUpdates,
+-    provenance,
++    measurementUpdates: errors.length ? [] : measurementUpdates,
++    roofAreaUpdates: errors.length ? [] : roofAreaUpdates,
++    provenance: errors.length ? [] : provenance,
+     skipped,
+   };
+ }
+--- /dev/null
++++ b/app/lib/takeoff/headlessMeasurement.ts
+@@ -0,0 +1,58 @@
++/** Read-only native takeoff measurement candidate. Scene geometry and calibration
++ * must come from an authorized current page, not model-supplied authority.
++ * Uses the same recompute path as desktop/mobile recalibration. No persistence. */
++import {decodeCalibrationMetadata} from './calibrationCodec';
++import {computeCalibrationRecompute, MAX_RECOMPUTE_POINTS} from './calibrationRecompute';
++import {isPointInRaster} from './calibrationCoordinates';
++import {verticesDistinct} from './precision/precisionGeometry';
++import type {Point} from './calibrationTypes';
++export type MeasurementRequest={imageRevision:string;calibrationMetadata:unknown;type:'area'|'line'|'point'|'multi_lineal'|'volume_3d'|'length_x_height_freestyle'|'multi_lineal_lxh_freestyle';points:unknown;entryInputs?:{depth_m?:number;height_m?:number};scene?:{width:number;height:number}};
++export type MeasurementCandidate={state:'candidate';value:number;unit:'m'|'ft'|'m2'|'ft2'|'m3'|'each';basis:'plan'|'actual'|'count';referenceIds:string[];scaleRangePct:number;boundsChecked:boolean;writeAuthorized:false}|{state:'held';reason:string;writeAuthorized:false};
++const held=(reason:string):MeasurementCandidate=>({state:'held',reason,writeAuthorized:false});
++export function measureCurrentGeometry(req:MeasurementRequest):MeasurementCandidate {
++  if (!req.imageRevision) return held('image_revision_required');
++  const raw=req.calibrationMetadata;
++  // Reject over-cap input before the codec scans arbitrary collections.
++  if (!raw || typeof raw!=='object' || !('references' in raw) || !Array.isArray(raw.references) || raw.references.length<1 || raw.references.length>3) return held('current_calibration_required');
++  const cal=decodeCalibrationMetadata(raw);
++  if(cal.kind!=='v1'||cal.status!=='valid') return held('current_calibration_required');
++  if(cal.metadata.imageRevision!==req.imageRevision) return held('stale_image_revision');
++  if(cal.effective.disagreementWarning) return held('conflicting_calibration');
++  const refs=cal.metadata.references;
++  const spanKey=(a:Point,b:Point)=>[JSON.stringify([a.x,a.y]),JSON.stringify([b.x,b.y])].sort().join(':');
++  if(new Set(refs.map(r=>r.id)).size!==refs.length || new Set(refs.map(r=>spanKey(r.sceneP1,r.sceneP2))).size!==refs.length || new Set(refs.filter(r=>r.referenceId!==null).map(r=>r.referenceId)).size!==refs.filter(r=>r.referenceId!==null).length) return held('duplicate_calibration_reference');
++  if(!Array.isArray(req.points)||!req.points.length||req.points.length>MAX_RECOMPUTE_POINTS||!Array.from(req.points).every(p=>p!==null&&typeof p==='object'&&Number.isFinite(p.x)&&Number.isFinite(p.y))) return held('invalid_geometry');
++  const points=req.points as Point[];
++  if(req.scene){const {width,height}=req.scene;
++    if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0) return held('invalid_scene_bounds');
++    if([...points,...refs.flatMap(r=>[r.sceneP1,r.sceneP2])].some(p=>!isPointInRaster(p,width,height))) return held('geometry_outside_scene');
++  }
++  // Runtime boundary: do not pass arbitrary model/row metadata into the
++  // native derived/offcut branches. Only the dimension for the selected tool.
++  const supplied=req.entryInputs;
++  let dimensions:{depth_m?:number;height_m?:number}|undefined;
++  if(req.type==='volume_3d'){
++    if(!supplied||Object.keys(supplied).some(k=>k!=='depth_m')||typeof supplied.depth_m!=='number'||!Number.isFinite(supplied.depth_m)||supplied.depth_m<=0) return held('invalid_geometry_or_dimensions');
++    dimensions={depth_m:supplied.depth_m};
++  } else if(req.type==='length_x_height_freestyle'||req.type==='multi_lineal_lxh_freestyle'){
++    if(!supplied||Object.keys(supplied).some(k=>k!=='height_m')||typeof supplied.height_m!=='number'||!Number.isFinite(supplied.height_m)||supplied.height_m<=0) return held('invalid_geometry_or_dimensions');
++    dimensions={height_m:supplied.height_m};
++  } else if(supplied!==undefined) return held('unsupported_entry_inputs');
++  let value:number;let unit:Extract<MeasurementCandidate,{state:'candidate'}>['unit'];let basis:Extract<MeasurementCandidate,{state:'candidate'}>['basis'];
++  if(req.type==='point'){
++    if(!verticesDistinct(points.map((point,i)=>({point,id:String(i)})))) return held('duplicate_point');
++    value=points.length;unit='each';basis='count';
++  } else {
++    const result=computeCalibrationRecompute({measurements:[{id:'candidate',type:req.type,value:1,points,entryInputs:dimensions}],roofAreas:[],oldScale:cal.effective.scale,newCalibration:cal.effective});
++    const computed=result.measurementUpdates[0]?.value;
++    if(!result.ok||computed===undefined||!Number.isFinite(computed)||computed<=0) return held('invalid_geometry_or_dimensions');
++    value=computed;
++    const imperial=cal.effective.unit==='feet';
++    if(req.type==='area'){unit=imperial?'ft2':'m2';basis='plan';}
++    else if(req.type==='line'||req.type==='multi_lineal'){unit=imperial?'ft':'m';basis='plan';}
++    else if(req.type==='volume_3d'){unit='m3';basis='actual';}
++    else if(req.type==='length_x_height_freestyle'||req.type==='multi_lineal_lxh_freestyle'){unit='m2';basis='actual';}
++    else return held('unsupported_measurement');
++  }
++  return {state:'candidate',value,unit,basis,referenceIds:refs.map(r=>r.id),scaleRangePct:cal.effective.scaleRangePct,boundsChecked:!!req.scene,writeAuthorized:false};
++}
+--- a/app/lib/smart-assistant/intelligence/canonical-estimate-source.ts
++++ b/app/lib/smart-assistant/intelligence/canonical-estimate-source.ts
+@@ -5,8 +5,7 @@
+ import {ensure,unique} from '../../intelligence/contracts/validation';
+ import {digest} from '../../intelligence/policy/approval';
+ import {prepareMeasurements} from '../../intelligence/measurements/prepare';
+-import {computeCalibrationRecompute} from '../../takeoff/calibrationRecompute';
+-import {decodeCalibrationMetadata} from '../../takeoff/calibrationCodec';
++import {measureCurrentGeometry} from '../../takeoff/headlessMeasurement';
+ import type {CanonicalSnapshot,QuoteScope,VerifiedSource,SourceKind} from './canonical-estimate';
+ type Row=Record<string,unknown>;
+ export type RawEstimateRows=Pick<CanonicalSnapshot,'quote'|'areas'|'components'|'entries'|'context'|'libraries'|'genericTradesEnabled'> & {area_entries:Row[];takeoff:Row[];pages:Row[];sessions:Row[]};
+@@ -22,16 +21,17 @@
+  for(const r of raw.entries){const c=raw.components.find(c=>c.id===r.quote_component_id);ensure(c,'entry parent');if(!(c.calc_audit as Row|null)?.intelligence_measurement_binding)add('manual_entry',r);}
+  for(const r of raw.takeoff){
+   const p=raw.pages.find(p=>p.id===r.page_id),session=raw.sessions.find(s=>s.id===p?.session_id);
+-  const cal=decodeCalibrationMetadata(p?.calibration_metadata);
+-  let current=false;
+-  if(p&&session&&typeof p.image_revision==='string'&&cal.kind==='v1'&&cal.status==='valid'&&cal.metadata.imageRevision===p.image_revision&&cal.effective.unit===(r.measurement_unit==='metres'?'meters':r.measurement_unit)&&r.entry_inputs==null){
+-   if(r.measurement_type==='point')current=typeof r.measurement_value==='number'&&Number.isSafeInteger(r.measurement_value)&&r.measurement_value>0;
+-   else if((r.measurement_type==='area'||r.measurement_type==='line')&&typeof r.measurement_value==='number'&&Array.isArray(r.canvas_points)){
+-    const result=computeCalibrationRecompute({measurements:[{id:String(r.id),type:r.measurement_type,value:r.measurement_value,points:r.canvas_points}],roofAreas:[],oldScale:cal.effective.scale,newCalibration:cal.effective});
+-    const actual=result.measurementUpdates[0]?.value;current=result.ok&&typeof actual==='number'&&Math.abs(actual-r.measurement_value)<=0.00005;
++  let current=false;let measurementDiagnostic='unsupported_or_missing_source';
++  if(p&&session&&typeof p.image_revision==='string'&&r.entry_inputs==null&&['area','line','point'].includes(String(r.measurement_type))){
++   const result=measureCurrentGeometry({imageRevision:p.image_revision,calibrationMetadata:p.calibration_metadata,type:r.measurement_type as 'area'|'line'|'point',points:r.canvas_points});
++   if(result.state==='held')measurementDiagnostic=result.reason;
++   else {
++    const expectedUnit=r.measurement_type==='point'?'each':r.measurement_type==='area'?(r.measurement_unit==='feet'?'ft2':'m2'):(r.measurement_unit==='feet'?'ft':'m');
++    current=['metres','meters','feet'].includes(String(r.measurement_unit))&&result.unit===expectedUnit&&typeof r.measurement_value==='number'&&Number.isFinite(r.measurement_value)&&r.measurement_value>0&&(result.unit==='each'?result.value===r.measurement_value:Math.abs(result.value-r.measurement_value)<=0.00005);
++    measurementDiagnostic=current?'geometry_recomputed':'stored_quantity_or_unit_mismatch';
+    }
+   }
+-  add('takeoff',{...r,calibrationCurrent:current,calibrationRevision:digest({page:p??null,session:session??null})});
++  add('takeoff',{...r,calibrationCurrent:current,measurementDiagnostic,calibrationRevision:digest({page:p??null,session:session??null})});
+  }
+  if(tx.job.brief){const prepared=prepareMeasurements(tx.job.brief);
+   for(const c of prepared.candidates){const q=c.source;const unit=q.unit==='roof_square'?'rs':q.unit==='count'?'each':q.unit;const basis=q.basis==='surface'?'actual':q.basis;
+--- a/tests/convergence/r63-canonical.test.ts
++++ b/tests/convergence/r63-canonical.test.ts
+@@ -147,3 +147,5 @@
+  const content=JSON.parse(s.memory[0].content);content.zeroMaterialApproved=true;s.memory[0].content=JSON.stringify(content);
+  const p=preview(s);assert.equal(p.state,'prepared');assert.equal(p.directCosts!.material,0);assert.equal(p.plan!.components[0].priced_quantity,1);
+ });
++
++test('R6.5B canonical source catalog rejects crossing geometry, count mismatch and conflicting calibration',async()=>{const f=new Store();await f.transact(scope,worker,tx=>{const s=fixture();const ref={id:'ref',source:'manual' as const,candidateId:null,referenceId:null,candidateRevision:null,sceneP1:{x:0,y:0},sceneP2:{x:10,y:0},confirmedDistance:10,confirmedUnit:'m' as const,originalLabelText:null,valueCorrected:false};const metadata=encodeCalibrationMetadata({accepted:[ref],workingUnit:'meters',imageRevision:'current'});const raw:RawEstimateRows={quote:s.quote,areas:s.areas,components:s.components,entries:s.entries,area_entries:s.areaEntries,context:s.context,libraries:s.libraries,genericTradesEnabled:false,takeoff:[{...s.sources[1].row}],pages:[{id:page,quote_id:quoteId,session_id:uuid(30),image_revision:'current',calibration_metadata:metadata}],sessions:[{id:uuid(30),quote_id:quoteId,version:1}]};const row=()=>canonicalSourceCatalog(tx,scope,raw).sources.find(x=>x.kind==='takeoff')!.row;raw.takeoff[0].canvas_points=[{x:0,y:0},{x:10,y:8},{x:10,y:0},{x:0,y:10}];raw.takeoff[0].measurement_value=10;assert.equal(row().calibrationCurrent,false);raw.takeoff[0].measurement_type='point';raw.takeoff[0].canvas_points=[{x:1,y:2}];raw.takeoff[0].measurement_value=2;assert.equal(row().calibrationCurrent,false);raw.takeoff[0].measurement_value=1;assert.equal(row().calibrationCurrent,true);raw.pages[0].calibration_metadata=encodeCalibrationMetadata({accepted:[ref,{...ref,id:'ref2',sceneP1:{x:0,y:1},sceneP2:{x:10,y:1},confirmedDistance:15}],workingUnit:'meters',imageRevision:'current'});assert.equal(row().measurementDiagnostic,'conflicting_calibration');return null;});});
+--- /dev/null
++++ b/tests/convergence/r65b-measurement.test.ts
+@@ -0,0 +1,77 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {encodeCalibrationMetadata} from '../../app/lib/takeoff/calibrationCodec';
++import {measureCurrentGeometry,type MeasurementRequest} from '../../app/lib/takeoff/headlessMeasurement';
++import {computeCalibrationRecompute,MAX_RECOMPUTE_POINTS,type RecomputeMeasurementRecord} from '../../app/lib/takeoff/calibrationRecompute';
++import {computeEffectiveCalibration} from '../../app/lib/takeoff/calibration';
++import {polygonArea,findSelfIntersection,windingSign} from '../../app/lib/takeoff/precision/precisionGeometry';
++import type {AcceptedReferenceDraft,Point} from '../../app/lib/takeoff/calibrationTypes';
++const p=(x:number,y:number)=>({x,y});
++const rect=(x=0,y=0,w=100,h=50)=>[p(x,y),p(x+w,y),p(x+w,y+h),p(x,y+h)];
++const ref=(id='r1',distance=10,offset=0):AcceptedReferenceDraft=>({id,source:'manual',candidateId:null,referenceId:null,candidateRevision:null,sceneP1:p(0,offset),sceneP2:p(100,offset),confirmedDistance:distance,confirmedUnit:'m',originalLabelText:null,valueCorrected:false});
++const meta=(refs=[ref()],workingUnit:'meters'|'feet'='meters')=>encodeCalibrationMetadata({accepted:refs,workingUnit,imageRevision:'img'});
++const measure=(patch:Partial<MeasurementRequest>={})=>measureCurrentGeometry({imageRevision:'img',calibrationMetadata:meta(),type:'area',points:rect(),scene:{width:200,height:200},...patch});
++const result=(patch:Partial<MeasurementRequest>={})=>{const r=measure(patch);if(r.state!=='candidate')throw Error(r.reason);return r;};
++const hold=(patch:Partial<MeasurementRequest>,reason:string)=>assert.deepEqual(measure(patch),{state:'held',reason,writeAuthorized:false});
++const cal=computeEffectiveCalibration([ref()],'meters');
++const recompute=(measurements:RecomputeMeasurementRecord[])=>computeCalibrationRecompute({measurements,roofAreas:[],oldScale:cal.scale,newCalibration:cal});
++const area=(id:string,points:Point[]):RecomputeMeasurementRecord=>({id,type:'area',value:1,points});
++const vertices=(points:Point[])=>points.map((point,i)=>({point,id:String(i)}));
++const near=(actual:number,expected:number)=>assert.ok(Math.abs(actual-expected)<=1e-9*Math.max(1,Math.abs(expected)),`${actual} != ${expected}`);
++
++test('headless area, line, polyline and count use native quantities and explicit basis',()=>{
++ const a=result();near(a.value,50);assert.equal(a.unit,'m2');assert.equal(a.basis,'plan');assert.equal(a.boundsChecked,true);assert.equal(a.writeAuthorized,false);
++ const l=result({type:'line',points:[p(0,0),p(30,40)]});near(l.value,5);assert.equal(l.unit,'m');
++ const m=result({type:'multi_lineal',points:[p(0,0),p(30,40),p(30,60)]});near(m.value,7);
++ const c=result({type:'point',points:[p(1,2),p(3,4)]});assert.equal(c.value,2);assert.equal(c.unit,'each');assert.equal(c.basis,'count');
++});
++test('imperial page retains plan units and metric depth and height semantics',()=>{
++ const metadata=meta([ref()],'feet');const a=result({calibrationMetadata:metadata});near(a.value,50/(0.3048**2));assert.equal(a.unit,'ft2');
++ const v=result({calibrationMetadata:metadata,type:'volume_3d',entryInputs:{depth_m:0.25}});near(v.value,12.5);assert.equal(v.unit,'m3');assert.equal(v.basis,'actual');
++ const h=result({calibrationMetadata:metadata,type:'length_x_height_freestyle',points:[p(0,0),p(30,40)],entryInputs:{height_m:2}});near(h.value,10);assert.equal(h.unit,'m2');assert.equal(h.basis,'actual');
++});
++test('runtime metadata cannot substitute an attached plan or offcut quantity for measured geometry',()=>{
++ hold({entryInputs:{value_basis:'plan',plan_value:999} as unknown as MeasurementRequest['entryInputs']},'unsupported_entry_inputs');
++ hold({type:'volume_3d',entryInputs:{depth_m:2,value_basis:'offcuts'} as unknown as MeasurementRequest['entryInputs']},'invalid_geometry_or_dimensions');
++});
++test('stale and contradictory calibration do not produce a quantity',()=>{
++ hold({imageRevision:'other'},'stale_image_revision');hold({calibrationMetadata:meta([ref(),ref('r2',13,10)])},'conflicting_calibration');hold({calibrationMetadata:null},'current_calibration_required');
++});
++test('duplicate IDs, physical reference IDs and reversed spans are not independent calibration evidence',()=>{
++ hold({calibrationMetadata:meta([ref(),ref('r1',10,10)])},'duplicate_calibration_reference');
++ const r=ref('r2');hold({calibrationMetadata:meta([ref(),{...r,sceneP1:r.sceneP2,sceneP2:r.sceneP1}])},'duplicate_calibration_reference');
++ hold({calibrationMetadata:meta([{...ref(),referenceId:'same'},{...ref('r2',10,10),referenceId:'same'}])},'duplicate_calibration_reference');
++});
++test('bounds check includes calibration endpoints; absence of bounds is reported not invented',()=>{
++ hold({points:rect(150,0)},'geometry_outside_scene');hold({scene:{width:50,height:200},points:rect(0,0,20,20)},'geometry_outside_scene');hold({scene:{width:0,height:200}},'invalid_scene_bounds');assert.equal(result({scene:undefined}).boundsChecked,false);
++});
++test('malformed and excessive geometry is bounded; marker counts cannot reuse one position',()=>{
++ hold({points:[null]},'invalid_geometry');hold({points:new Array(3)},'invalid_geometry');hold({points:Array.from({length:MAX_RECOMPUTE_POINTS+1},(_,i)=>p(i,0))},'invalid_geometry');hold({type:'point',points:[p(1,1),p(1,1)]},'duplicate_point');
++});
++test('asymmetric crossing, nonadjacent touch and adjacent retrace are invalid closed boundaries',()=>{
++ const invalid=[[p(0,0),p(100,80),p(100,0),p(0,100)],[p(0,0),p(100,0),p(100,100),p(50,0),p(0,100)],[p(0,0),p(100,0),p(50,0),p(100,100),p(0,100)]];
++ for(const points of invalid){assert.ok(findSelfIntersection(vertices(points)));hold({points},'invalid_geometry_or_dimensions');}
++});
++test('native recompute is all-or-nothing when a valid row precedes an invalid row',()=>{
++ const r=recompute([area('ok',rect()),area('bad',[p(0,0),p(100,80),p(100,0),p(0,100)])]);assert.equal(r.ok,false);assert.deepEqual(r.measurementUpdates,[]);assert.deepEqual(r.provenance,[]);
++});
++test('native recompute rejects duplicate ids and ambiguous line vertices',()=>{
++ assert.equal(recompute([area('a',rect()),area('a',rect())]).ok,false);assert.equal(recompute([{id:'l',type:'line',value:1,points:[p(0,0),p(1,0),p(1,1)]}]).ok,false);
++});
++test('nonfinite results and absent source pitch cannot become successful updates',()=>{
++ const depth=recompute([{id:'v',type:'volume_3d',value:1,points:rect(),entryInputs:{depth_m:Infinity}}]);assert.equal(depth.ok,false);
++ const pitched=recompute([{id:'a',type:'area',value:100,points:[],entryInputs:{value_basis:'pitched',plan_value:50}}]);assert.equal(pitched.ok,false);assert.deepEqual(pitched.measurementUpdates,[]);
++ const overflow=computeCalibrationRecompute({measurements:[area('a',rect())],roofAreas:[],oldScale:1,newCalibration:{...cal,scale:1e200}});assert.equal(overflow.ok,false);assert.deepEqual(overflow.measurementUpdates,[]);
++});
++test('independent geometry oracle: translated/reversed rectangular and concave outlines',()=>{
++ let previousErrors=0;const start=performance.now();
++ const old=(points:Point[])=>Math.abs(points.reduce((sum,a,i)=>{const b=points[(i+1)%points.length];return sum+a.x*b.y-b.x*a.y;},0))/2;
++ for(let i=1;i<=1000;i++){
++  const x=1e8+i*8,y=1e8-i*4,w=1+i%19,h=1+i%13;
++  const points=rect(x,y,w,h);const expected=w*h;
++  if(old(points)!==expected)previousErrors++;
++  assert.equal(polygonArea(vertices(points)),expected);assert.equal(polygonArea(vertices([...points].reverse())),expected);assert.equal(windingSign(vertices(points)),1);
++  const concave=[p(x,y),p(x+2*w,y),p(x+2*w,y+h),p(x+w,y+h),p(x+w,y+2*h),p(x,y+2*h)];assert.equal(polygonArea(vertices(concave)),3*w*h);assert.equal(findSelfIntersection(vertices(concave)),null);
++ }
++ assert.ok(previousErrors>0);console.log(`R6.5B translated-coordinate stress oracle: 1000 rectangle + 1000 concave cases; legacy rectangle mismatches ${previousErrors}; candidate 0; ${(performance.now()-start).toFixed(1)} ms`);
++});

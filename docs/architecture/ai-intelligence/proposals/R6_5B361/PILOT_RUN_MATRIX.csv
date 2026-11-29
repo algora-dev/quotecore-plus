@@ -1,0 +1,9 @@
+configuration,proposed_model,effort,task,qualification_status,notes
+sol-medium,gpt-6.2-sol,medium,investigation,unqualified,baseline for quality and cost comparison
+sol-high,gpt-6.2-sol,high,investigation,unqualified,initial substantive investigation hypothesis
+sol-xhigh,gpt-6.2-sol,xhigh,investigation,unqualified,measure incremental resolution and rework benefit
+astra-high,gpt-6.2-astra,high,investigation,unqualified,compare with Sol on identical source crops
+astra-xhigh,gpt-6.2-astra,xhigh,investigation,unqualified,hard discrepancy cases
+astra-independent,gpt-6.2-astra,high,independent_review,unqualified,compare with Sol primary independently; no approval
+terra-inventory,gpt-6.1-terra,medium,inventory,not_implemented_in_pilot,retain for broader evaluation
+adaptive,operator-defined,adaptive,end_to_end,not_implemented_in_pilot,requires native replay and authorized application integration

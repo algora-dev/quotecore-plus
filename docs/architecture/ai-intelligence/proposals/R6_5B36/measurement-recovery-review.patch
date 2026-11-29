@@ -1,0 +1,397 @@
+--- /dev/null
++++ b/app/lib/takeoff/measurementRecovery.ts
+@@ -0,0 +1,79 @@
++/** R6.5B3.6: experimental, read-only native recovery. A trusted loader supplies
++ * the independently reviewed document census and any review records. Model
++ * suggestions are never review records. Original captures are never modified. */
++import {associatePhysicalDimensions,type AssociationBinding,type AssociationInput,type AssociationResult} from './dimensionSourceAssociation';
++import {bindPdfCapture} from './pdfPlanVectors';
++import {extractPlanReferences,type PlanLabel,type ReferenceProposal} from './planEvidence';
++import {parseDistanceSuggestion,normaliseUnitWord} from './calibrationCandidates';
++import type {DistanceUnit} from './calibrationTypes';
++export type Census={revision:string;documents:{hash:string;pageCount:number}[];pages:{hash:string;pageIndex:number;disposition:'drawing'|'excluded';sourceIds:string[];reviewRef:string}[]};
++export type RecoveryOption={id:string;sourceId:string;zoneId:string;fragments:{id:string;text:string;center:{x:number;y:number}}[];joined:string;label:PlanLabel;span:ReferenceProposal;revision:string;documentHash:string;rasterSha256:string};
++export type RecoveryReview={optionId:string;reviewRef:string;revision:string;documentHash:string;rasterSha256:string;fragmentIds:string[];joined:string;evidenceKey:string};
++const hex=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
++export const recoveryEvidenceKey=(o:RecoveryOption)=>JSON.stringify([o.sourceId,o.zoneId,o.fragments,o.joined,o.span.segmentIds,o.span.assemblyWitnessIds,o.span.sceneP1,o.span.sceneP2]);
++const ref=(s:unknown)=>typeof s==='string'&&s.trim().length>0&&s.length<=128;
++const pageKey=(hash:string,page:number)=>`${hash}:${page}`;
++export function checkPageCensus(binding:AssociationBinding,census:Census):string[]{
++ try{
++ const errors:string[]=[];if(census.revision!==binding.geometry.revision||!Array.isArray(census.documents)||!census.documents.length||census.documents.length>100||!Array.isArray(census.pages)||census.pages.length>2000)return ['invalid_or_stale_census'];
++ const docs=new Map<string,number>();let total=0;
++ for(const d of census.documents){if(!hex(d.hash)||docs.has(d.hash)||!Number.isSafeInteger(d.pageCount)||d.pageCount<1||(total+=d.pageCount)>2000)return ['invalid_document_inventory'];docs.set(d.hash,d.pageCount);}
++ const seen=new Set<string>(),sources=new Set<string>();
++ for(const p of census.pages){const key=pageKey(p.hash,p.pageIndex);if(!docs.has(p.hash)||!Number.isSafeInteger(p.pageIndex)||p.pageIndex<0||p.pageIndex>=docs.get(p.hash)!||seen.has(key)||!ref(p.reviewRef)||!Array.isArray(p.sourceIds)||!['drawing','excluded'].includes(p.disposition))return ['invalid_page_disposition'];seen.add(key);
++ if(p.disposition==='drawing'?!p.sourceIds.length:p.sourceIds.length!==0)return ['invalid_page_disposition'];
++ for(const id of p.sourceIds){const s=binding.geometry.sources.find(s=>s.id===id);if(!s||sources.has(id)||s.documentHash!==p.hash||s.pageIndex!==p.pageIndex)return ['census_source_binding_mismatch'];sources.add(id);}}
++ for(const [hash,n] of docs)for(let i=0;i<n;i++)if(!seen.has(pageKey(hash,i)))errors.push(`unaccounted_page:${pageKey(hash,i)}`);
++ for(const s of binding.geometry.sources)if(!sources.has(s.id))errors.push(`unaccounted_source:${s.id}`);
++ return errors;
++ }catch{return ['invalid_census'];}
++}
++const inside=(l:PlanLabel,z:{x:number;y:number;width:number;height:number})=>l.center.x>=z.x&&l.center.x<=z.x+z.width&&l.center.y>=z.y&&l.center.y<=z.y+z.height;
++const unitNote=(s:string):DistanceUnit|null=>{const m=s.trim().match(/^(?:all\s+)?dimensions\s+(?:are\s+)?in\s+(mm|cm|m|millimetres|millimeters|centimetres|centimeters|metres|meters|feet|inches|ft|in)(?:\s+unless\s+(?:otherwise\s+)?(?:noted|stated|specified))?\.?$/i);return m?normaliseUnitWord(m[1]):null;};
++/** Bounded two-piece numeric or number+unit re-read, using source positions and
++ * strict native span/endpoint extraction. No invented OCR, character widths,
++ * numerical values or source registration. Competing interpretations survive. */
++export function proposeFragmentRecovery(binding:AssociationBinding,input:AssociationInput):{options:RecoveryOption[];findings:string[]}{
++ const options:RecoveryOption[]=[],findings:string[]=[];let checks=0,zoneChecks=0;
++ try{if(!Array.isArray(binding.registrations)||binding.registrations.length>16)return {options:[],findings:['recovery_scope_limit']};for(const r of binding.registrations){const c=input.captures.find(x=>x.sourceId===r.sourceId)?.capture;if(!c||JSON.stringify(c.viewport)!==JSON.stringify(r.viewport))continue;const bound=bindPdfCapture(c,r.source,r.rasterSha256);if(bound.state!=='bound')continue;
++ const ev=bound.evidence;const selectedNote=ev.labels.find(l=>l.id===r.unitNoteLabelId);const unit=selectedNote?unitNote(selectedNote.text):null;
++ for(const z of r.zones){if(++zoneChecks>128)return {options:[],findings:['recovery_zone_limit']};const labels=ev.labels.filter(l=>inside(l,z.box)&&z.labels.some(k=>k.id===l.id&&k.raw===l.text));const source={...r.source,view:z.box};const scoped={...ev,view:z.box};
++ const original=extractPlanReferences(source,{...scoped,labels},new Map(labels.flatMap(l=>unit?[[l.id,unit] as const]:[])),true,true);if(original.state!=='candidate'){findings.push(`native_hold:${r.sourceId}:${z.id}`);continue;}
++ const existing=new Set(original.references.map(x=>x.labelId));
++ // PDF.js may itself merge separate glyph runs with an inserted space. Treat
++ // this as a new interpretation of the original item, not a new source fact.
++ for(const a of labels){if(existing.has(a.id)||!/^\d{1,4} +\d{1,4}$/.test(a.text.trim())||!unit)continue;
++ const joined=a.text.replace(/ /g,'');if(!parseDistanceSuggestion(joined,unit))continue;
++ const label:PlanLabel={...a,id:`recovery-${options.length}`,text:joined};if(ev.labels.some(l=>l.id===label.id))return {options:[],findings:['derived_label_collision']};
++ const rr=extractPlanReferences(source,{...scoped,labels:[label]},new Map([[label.id,unit]]),true,true);if(rr.state!=='candidate'||rr.references.length!==1)continue;const span=rr.references[0];if(original.references.some(x=>(x.segmentIds??[x.segmentId]).some(s=>(span.segmentIds??[span.segmentId]).includes(s))))continue;
++ options.push({id:`${r.sourceId}:${z.id}:${a.id}:space`,sourceId:r.sourceId,zoneId:z.id,fragments:[{id:a.id,text:a.text,center:{...a.center}}],joined,label,span,revision:binding.geometry.revision,documentHash:c.documentHash,rasterSha256:c.rasterSha256});if(options.length>100)return {options:[],findings:['recovery_option_limit']};
++ }
++
++ for(const a of labels)for(const b of labels){if(++checks>50000)return {options:[],findings:['recovery_budget_exceeded']};if(a.id===b.id||existing.has(b.id)||!/^\d{1,7}(?:[.,]\d{0,4})?$/.test(a.text.trim())||! /^(?:\d{1,7}(?:[.,]\d{1,4})?(?:\s*(?:mm|cm|m|ft|in))?|mm|cm|m|ft|in)$/i.test(b.text.trim()))continue;
++
++ const n=Math.hypot(a.direction.x,a.direction.y),m=Math.hypot(b.direction.x,b.direction.y);if(!n||!m)continue;const ux=a.direction.x/n,uy=a.direction.y/n,dx=b.center.x-a.center.x,dy=b.center.y-a.center.y;
++ const scale=original.scene.sourceToScene[0],along=(dx*ux+dy*uy)*scale,off=Math.abs(dx*uy-dy*ux)*scale;if(along<1||along>24||off>1.5||(ux*b.direction.x+uy*b.direction.y)/m<0.995)continue;
++ const joined=a.text.trim()+(/^\d/.test(b.text.trim())?'':' ')+b.text.trim();if(!parseDistanceSuggestion(joined,unit))continue;
++ const label:PlanLabel={id:`recovery-${options.length}`,text:joined,center:{x:(a.center.x+b.center.x)/2,y:(a.center.y+b.center.y)/2},direction:{...a.direction}};
++ if(ev.labels.some(l=>l.id===label.id))return {options:[],findings:['derived_label_collision']};
++ const rr=extractPlanReferences(source,{...scoped,labels:[label]},unit?new Map([[label.id,unit]]):undefined,true,true);if(rr.state!=='candidate'||rr.references.length!==1)continue;const span=rr.references[0];if(original.references.some(x=>x.labelId!==a.id&&x.labelId!==b.id&&(x.segmentIds??[x.segmentId]).some(s=>(span.segmentIds??[span.segmentId]).includes(s))))continue;
++ options.push({id:`${r.sourceId}:${z.id}:${a.id}:${b.id}`,sourceId:r.sourceId,zoneId:z.id,fragments:[a,b].map(l=>({id:l.id,text:l.text,center:{...l.center}})),joined,label,span,revision:binding.geometry.revision,documentHash:c.documentHash,rasterSha256:c.rasterSha256});if(options.length>100)return {options:[],findings:['recovery_option_limit']};
++ }
++ }}return {options,findings};}catch{return {options:[],findings:['invalid_recovery_input']};}
++}
++export function recoverMeasurement(binding:AssociationBinding,input:AssociationInput,census:Census,reviews:readonly RecoveryReview[]=[]){
++ const original=associatePhysicalDimensions(binding,input);const censusFindings=checkPageCensus(binding,census);const recovery=proposeFragmentRecovery(binding,input);const findings=[...censusFindings,...recovery.findings];let replay:AssociationResult|null=null;
++ if(!Array.isArray(reviews)||reviews.length>100){findings.push('invalid_recovery_reviews');}else if(reviews.length){try{
++ const b=structuredClone(binding),i=structuredClone(input);const claimed=new Set<string>(),claimedSpans=new Set<string>();
++ for(const review of reviews){const o=recovery.options.find(x=>x.id===review.optionId);if(!o||!ref(review.reviewRef)||review.revision!==o.revision||review.documentHash!==o.documentHash||review.rasterSha256!==o.rasterSha256||review.joined!==o.joined||review.evidenceKey!==recoveryEvidenceKey(o)||JSON.stringify(review.fragmentIds)!==JSON.stringify(o.fragments.map(f=>f.id)))throw Error('stale_or_invalid_recovery_review');
++ const fids=o.fragments.map(f=>f.id);const spans=o.span.segmentIds??[o.span.segmentId];const competing=recovery.options.some(x=>x.id!==o.id&&x.sourceId===o.sourceId&&(x.fragments.some(f=>fids.includes(f.id))||(x.span.segmentIds??[x.span.segmentId]).some(s=>spans.includes(s))));if(competing)throw Error('competing_recovery_options');
++ if(fids.some(f=>claimed.has(o.sourceId+':'+f))||spans.some(s=>claimedSpans.has(o.sourceId+':'+s)))throw Error('duplicate_recovery_review');fids.forEach(f=>claimed.add(o.sourceId+':'+f));spans.forEach(s=>claimedSpans.add(o.sourceId+':'+s));
++ const reg=b.registrations.find(r=>r.sourceId===o.sourceId)!,zone=reg.zones.find(z=>z.id===o.zoneId)!,capture=i.captures.find(c=>c.sourceId===o.sourceId)!.capture;if(capture.vectors.state!=='extracted')throw Error('unavailable_original');
++ capture.vectors.labels=capture.vectors.labels.filter(l=>!fids.includes(l.id));capture.vectors.labels.push(o.label);zone.labels=zone.labels.filter(l=>!fids.includes(l.id));zone.labels.push({id:o.label.id,raw:o.joined});
++ }
++ if(recovery.options.some(o=>!reviews.some(r=>r.optionId===o.id)))throw Error('unreviewed_recovery_options');
++ if(!findings.length)replay=associatePhysicalDimensions(b,i);
++ }catch(e){findings.push(e instanceof Error?e.message:'invalid_recovery_review');}}
++ if(!reviews.length&&recovery.options.length)findings.push('unreviewed_recovery_options');
++ const effective=replay??original;const state=findings.length||effective.state!=='reconstructed'?'held':'candidate';
++ return {state,original,replay,options:recovery.options,findings,reviewHistory:structuredClone(reviews),totals:state==='candidate'?effective.geometry?.totals??null:null,quantityApproved:false as const,writeAuthorized:false as const};
++}
+--- /dev/null
++++ b/app/lib/intelligence/policy/measurement-investigation.ts
+@@ -0,0 +1,43 @@
++/** R6.5B3.6 experimental investigation sequencing. Pure, no provider dispatch,
++ * reservation, persistence or approval. Trusted server must construct evidence,
++ * admission and history; a model cannot provide its own authority or telemetry. */
++import {chooseMeasurementReasoning,type Profile,type Request,type Stage} from './measurement-reasoning';
++import {admit,type AuthoritySnapshot,type ActionRequest,type Spend} from './admission';
++import {parsePolicy} from '../contracts/policy';
++export type Evidence={id:string;documentHash:string;pageIndex:number;revision:string;locator:string};
++export type InvestigationScope={revision:string;evidence:readonly Evidence[];nativeHeld:boolean;requiresIndependent:boolean;nativeFindings:readonly string[]};
++export type Attempt={stage:Stage;profileId:string;providerModel:string;revision:string;outcome:'suggested'|'invalid'|'failed'|'disagrees'|'agrees';evidenceIds:readonly string[]};
++export type ModelSuggestion={revision:string;observations:{evidenceId:string;kind:'recheck'|'possible_fragment'|'possible_conflict'|'possible_omission';note:string}[]};
++const hex=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
++const short=(s:unknown,max=128):s is string=>typeof s==='string'&&s.trim().length>0&&s.length<=max;
++const exact=(x:unknown,keys:string[])=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
++function validScope(s:InvestigationScope){return short(s.revision)&&typeof s.nativeHeld==='boolean'&&typeof s.requiresIndependent==='boolean'&&Array.isArray(s.nativeFindings)&&s.nativeFindings.length<=200&&s.nativeFindings.every(x=>short(x,256))&&Array.isArray(s.evidence)&&s.evidence.length>0&&s.evidence.length<=200&&new Set(s.evidence.map(e=>e.id)).size===s.evidence.length&&s.evidence.every(e=>short(e.id)&&hex(e.documentHash)&&Number.isSafeInteger(e.pageIndex)&&e.pageIndex>=0&&e.revision===s.revision&&short(e.locator,256));}
++/** Only an evidence-linked hypothesis, not a new measurement, source disposition,
++ * trusted citation or instruction. Exact schema rejects extra write/approval fields. */
++export function validateInvestigationSuggestion(raw:unknown,scope:InvestigationScope):ModelSuggestion|null{
++ try{if(!validScope(scope)||!exact(raw,['revision','observations']))return null;const r=raw as ModelSuggestion;if(r.revision!==scope.revision||!Array.isArray(r.observations)||!r.observations.length||r.observations.length>50)return null;
++ const seen=new Set<string>();for(const o of r.observations){if(!exact(o,['evidenceId','kind','note'])||!scope.evidence.some(e=>e.id===o.evidenceId)||!['recheck','possible_fragment','possible_conflict','possible_omission'].includes(o.kind)||!short(o.note,1000))return null;const key=o.evidenceId+'\0'+o.kind;if(seen.has(key))return null;seen.add(key);}return structuredClone(r);
++ }catch{return null;}
++}
++export function nextMeasurementInvestigation(args:{policy:unknown;authority:AuthoritySnapshot;request:ActionRequest;scope:InvestigationScope;profiles:readonly Profile[];history:readonly Attempt[];job:Spend;company:Spend;elapsedMs:number;inputTokens:number;outputTokens:number;mode:Request['mode']}){
++ const hold=(reason:string)=>({state:'hold' as const,reason,approval:false as const});
++ try{const {scope:s,history:h}=args,p=parsePolicy(args.policy);if(args.request.action!=='prepare_measurements')return hold('wrong_action');const admission=admit(p,args.authority,args.request);if(!admission.allowed)return hold(admission.reason);if(!validScope(s)||!Array.isArray(h)||h.length>p.maxAttempts||!Number.isSafeInteger(args.elapsedMs)||args.elapsedMs<0)return hold('invalid_scope_or_history');
++ if(h.some(a=>a.revision!==s.revision||!args.profiles.some(p=>p.registry.id===a.profileId&&p.providerModel===a.providerModel&&p.qualifiedStages.includes(a.stage))||!['investigate','independent_review'].includes(a.stage)||!(a.stage==='investigate'?['suggested','invalid','failed']:['invalid','failed','agrees','disagrees']).includes(a.outcome)||!Array.isArray(a.evidenceIds)||a.evidenceIds.some((id:string)=>!s.evidence.some(e=>e.id===id))||((a.outcome==='suggested'||a.outcome==='agrees'||a.outcome==='disagrees')&&!a.evidenceIds.length))||new Set(h.map(a=>a.profileId)).size!==h.length)return hold('invalid_or_stale_history');
++ // A disagreement cannot be overruled by more model agreement. Native replay
++ // or authorized human investigation must supply a fresh scope/revision.
++ if(h.some(a=>a.outcome==='disagrees'))return hold('independent_disagreement');
++ const primary=h.filter(a=>a.stage==='investigate'&&a.outcome==='suggested');const reviews=h.filter(a=>a.stage==='independent_review');
++ if(reviews.some(a=>!primary.length||primary.some(p=>p.providerModel===a.providerModel)||h.indexOf(a)<h.indexOf(primary[0])))return hold('invalid_independent_history');
++ if(!s.nativeHeld&&!s.requiresIndependent)return {state:'native_candidate' as const,approval:false as const};
++ if(!s.nativeHeld&&s.requiresIndependent&&reviews.some(a=>a.outcome==='agrees'))return {state:'native_candidate' as const,approval:false as const};
++ if(s.nativeHeld&&primary.length)return hold('native_recheck_required'); // no loop that retries a successful proposal before native validation
++ const stage:Stage=s.nativeHeld||!primary.length?'investigate':'independent_review';
++ if(h.length>=p.maxAttempts||args.elapsedMs>=p.maxTaskMs)return hold('attempt_or_time_limit');
++ const decision=chooseMeasurementReasoning(p,args.profiles,{stage,unresolved:true,needsVision:true,inputTokens:args.inputTokens,outputTokens:args.outputTokens,attempts:h.length,elapsedMs:args.elapsedMs,priorProfileIds:h.map(a=>a.profileId),priorProviderModels:h.map(a=>a.providerModel),mode:args.mode},args.job,args.company);
++ if(decision.state!=='route')return hold(decision.state==='hold'?decision.reason:'unexpected_native_route');
++ // Independent packet intentionally contains no primary result/history or
++ // leading conclusion. Original source locators only; trusted loader supplies bytes.
++ const packet={revision:s.revision,stage,evidence:structuredClone(s.evidence),...(stage==='investigate'?{findings:[...s.nativeFindings]}:{})};
++ return {state:'proposed_route' as const,stage,decision,packet,approval:false as const};
++ }catch{return hold('invalid_investigation_input');}
++}
+--- /dev/null
++++ b/app/components/takeoff/MeasurementRecoveryReview.tsx
+@@ -0,0 +1,28 @@
++'use client';
++import {useState} from 'react';
++import type {recoverMeasurement} from '../../lib/takeoff/measurementRecovery';
++import type {ReviewDocument} from '../../lib/takeoff/measurementReviewDisplay';
++import {associationMatchesReview} from './DimensionSourceReview';
++import {describeMeasurementInvestigation} from '../../lib/takeoff/measurementInvestigation';
++/** Read-only pilot. No trust decisions, approval, raster load or review mutation. */
++export function MeasurementRecoveryReview({result,review,expectedRevision,sourceUrl}:{result:ReturnType<typeof recoverMeasurement>;review:ReviewDocument;expectedRevision:string;sourceUrl:string|null}){
++ const [selected,setSelected]=useState<string|null>(null);
++ if(!associationMatchesReview(result.original,review,expectedRevision))return <p role="status">Original source or revision mismatch. Recovery geometry withheld.</p>;
++ const {sourceWidth:w,sourceHeight:h}=review.frame.scene;
++ const options=result.options.filter(o=>o.sourceId===result.original.planId&&o.revision===expectedRevision&&o.rasterSha256===review.frame.rasterSha256);
++ const active=options.find(o=>o.id===selected);
++ const selectedOptions=active?[active]:options;const points=active?.fragments.map(f=>f.center)??[];const pad=Math.max(w,h)*.04;
++ const x=points.length?Math.max(0,Math.min(...points.map(p=>p.x))-pad):0,y=points.length?Math.max(0,Math.min(...points.map(p=>p.y))-pad):0;
++ const right=points.length?Math.min(w,Math.max(...points.map(p=>p.x))+pad):w,bottom=points.length?Math.min(h,Math.max(...points.map(p=>p.y))+pad):h;
++ const quantities=describeMeasurementInvestigation(result.replay??result.original).quantities;
++ return <section className="space-y-3 rounded border p-3" aria-label="Dimension recovery review">
++  <h3 className="font-semibold">Recovery review — {result.state==='held'?'Investigation required':'Conditional candidate'}</h3>
++  <p>Original extraction is preserved. Joined labels are alternative interpretations, not verified measurements. No approval or calibration write.</p>
++  {sourceUrl?<svg viewBox={`${x} ${y} ${right-x} ${bottom-y}`} className="block w-full" style={{maxHeight:420}} role="img" aria-label="Original plan with possible fragment locations"><image href={sourceUrl} width={w} height={h}/>{selectedOptions.flatMap(o=>o.fragments.map(f=><circle key={`${o.id}:${f.id}`} cx={f.center.x} cy={f.center.y} r={Math.max(w,h)*.006} stroke="#b45309" fill="none" strokeWidth={2} vectorEffect="non-scaling-stroke"/>))}</svg>:<p>Original raster unavailable; overlay withheld.</p>}
++  <button type="button" className="underline" onClick={()=>setSelected(null)}>Fit drawing</button>
++  <ul>{result.options.map(o=><li key={o.id} className="border-t py-2">{options.includes(o)?<button className="underline" type="button" onClick={()=>setSelected(o.id)}>{o.sourceId}: {o.fragments.map(f=>f.text).join(' | ')} → {o.joined}</button>:<span>{o.sourceId}: {o.fragments.map(f=>f.text).join(' | ')} → {o.joined} (secondary raster not shown)</span>}<details><summary>Original IDs and marks</summary><p>{o.fragments.map(f=>f.id).join(', ')}; spans {o.span.segmentIds?.join(', ')}; marks {o.span.assemblyWitnessIds?.join(', ')}</p><p>{result.reviewHistory.find(r=>r.optionId===o.id)?.reviewRef??'Awaiting reviewed evidence'}</p></details></li>)}</ul>
++  <p>Original association: {result.original.state}; replay: {result.replay?.state??'not performed'}.</p>
++  <ul>{result.findings.map((f,i)=><li key={i}>{f}</li>)}</ul>
++  <div className="overflow-x-auto"><table className="w-full text-left"><caption>Physical quantities after recovery (not approved)</caption><thead><tr><th>Quantity</th><th>Value</th><th>Status</th></tr></thead><tbody>{quantities.map(q=><tr key={q.key}><td>{q.key.replaceAll('_',' ')}</td><td>{result.state==='held'||q.value===null?'—':`${q.value.toPrecision(6)} ${q.unit}`}</td><td>{result.state==='held'?'held':q.state}</td></tr>)}</tbody></table></div>
++ </section>;
++}
+--- /dev/null
++++ b/tests/convergence/r65b36-recovery.test.ts
+@@ -0,0 +1,51 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {type AssociationBinding,type AssociationInput,type SourceRegistration} from '../../app/lib/takeoff/dimensionSourceAssociation';
++import type {PlanLabel,PlanSegment} from '../../app/lib/takeoff/planEvidence';
++import type {PdfCapture} from '../../app/lib/takeoff/pdfPlanVectors';
++import type {Binding,GridPoint} from '../../app/lib/takeoff/dimensionGeometry';
++const sha=(c:string)=>c.repeat(64), p=(x:string,y:string):GridPoint=>({x,y});
++function fixture(){
++ const geometry:Binding={revision:'job-r1',sources:[{id:'plan',documentHash:sha('a'),pageIndex:0,viewId:'roof',revision:'r1',kind:'plan'},{id:'section',documentHash:sha('b'),pageIndex:0,viewId:'section',revision:'r2',kind:'section'}],planId:'plan',rasterSha256:sha('c'),sourceWidth:1000,sourceHeight:800};
++ const stations={x:[{id:'a',pixel:100},{id:'b',pixel:300},{id:'c',pixel:700}],y:[{id:'a',pixel:200},{id:'b',pixel:600}]};
++ const cite={sourceId:'plan',locator:'reviewed-outline',raw:'Reviewed footprint'};
++ const topology:AssociationBinding['topology']={...structuredClone(geometry),stations,footprints:[{id:'roof',points:[p('a','a'),p('c','a'),p('c','b'),p('a','b')],cite}],faces:[],heights:[],openings:[],scope:{facesComplete:false,openingsComplete:false,cite},scaleSpreadLimitPct:2};
++ const viewport={width:1000,height:800,transform:[1,0,0,-1,0,800]};
++ const make=(sourceId:string,rasterSha256:string):{reg:SourceRegistration;capture:PdfCapture;labels:PlanLabel[];segments:PlanSegment[]}=>{
++  const s=geometry.sources.find(s=>s.id===sourceId)!;const labels:PlanLabel[]=[],segments:PlanSegment[]=[];
++  return {reg:{sourceId,sourceRevision:s.revision,source:{identity:{documentHash:s.documentHash,pageIndex:s.pageIndex,pageId:sourceId,imageRevision:'raster-v1',viewId:s.viewId},sourceWidth:1000,sourceHeight:800,view:{x:0,y:0,width:1000,height:800}},rasterSha256,viewport,zones:[]},capture:{documentHash:s.documentHash,pageIndex:s.pageIndex,rasterSha256,viewport:structuredClone(viewport),vectors:{state:'extracted',labels,segments,closedStrokes:[],writeAuthorized:false}},labels,segments};
++ };
++ const plan=make('plan',sha('c')),section=make('section',sha('d'));
++ function dim(s:ReturnType<typeof make>,id:string,raw:string,a:[number,number],b:[number,number]){
++  const [x,y]=a,[u,v]=b,h=y===v;const push=(id:string,x:number,y:number,u:number,v:number)=>s.segments.push({id,p1:{x,y},p2:{x:u,y:v}});
++  push(id+'-span',x,y,u,v);for(const [i,[xx,yy]] of [a,b].entries())push(id+'-mark'+i,xx-(h?0:5),yy-(h?5:0),xx+(h?0:5),yy+(h?5:0));
++  s.labels.push({id,text:raw,center:{x:(x+u)/2-(h?0:4),y:(y+v)/2-(h?4:0)},direction:h?{x:1,y:0}:{x:0,y:1}});
++ }
++ dim(plan,'left','3000',[100,100],[300,100]);dim(plan,'right','3000',[300,140],[700,140]);dim(plan,'height','5 m',[800,200],[800,600]);
++ plan.labels.push({id:'units',text:'All dimensions in mm',center:{x:400,y:750},direction:{x:1,y:0}});plan.reg.unitNoteLabelId='units';
++ plan.reg.zones=[{id:'width',box:{x:80,y:80,width:640,height:80},registration:[{localAxis:'x',physicalAxis:'x',stations:stations.x}],labels:[{id:'left',raw:'3000'},{id:'right',raw:'3000'}]},{id:'height',box:{x:780,y:180,width:40,height:440},registration:[{localAxis:'y',physicalAxis:'y',stations:stations.y}],labels:[{id:'height',raw:'5 m'}]}];
++ dim(section,'overall','6 m',[120,100],[880,100]);section.reg.zones=[{id:'width',box:{x:100,y:70,width:800,height:60},registration:[{localAxis:'x',physicalAxis:'x',stations:[{id:'c',pixel:120},{id:'a',pixel:880}]}],labels:[{id:'overall',raw:'6 m'}]}];
++ const expected:AssociationBinding={geometry,topology,registrations:[plan.reg,section.reg]},input:AssociationInput={captures:[{sourceId:'plan',capture:plan.capture},{sourceId:'section',capture:section.capture}]};
++ return {expected,input,plan,section,dim};
++}
++import {recoverMeasurement,checkPageCensus,recoveryEvidenceKey,type Census} from '../../app/lib/takeoff/measurementRecovery';
++const census=(f=fixture()):Census=>({revision:f.expected.geometry.revision,documents:[{hash:sha('a'),pageCount:1},{hash:sha('b'),pageCount:1}],pages:[{hash:sha('a'),pageIndex:0,disposition:'drawing',sourceIds:['plan'],reviewRef:'plan-review'},{hash:sha('b'),pageIndex:0,disposition:'drawing',sourceIds:['section'],reviewRef:'section-review'}]});
++function split(f=fixture()){const l=f.plan.labels[0];l.text='3';l.center={...l.center,x:l.center.x-3};f.plan.labels.push({id:'piece',text:'000',center:{x:l.center.x+6,y:l.center.y},direction:{x:1,y:0}});f.plan.reg.zones[0].labels[0].raw='3';f.plan.reg.zones[0].labels.push({id:'piece',raw:'000'});return f;}
++function review(f=split()){const c=census(f),r=recoverMeasurement(f.expected,f.input,c);assert.equal(r.options.length,1,JSON.stringify(r));const o=r.options[0];return {c,review:{optionId:o.id,reviewRef:'verified-crop-1',revision:o.revision,documentHash:o.documentHash,rasterSha256:o.rasterSha256,fragmentIds:o.fragments.map(x=>x.id),joined:o.joined,evidenceKey:recoveryEvidenceKey(o)}};}
++test('complete independent page census permits original candidate only',()=>{const f=fixture(),r=recoverMeasurement(f.expected,f.input,census(f));assert.equal(r.state,'candidate');assert.equal(r.totals?.planM2,30);assert.equal(r.quantityApproved,false);});
++test('missing page beyond registered sources holds',()=>{const f=fixture(),c=census(f);c.documents[0].pageCount=2;const r=recoverMeasurement(f.expected,f.input,c);assert.equal(r.original.state,'reconstructed');assert.equal(r.state,'held');assert.equal(r.totals,null);assert.ok(r.findings[0].startsWith('unaccounted_page'));});
++test('explicit reviewed excluded page is counted',()=>{const f=fixture(),c=census(f);c.documents[0].pageCount=2;c.pages.push({hash:sha('a'),pageIndex:1,disposition:'excluded',sourceIds:[],reviewRef:'cover-sheet-reviewed'});assert.deepEqual(checkPageCensus(f.expected,c),[]);});
++test('excluding page with known source holds',()=>{const f=fixture(),c=census(f);c.pages[0].disposition='excluded';c.pages[0].sourceIds=[];assert.ok(checkPageCensus(f.expected,c).includes('unaccounted_source:plan'));});
++test('duplicate and stale census rejected',()=>{const f=fixture(),c=census(f);c.pages.push(c.pages[0]);assert.ok(checkPageCensus(f.expected,c).length);c.revision='stale';assert.deepEqual(checkPageCensus(f.expected,c),['invalid_or_stale_census']);});
++test('fragment recovery identifies original pieces but no automatic quantities',()=>{const f=split(),r=recoverMeasurement(f.expected,f.input,census(f));assert.equal(r.state,'held');assert.equal(r.options.length,1,JSON.stringify(r));assert.equal(r.options[0].joined,'3000');assert.equal(r.totals,null);});
++test('reviewed unique fragment replay rechecks native constraints without modifying source',()=>{const f=split(),{c,review:rv}=review(f),before=JSON.stringify(f.input),r=recoverMeasurement(f.expected,f.input,c,[rv]);assert.equal(r.state,'candidate',JSON.stringify(r));assert.equal(r.totals?.planM2,30);assert.equal(r.original.state,'held');assert.equal(r.replay?.state,'reconstructed');assert.equal(JSON.stringify(f.input),before);assert.equal(r.writeAuthorized,false);});
++test('stale crop evidence or changed review text is rejected',()=>{const f=split(),{c,review:rv}=review(f);rv.joined='4000';assert.equal(recoverMeasurement(f.expected,f.input,c,[rv]).state,'held');});
++test('reviewed recovery does not override contradicting independent section',()=>{const f=split(),{c,review:rv}=review(f);f.section.labels[0].text='6.1 m';f.section.reg.zones[0].labels[0].raw='6.1 m';const r=recoverMeasurement(f.expected,f.input,c,[rv]);assert.equal(r.state,'held');assert.equal(r.totals,null);assert.ok(r.replay?.findings.some(x=>x.code==='physical_constraint_conflict_or_incomplete'));});
++test('distant and nonparallel fragments cannot be joined',()=>{const f=split();f.plan.labels.at(-1)!.center={...f.plan.labels.at(-1)!.center,x:f.plan.labels.at(-1)!.center.x+80};assert.equal(recoverMeasurement(f.expected,f.input,census(f)).options.length,0);const g=split();g.plan.labels.at(-1)!.direction={x:0,y:1};assert.equal(recoverMeasurement(g.expected,g.input,census(g)).options.length,0);});
++test('missing witness prevents a recovered option',()=>{const f=split();f.plan.segments.splice(1,1);assert.equal(recoverMeasurement(f.expected,f.input,census(f)).options.length,0);});
++test('changed source viewport cannot produce options',()=>{const f=split();f.plan.capture.viewport.transform=[1,0,0,-1,1,800];assert.equal(recoverMeasurement(f.expected,f.input,census(f)).options.length,0);});
++test('replay cannot bypass incomplete independent census',()=>{const f=split(),{c,review:rv}=review(f);c.documents[0].pageCount=2;assert.equal(recoverMeasurement(f.expected,f.input,c,[rv]).totals,null);});
++test('competing possible label fragments must not be selected even with a review',()=>{const f=split();f.plan.labels.push({id:'piece2',text:'00',center:{x:205,y:96},direction:{x:1,y:0}});f.plan.reg.zones[0].labels.push({id:'piece2',raw:'00'});const c=census(f),r=recoverMeasurement(f.expected,f.input,c);assert.ok(r.options.length>=2);const o=r.options[0];const rv={optionId:o.id,reviewRef:'review',revision:o.revision,documentHash:o.documentHash,rasterSha256:o.rasterSha256,fragmentIds:o.fragments.map(x=>x.id),joined:o.joined,evidenceKey:recoveryEvidenceKey(o)};assert.ok(recoverMeasurement(f.expected,f.input,c,[rv]).findings.includes('competing_recovery_options'));});
++test('source census rejects wrong document and duplicated document entries',()=>{const f=fixture(),c=census(f);c.pages[0].hash=sha('e');assert.ok(checkPageCensus(f.expected,c).length);c.documents.push(c.documents[0]);assert.deepEqual(checkPageCensus(f.expected,c),['invalid_document_inventory']);});
++test('100 generated written chains recover exact independent rectangle area and reject contradictions',()=>{for(let k=1;k<=100;k++){const f=split();const n=1000+10*k;f.plan.labels[0].text=String(n).slice(0,1);f.plan.labels.at(-1)!.text=String(n).slice(1);f.plan.reg.zones[0].labels[0].raw=f.plan.labels[0].text;f.plan.reg.zones[0].labels.at(-1)!.raw=f.plan.labels.at(-1)!.text;const total=n/1000+3;f.section.labels[0].text=`${total.toFixed(2)} m`;f.section.reg.zones[0].labels[0].raw=f.section.labels[0].text;const {c,review:rv}=review(f),r=recoverMeasurement(f.expected,f.input,c,[rv]);assert.equal(r.state,'candidate',JSON.stringify(r));assert.ok(Math.abs(r.totals!.planM2-total*5)<1e-8);f.section.labels[0].text=`${(total+.1).toFixed(2)} m`;f.section.reg.zones[0].labels[0].raw=f.section.labels[0].text;assert.equal(recoverMeasurement(f.expected,f.input,c,[rv]).totals,null);}});
++test('PDF parser inserted whitespace is a proposed alternate interpretation, never silently removed',()=>{const f=fixture();f.plan.labels[0].text='30 00';f.plan.reg.zones[0].labels[0].raw='30 00';const c=census(f),r=recoverMeasurement(f.expected,f.input,c);assert.equal(r.state,'held');assert.equal(r.options.length,1);const o=r.options[0];assert.equal(o.fragments[0].text,'30 00');assert.equal(o.joined,'3000');const rv={optionId:o.id,reviewRef:'crop',revision:o.revision,documentHash:o.documentHash,rasterSha256:o.rasterSha256,fragmentIds:o.fragments.map(x=>x.id),joined:o.joined,evidenceKey:recoveryEvidenceKey(o)};assert.equal(recoverMeasurement(f.expected,f.input,c,[rv]).totals?.planM2,30);});
+--- /dev/null
++++ b/tests/convergence/r65b36-investigation.test.ts
+@@ -0,0 +1,31 @@
++import {test} from 'node:test';import assert from 'node:assert/strict';
++import {chooseMeasurementReasoning as choose,type Profile,type Request} from '../../app/lib/intelligence/policy/measurement-reasoning';
++import type {AgentPolicy} from '../../app/lib/intelligence/contracts/policy';
++const profile=(id:string,providerModel:string,effort:Profile['effort'],qualityRank:number,input:number,output:number):Profile=>({registry:{id,provider:'fixture',enabled:true,exceptional:false,structuredOutput:true,vision:true,maxInputTokens:100000,maxOutputTokens:30000,inputMicrosPerMillion:input,outputMicrosPerMillion:output,rateVersion:'fixture-rates',evalVersion:'fixture-eval',validatedTasks:['classify','interpret_drawing','reconcile']},providerModel,effort,qualityRank,configVersion:'v1',qualifiedStages:['inventory','interpret','investigate','independent_review']});
++const terra=profile('terra-low','terra','low',1,1000000,5000000),sol=profile('sol-high','sol','high',2,2000000,10000000),astra=profile('astra-xhigh','astra','xhigh',3,8000000,40000000);
++const profiles=[terra,sol,astra];const policy:AgentPolicy={companyId:'c',version:1,mode:'intelligent',enabledActions:['prepare_measurements'],modelIds:profiles.map(p=>p.registry.id),jobBudgetMicros:10000000,companyBudgetMicros:10000000,maxAttempts:4,maxTaskMs:100000};
++const req:Request={stage:'interpret',unresolved:true,needsVision:true,inputTokens:10000,outputTokens:10000,attempts:0,elapsedMs:0,priorProfileIds:[],priorProviderModels:[],mode:'balanced'};const spend={spentMicros:0,reservedMicros:0};
++const route=(r:Partial<Request>={},p:Partial<AgentPolicy>={},ps=profiles,j=spend,c=spend)=>choose({...policy,...p},ps,{...req,...r},j,c);
++const model=(r:ReturnType<typeof route>)=>r.state==='route'?r.profile.registry.id:r.state;
++import {nextMeasurementInvestigation as next,validateInvestigationSuggestion as validate,type InvestigationScope,type Attempt} from '../../app/lib/intelligence/policy/measurement-investigation';
++import type {AuthoritySnapshot,ActionRequest} from '../../app/lib/intelligence/policy/admission';
++const scope:InvestigationScope={revision:'r1',nativeHeld:true,requiresIndependent:true,nativeFindings:['ambiguous_span'],evidence:[{id:'label1',documentHash:'a'.repeat(64),pageIndex:0,revision:'r1',locator:'pdf-text1'}]};
++const jobScope={companyId:'c',kind:'intake' as const,intakeId:'job'};
++const authority:AuthoritySnapshot={scope:jobScope,actorId:'actor',entitled:true,revoked:false,demo:false,permittedActions:['prepare_measurements'],policyVersion:1,jobRevision:1};
++const request:ActionRequest={scope:jobScope,actorId:'actor',action:'prepare_measurements',policyVersion:1,jobRevision:1,trigger:'explicit'};
++const args={policy,authority,request,scope,profiles,history:[] as Attempt[],job:spend,company:spend,elapsedMs:0,inputTokens:10000,outputTokens:10000,mode:'balanced' as const};
++const primary:Attempt={stage:'investigate',profileId:'astra-xhigh',providerModel:'astra',revision:'r1',outcome:'suggested',evidenceIds:['label1']};
++const independent:Attempt={stage:'independent_review',profileId:'sol-high',providerModel:'sol',revision:'r1',outcome:'agrees',evidenceIds:['label1']};
++const suggestion={revision:'r1',observations:[{evidenceId:'label1',kind:'possible_fragment',note:'Inspect the two pieces.'}]};
++test('native discrepancy proposes qualified investigation only',()=>{const r=next(args);assert.equal(r.state,'proposed_route');if(r.state==='proposed_route'){assert.equal(r.stage,'investigate');assert.equal(r.decision.profile.registry.id,'astra-xhigh');assert.equal(r.approval,false);}});
++test('admission denies revoked and stale jobs before routing',()=>{assert.equal(next({...args,authority:{...authority,revoked:true}}).state,'hold');assert.equal(next({...args,request:{...request,jobRevision:2}}).state,'hold');});
++test('no unqualified or affordable route holds',()=>{assert.equal(next({...args,profiles:[]}).state,'hold');assert.equal(next({...args,job:{spentMicros:policy.jobBudgetMicros,reservedMicros:0}}).state,'hold');});
++test('successful hypothesis requires native replay, not another blind retry',()=>{const r=next({...args,history:[primary]});assert.equal(r.state,'hold');if(r.state==='hold')assert.equal(r.reason,'native_recheck_required');});
++test('independent challenge packet does not contain primary answer or findings',()=>{const r=next({...args,scope:{...scope,nativeHeld:false},history:[primary]});assert.equal(r.state,'proposed_route');if(r.state==='proposed_route'){assert.equal(r.stage,'independent_review');assert.equal(r.decision.profile.providerModel,'sol');assert.deepEqual(Object.keys(r.packet).sort(),['evidence','revision','stage']);}});
++test('independent agreement and native replay produce candidate, never approval',()=>{const r=next({...args,scope:{...scope,nativeHeld:false},history:[primary,independent]});assert.equal(r.state,'native_candidate');assert.equal(r.approval,false);});
++test('disagreement still holds even after native candidate',()=>{assert.equal(next({...args,scope:{...scope,nativeHeld:false},history:[primary,{...independent,outcome:'disagrees'}]}).state,'hold');});
++test('stale or same model review history holds',()=>{assert.equal(next({...args,history:[{...primary,revision:'r0'}]}).state,'hold');assert.equal(next({...args,scope:{...scope,nativeHeld:false},history:[primary,{...independent,providerModel:'astra'}]}).state,'hold');});
++test('invalid suggestion evidence and invented authority rejected',()=>{assert.ok(validate(suggestion,scope));assert.equal(validate({...suggestion,quantityApproved:true},scope),null);assert.equal(validate({...suggestion,revision:'old'},scope),null);assert.equal(validate({...suggestion,observations:[{...suggestion.observations[0],evidenceId:'invented'}]},scope),null);});
++test('duplicate observation and generated measurement fields rejected',()=>{assert.equal(validate({...suggestion,observations:[suggestion.observations[0],suggestion.observations[0]]},scope),null);assert.equal(validate({...suggestion,observations:[{...suggestion.observations[0],quantity:30}]},scope),null);});
++test('attempt/time ceiling and no unnecessary AI on native result',()=>{assert.equal(next({...args,elapsedMs:policy.maxTaskMs}).state,'hold');assert.equal(next({...args,scope:{...scope,nativeHeld:false,requiresIndependent:false}}).state,'native_candidate');});
++test('out-of-order independent review and invalid stage outcome rejected',()=>{assert.equal(next({...args,scope:{...scope,nativeHeld:false},history:[independent,primary]}).state,'hold');assert.equal(next({...args,history:[{...primary,outcome:'agrees'}]}).state,'hold');});
+--- /dev/null
++++ b/tests/plan-r65b36/fragment-fixtures.py
+@@ -0,0 +1,72 @@
++"""Generate actual PDFs, independent physical truth and source station registration.
++No project/customer data; section orientation deliberately differs from plan.
++"""
++import fitz, json, math, random, sys
++from pathlib import Path
++out=Path(sys.argv[1]);out.mkdir(parents=True,exist_ok=True)
++rng=random.Random(635360);doc=fitz.open();cases=[]
++for i in range(32):
++    kind='valid' if i%2==0 else 'conflict'
++    w1,w2,h1,h2=[rng.randint(20,60)/10 for _ in range(4)]; W=w1+w2;H=h1+h2
++    # Independent graphic spans deliberately unrelated to physical proportions.
++    X=[140,340,760];Y=[270,440,680]; raw=[f'{round(w1*1000)}',f'{round(w2*1000)}',f'{h1:.1f} m',f'{h2:.1f} m']
++    views=[]
++    for which in ['plan','section']:
++        page=doc.new_page(width=1000,height=850); dims=[];zones=[]
++        def dim(a,b,text,zone,axis,stations,missing=False,duplicate=False,missing_label=False):
++            a,b=fitz.Point(a),fitz.Point(b);vertical=abs(a.x-b.x)<1e-9;page.draw_line(a,b)
++            for j,p in enumerate([a,b]):
++                if missing and j==0:continue
++                d=fitz.Point(4,0) if vertical else fitz.Point(0,4)
++                style=(i%4 if kind=='valid' else 0)
++                if style==1 or style==3 and j==0:
++                    inward=fitz.Point(0,6 if j==0 else -6) if vertical else fitz.Point(6 if j==0 else -6,0)
++                    page.draw_line(p,p+inward+d);page.draw_line(p,p+inward-d)
++                elif style==2 or style==3 and j==1:
++                    page.draw_line(p-d*.75,p+d*6)
++                else:page.draw_line(p-d,p+d)
++                if duplicate and j==0:page.draw_line(p-d*1.5,p+d*1.5)
++            tw=fitz.get_text_length(text,fontsize=8)
++            if not missing_label:
++                if vertical:page.insert_text((a.x-3,(a.y+b.y)/2+tw/2),text,fontsize=8,rotate=90)
++                else:
++                    if which=='plan' and zone=='width' and stations==['a','b']:
++                        # Two separately positioned text operators. Deliberately
++                        # leave a small break so actual PDF.js emits two items.
++                        fs=4; left=text[:2];right=text[2:];x=(a.x+b.x)/2-5
++                        page.insert_text((x,a.y-3),left,fontsize=fs)
++                        page.insert_text((x+fitz.get_text_length(left,fontsize=fs)+2.2,a.y-3),right,fontsize=fs)
++                    else:page.insert_text(((a.x+b.x)/2-tw/2,a.y-3),text,fontsize=8)
++            dims.append(dict(raw=text,a=list(a),b=list(b),zone=zone,axis=axis,stations=stations,parts=[text[:2],text[2:]] if which=='plan' and zone=='width' and stations==['a','b'] else None))
++        if which=='plan':
++            dim((X[0],110),(X[1],110),raw[0],'width','x',['a','b'],missing_label=kind=='missing_label')
++            dim((X[1],160),(X[2],160),raw[1],'width','x',['b','c'],missing=kind=='missing_mark',duplicate=kind=='ambiguous_mark')
++            dim((850,Y[0]),(850,Y[1]),raw[2],'height','y',['a','b'])
++            dim((900,Y[1]),(900,Y[2]),raw[3],'height','y',['b','c'])
++            page.draw_rect(fitz.Rect(X[0],Y[0],X[2],Y[2]));page.draw_line((X[0],Y[1]),(X[2],Y[1]));page.insert_text((130,790),'All dimensions in mm',fontsize=8)
++            zones=[dict(id='width',box=[110,80,790,190],axis='x',stations=list(zip(['a','b','c'],[(x,110) for x in X]))),dict(id='height',box=[820,240,930,710],axis='y',stations=list(zip(['a','b','c'],[(850,y) for y in Y])))]
++            rotation=0
++        else:
++            text=f'{W+(0.2 if kind=="conflict" else 0):.1f} m'
++            dim((180,140),(820,140),text,'width','x',['c','a']);page.draw_line((180,300),(820,300))
++            zones=[dict(id='width',box=[140,110,860,175],axis='x',stations=[('c',(180,140)),('a',(820,140))])]
++            rotation=[0,90,180,270][(i//8+i%4)%4]
++        if i%3==0:page.set_cropbox(fitz.Rect(40,35,960,815))
++        page.set_rotation(rotation)
++        # Independent mapping through PyMuPDF crop and rotation matrices.
++        crop=page.cropbox_position;scale=min(3000/page.rect.width,4)
++        def point(q):
++            p=(fitz.Point(q)-crop)*page.rotation_matrix;return [p.x*scale,p.y*scale]
++        def box(b):
++            x,y,u,v=b;ps=[point(p) for p in [(x,y),(u,y),(u,v),(x,v)]];xx=[p[0] for p in ps];yy=[p[1] for p in ps];return dict(x=min(xx),y=min(yy),width=max(xx)-min(xx),height=max(yy)-min(yy))
++        for z in zones:
++            local='y' if rotation%180 and z['axis']=='x' else z['axis'];idx=0 if local=='x' else 1
++            z['registration']=[dict(localAxis=local,physicalAxis=z['axis'],stations=[dict(id=k,pixel=point(p)[idx]) for k,p in z.pop('stations')])];z['box']=box(z['box']);z.pop('axis')
++        for d in dims:d['a']=point(d['a']);d['b']=point(d['b'])
++        v=dict(sourceId=which,index=page.number,rotation=rotation,scale=scale,width=math.ceil(page.rect.width*scale),height=math.ceil(page.rect.height*scale),zones=zones,dims=dims)
++        if which=='plan':v['stations']={'x':[dict(id=k,pixel=point((x,Y[0]))[0]) for k,x in zip('abc',X)],'y':[dict(id=k,pixel=point((X[0],y))[1]) for k,y in zip('abc',Y)]}
++        views.append(v)
++    # Different pitches achieve a common ridge level with different runs.
++    rise=1.5;k1=math.hypot(h1,rise);k2=math.hypot(h2,rise)
++    cases.append(dict(id=i,kind=kind,views=views,expected=dict(plan=W*H,gross=W*(k1+k2),ridge=W,perimeter=2*W+2*(k1+k2),pitch1=math.degrees(math.atan(rise/h1)),pitch2=math.degrees(math.atan(rise/h2)))))
++doc.save(out/'plans.pdf');doc.close();(out/'expected.json').write_text(json.dumps(cases))
+--- /dev/null
++++ b/tests/plan-r65b36/check-worker.mjs
+@@ -0,0 +1,72 @@
++/** Actual bundled PDF.js worker oracle. Test-only copy exposes its existing
++ * MessageHandler for transport; no parser code replaced or production worker edited.
++ * Public SDK/browser render is a separate integration gate. */
++import assert from 'node:assert/strict';
++import {readFileSync,writeFileSync} from 'node:fs';
++import {createHash} from 'node:crypto';
++import {createRequire} from 'node:module';
++import {MessageChannel} from 'node:worker_threads';
++import {pathToFileURL} from 'node:url';
++import path from 'node:path';
++const [compiled,fixtureDir,workerPath]=process.argv.slice(2);const require=createRequire(import.meta.url);
++const {readPdfPageVectors,bindPdfCapture}=require(path.resolve(compiled,'pdfPlanVectors.js'));
++const {recoverMeasurement,recoveryEvidenceKey}=require(path.resolve(compiled,'measurementRecovery.js'));
++const version='6.3.289',source=readFileSync(workerPath,'utf8');assert.ok(source.includes(`pdfjsVersion = ${version}`));
++const copy=path.resolve(fixtureDir,'worker-test.mjs');writeFileSync(copy,source+'\nexport {MessageHandler};\n');
++// Node 22.16 lacks these newer JS built-ins; equivalent test-only shims.
++Promise.try??=((fn,...args)=>new Promise(resolve=>resolve(fn(...args))));
++Uint8Array.prototype.toHex??=function(){return Buffer.from(this).toString('hex')};
++const {WorkerMessageHandler,MessageHandler}=await import(pathToFileURL(copy).href);
++const {port1,port2}=new MessageChannel();WorkerMessageHandler.initializeFromPort(port2);
++const main=new MessageHandler('main','worker',port1);main.on('ready',()=>{});main.on('test',()=>{});port1.start();port2.start();
++const data=readFileSync(path.join(fixtureDir,'plans.pdf')),documentHash=createHash('sha256').update(data).digest('hex');
++const name=await main.sendWithPromise('GetDocRequest',{docId:'fixture',apiVersion:version,data:new Uint8Array(data),evaluatorOptions:{ignoreErrors:false,isOffscreenCanvasSupported:false,isImageDecoderSupported:false,useSystemFonts:true,disableFontFace:true,useWasm:false}});
++const h=new MessageHandler('fixture',name,port1);const ready=new Promise((resolve,reject)=>{h.on('GetDoc',resolve);h.on('DocException',reject)});
++for(const a of ['DataLoaded','DocProgress','commonobj','obj','StartRenderPage'])h.on(a,()=>{});h.on('FetchBinaryData',()=>{throw Error('External binary fetch forbidden in fixture')});h.send('Ready',null);
++const cases=JSON.parse(readFileSync(path.join(fixtureDir,'expected.json'),'utf8'));assert.equal((await ready).pdfInfo.numPages,cases.length*2);
++const stream=async(action,index)=>{const reader=h.sendWithStream(action,{pageId:index,pageIndex:index,intent:2,cacheKey:`fixture-${index}`,includeMarkedContent:true,disableNormalization:false}).getReader();const result=[];for(;;){const {done,value}=await reader.read();if(done)return result;result.push(value);}};
++const p=(x,y)=>({x,y});const close=(a,b,tol=1e-7)=>assert.ok(Number.isFinite(a)&&Math.abs(a-b)<tol,`${a} vs ${b}`);
++let valid=0,held=0,quantityChecks=0,endpointChecks=0,maxQuantityError=0,maxEndpointError=0;const reasons={},examples=[];
++try{for(const f of cases){
++ const captures=[],registrations=[],sources=[];const sh=(ch)=>ch.repeat(64);
++ for(const v of f.views){
++  const pg=await h.sendWithPromise('GetPage',{pageIndex:v.index});assert.equal(pg.rotate,v.rotation);
++  const [x0,y0,x1,y1]=pg.view,s=v.scale,w=(x1-x0)*s,hg=(y1-y0)*s;
++  const t={0:[s,0,0,-s,-x0*s,y1*s],90:[0,s,s,0,-y0*s,-x0*s],180:[-s,0,0,s,x1*s,-y0*s],270:[0,-s,-s,0,y1*s,x1*s]}[pg.rotate];
++  const viewport={width:pg.rotate%180?hg:w,height:pg.rotate%180?w:hg,transform:t};assert.equal(Math.ceil(viewport.width),v.width);assert.equal(Math.ceil(viewport.height),v.height);
++  const page={pageNumber:v.index+1,getOperatorList:async()=>{const chunks=await stream('GetOperatorList',v.index);assert.equal(chunks.at(-1).lastChunk,true);return {fnArray:chunks.flatMap(c=>c.fnArray),argsArray:chunks.flatMap(c=>c.argsArray)};},getTextContent:async()=>({items:(await stream('GetTextContent',v.index)).flatMap(c=>c.items)})};
++  const vectors=await readPdfPageVectors(version,page,viewport);assert.equal(vectors.state,'extracted',JSON.stringify({f,v,vectors}));
++  const rasterSha256=sh(v.sourceId==='plan'?'a':'b'); // fixture identity, not rendered-raster proof
++  const source={identity:{documentHash,pageIndex:v.index,pageId:`p${v.index}`,imageRevision:'fixture-raster',viewId:v.sourceId},sourceWidth:v.width,sourceHeight:v.height,view:{x:0,y:0,width:v.width,height:v.height}};
++  // Independent fixture manifest contains raw text and known dimension positions.
++  // Resolve parser-specific IDs only; missing labels deliberately receive an
++  // expected sentinel ID so the inventory gate detects the omission.
++  const zones=v.zones.map(z=>({...z,labels:v.dims.filter(d=>d.zone===z.id).flatMap((d,i)=>{
++   const cx=(d.a[0]+d.b[0])/2,cy=(d.a[1]+d.b[1])/2;
++   const spaced=d.parts?.join(" ");const raws=spaced&&vectors.labels.some(l=>l.text===spaced&&Math.hypot(l.center.x-cx,l.center.y-cy)<40)?[spaced]:d.parts??[d.raw];return raws.map((raw,j)=>{const matches=vectors.labels.filter(l=>l.text===raw&&Math.hypot(l.center.x-cx,l.center.y-cy)<40);assert.equal(matches.length,1,JSON.stringify({d,raw,labels:vectors.labels}));return {id:matches[0].id,raw};});
++  })}));
++  const unitNoteLabelId=vectors.labels.find(l=>l.text==='All dimensions in mm')?.id;
++  if(v.sourceId==='plan')assert.ok(unitNoteLabelId);
++  registrations.push({sourceId:v.sourceId,sourceRevision:'design-r1',source,rasterSha256,viewport,zones,unitNoteLabelId});
++  captures.push({sourceId:v.sourceId,capture:{documentHash,rasterSha256,pageIndex:v.index,viewport,vectors}});
++  sources.push({id:v.sourceId,documentHash,pageIndex:v.index,viewId:v.sourceId,revision:'design-r1',kind:v.sourceId});
++ }
++ const plan=f.views[0],geometry={revision:'fixture-r1',sources,planId:'plan',rasterSha256:sh('a'),sourceWidth:plan.width,sourceHeight:plan.height};
++ const cite=(sourceId,raw)=>({sourceId,raw,locator:'fixture-reviewed-role'}),pc=raw=>cite('plan',raw),sc=raw=>cite('section',raw);
++ const topology={...geometry,stations:plan.stations,footprints:[{id:'roof',points:[p('a','a'),p('c','a'),p('c','c'),p('a','c')],cite:pc('footprint')}],faces:[{id:'north',points:[p('a','a'),p('c','a'),p('c','b'),p('a','b')],cite:pc('north'),pitchDeg:f.expected.pitch1,pitchEvidence:sc('fixture pitch'),directionEvidence:pc('fall north'),downhill:{from:p('a','b'),to:p('a','a')}},{id:'south',points:[p('a','b'),p('c','b'),p('c','c'),p('a','c')],cite:pc('south'),pitchDeg:f.expected.pitch2,pitchEvidence:sc('fixture pitch'),directionEvidence:pc('fall south'),downhill:{from:p('a','b'),to:p('a','c')}}],heights:[{id:'eave',faceId:'north',at:p('a','a'),metres:3,cite:sc('fixture eave 3m')},{id:'eave2',faceId:'south',at:p('a','c'),metres:3,cite:sc('fixture eave 3m')}],openings:[],scope:{facesComplete:true,openingsComplete:true,cite:pc('fixture scope')},scaleSpreadLimitPct:2};
++ const binding={geometry,topology,registrations},input={captures};
++ const census={revision:geometry.revision,documents:[{hash:documentHash,pageCount:cases.length*2}],pages:Array.from({length:cases.length*2},(_,pageIndex)=>({hash:documentHash,pageIndex,disposition:sources.some(s=>s.pageIndex===pageIndex)?'drawing':'excluded',sourceIds:sources.filter(s=>s.pageIndex===pageIndex).map(s=>s.id),reviewRef:'independent-fixture-manifest'}))};
++ const first=recoverMeasurement(binding,input,census);assert.equal(first.state,'held');assert.equal(first.options.length,1,JSON.stringify({f,first}));const o=first.options[0];assert.equal(o.joined,f.views[0].dims[0].raw);assert.ok(o.fragments.length===1||o.fragments.length===2);
++ const rv={optionId:o.id,reviewRef:'fixture-reviewed-fragments',revision:o.revision,documentHash:o.documentHash,rasterSha256:o.rasterSha256,fragmentIds:o.fragments.map(x=>x.id),joined:o.joined,evidenceKey:recoveryEvidenceKey(o)};
++ const result=recoverMeasurement(binding,input,census,[rv]);
++ if(f.kind!=='valid'){assert.equal(result.state,'held',JSON.stringify(result));assert.equal(result.totals,null);held++;continue;}
++ assert.equal(result.state,'candidate',JSON.stringify(result));assert.equal(result.quantityApproved,false);assert.equal(result.writeAuthorized,false);
++ const pairs=[[result.totals.planM2,f.expected.plan],[result.totals.grossM2,f.expected.gross],[result.totals.netM2,f.expected.gross],[result.totals.edgeM.ridge,f.expected.ridge],[result.totals.edgeM.perimeter,f.expected.perimeter],[result.totals.openingCount,0]];
++ for(const [a,b] of pairs){close(a,b);quantityChecks++;maxQuantityError=Math.max(maxQuantityError,Math.abs(a-b));}
++ const missing={...census,pages:census.pages.slice(1)};assert.equal(recoverMeasurement(binding,input,missing,[rv]).totals,null);
++
++ valid++;
++}
++if(process.argv[5])writeFileSync(process.argv[5],JSON.stringify(examples,null,2));
++console.log(JSON.stringify({actualPdfPages:cases.length*2,valid,held,quantityChecks,maxQuantityError,missingCensusHeld:valid,fragmentChecks:cases.length},null,2));
++}finally{await h.sendWithPromise('Terminate',null);port1.close();port2.close();}

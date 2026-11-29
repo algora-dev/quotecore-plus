@@ -1,0 +1,14 @@
+Gate,Status,Evidence
+Prior cumulative baseline,PASS,Fresh B36 runner exit 0
+Pilot transport mocked tests,PASS,20 strict TypeScript tests
+Source preparation synthetic tests,PASS,7 Python tests including actual Tesseract on image-only fixture
+Offline review interaction,PASS,Chromium desktop and mobile inline artifact
+Actual provider dispatch,OPEN,No configured API credential; no calls
+Provider billing and rate reconciliation,OPEN,Conservative configured ceiling arithmetic only
+Real-plan corpus,OPEN,No independently adjudicated authorized projects supplied
+Independent model challenge qualification,OPEN,Only packet isolation tested; no model results
+Native recheck integration,OPEN,Operator experiment is not production sequencing or automatic recovery
+Mounted application build and review,OPEN,Standalone artifact only
+Semantic geometry discovery and cross-view registration,OPEN,Reviewed crops only
+Complex roof and specialist material quantities,OPEN,Previous acceptance gates remain
+Pricing integration,DEFERRED,No changes or deployment

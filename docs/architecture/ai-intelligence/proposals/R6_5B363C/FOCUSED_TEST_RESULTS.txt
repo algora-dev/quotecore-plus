@@ -1,0 +1,208 @@
+TAP version 13
+# Subtest: three authorized libraries bind independently; no measurement mutation
+ok 1 - three authorized libraries bind independently; no measurement mutation
+  ---
+  duration_ms: 33.239271
+  type: 'test'
+  ...
+# Subtest: native incomplete and other job packets rejected
+ok 2 - native incomplete and other job packets rejected
+  ---
+  duration_ms: 3.246001
+  type: 'test'
+  ...
+# Subtest: metadata cannot add unauthorized row
+ok 3 - metadata cannot add unauthorized row
+  ---
+  duration_ms: 3.083815
+  type: 'test'
+  ...
+# Subtest: missing reviewed metadata is an explicit exclusion
+ok 4 - missing reviewed metadata is an explicit exclusion
+  ---
+  duration_ms: 7.095996
+  type: 'test'
+  ...
+# Subtest: renaming native row invalidates reviewed metadata
+ok 5 - renaming native row invalidates reviewed metadata
+  ---
+  duration_ms: 4.023698
+  type: 'test'
+  ...
+# Subtest: inactive native product cannot be selected
+ok 6 - inactive native product cannot be selected
+  ---
+  duration_ms: 4.347628
+  type: 'test'
+  ...
+# Subtest: native concept or unit mismatch excludes even excellent label
+ok 7 - native concept or unit mismatch excludes even excellent label
+  ---
+  duration_ms: 2.086727
+  type: 'test'
+  ...
+# Subtest: trapezoidal and corrugated are not interchangeable
+ok 8 - trapezoidal and corrugated are not interchangeable
+  ---
+  duration_ms: 3.724445
+  type: 'test'
+  ...
+# Subtest: name match cannot override specification conflict
+ok 9 - name match cannot override specification conflict
+  ---
+  duration_ms: 4.015205
+  type: 'test'
+  ...
+# Subtest: missing longrun profile held even when name exact
+ok 10 - missing longrun profile held even when name exact
+  ---
+  duration_ms: 4.301107
+  type: 'test'
+  ...
+# Subtest: multiple compatible supplier products always ask even exact name
+ok 11 - multiple compatible supplier products always ask even exact name
+  ---
+  duration_ms: 5.098945
+  type: 'test'
+  ...
+# Subtest: approved alias prioritizes discovery but cannot auto resolve ambiguity
+ok 12 - approved alias prioritizes discovery but cannot auto resolve ambiguity
+  ---
+  duration_ms: 4.865802
+  type: 'test'
+  ...
+# Subtest: stale approved association never boosts changed item
+ok 13 - stale approved association never boosts changed item
+  ---
+  duration_ms: 4.52801
+  type: 'test'
+  ...
+# Subtest: wrong product cannot be selected from ranked options
+ok 14 - wrong product cannot be selected from ranked options
+  ---
+  duration_ms: 5.297164
+  type: 'test'
+  ...
+# Subtest: unknown bundle content held
+ok 15 - unknown bundle content held
+  ---
+  duration_ms: 2.946869
+  type: 'test'
+  ...
+# Subtest: supply and install bundle overlaps separate installation labour
+ok 16 - supply and install bundle overlaps separate installation labour
+  ---
+  duration_ms: 6.469329
+  type: 'test'
+  ...
+# Subtest: disjoint faces permit bundle and separately scoped labour
+ok 17 - disjoint faces permit bundle and separately scoped labour
+  ---
+  duration_ms: 7.73983
+  type: 'test'
+  ...
+# Subtest: stale match cannot be reused after rule revision
+ok 18 - stale match cannot be reused after rule revision
+  ---
+  duration_ms: 4.658538
+  type: 'test'
+  ...
+# Subtest: tampered projection rejected
+ok 19 - tampered projection rejected
+  ---
+  duration_ms: 1.624688
+  type: 'test'
+  ...
+# Subtest: unknown measurement remains held despite exact name
+ok 20 - unknown measurement remains held despite exact name
+  ---
+  duration_ms: 4.626119
+  type: 'test'
+  ...
+# Subtest: setup audits usual and conditional gaps separately and suggests drafts only
+ok 21 - setup audits usual and conditional gaps separately and suggests drafts only
+  ---
+  duration_ms: 3.346183
+  type: 'test'
+  ...
+# Subtest: unreviewed mapping or rule causes setup question, not covered
+ok 22 - unreviewed mapping or rule causes setup question, not covered
+  ---
+  duration_ms: 1.760033
+  type: 'test'
+  ...
+# Subtest: unmapped or unused components retained in setup inventory
+ok 23 - unmapped or unused components retained in setup inventory
+  ---
+  duration_ms: 2.123943
+  type: 'test'
+  ...
+# Subtest: wrong product profile leads to relevant new item suggestion
+ok 24 - wrong product profile leads to relevant new item suggestion
+  ---
+  duration_ms: 1.98933
+  type: 'test'
+  ...
+# Subtest: bundled edge service and separate edge measurement cannot bypass overlap via different atom domains
+ok 25 - bundled edge service and separate edge measurement cannot bypass overlap via different atom domains
+  ---
+  duration_ms: 4.821865
+  type: 'test'
+  ...
+# Subtest: longrun accessories are not required to have a roof sheet profile unless specified
+ok 26 - longrun accessories are not required to have a roof sheet profile unless specified
+  ---
+  duration_ms: 2.572632
+  type: 'test'
+  ...
+# Subtest: mock authenticated retrieval brackets the full read and rechecks access
+ok 27 - mock authenticated retrieval brackets the full read and rechecks access
+  ---
+  duration_ms: 2.271036
+  type: 'test'
+  ...
+# Subtest: mock retrieval denies stale epoch and revoked access
+ok 28 - mock retrieval denies stale epoch and revoked access
+  ---
+  duration_ms: 2.405018
+  type: 'test'
+  ...
+# Subtest: other company approved associations are rejected
+ok 29 - other company approved associations are rejected
+  ---
+  duration_ms: 5.676068
+  type: 'test'
+  ...
+# Subtest: same concept incompatible basis and system remain visible but cannot bind
+ok 30 - same concept incompatible basis and system remain visible but cannot bind
+  ---
+  duration_ms: 2.886658
+  type: 'test'
+  ...
+# Subtest: review metadata may not carry commercial rates
+ok 31 - review metadata may not carry commercial rates
+  ---
+  duration_ms: 1.501241
+  type: 'test'
+  ...
+# Subtest: unmatched requirement suggests a draft without rates or guessed rules
+ok 32 - unmatched requirement suggests a draft without rates or guessed rules
+  ---
+  duration_ms: 2.858274
+  type: 'test'
+  ...
+# Subtest: setup asks targeted questions for incomplete item and missing typical work profile
+ok 33 - setup asks targeted questions for incomplete item and missing typical work profile
+  ---
+  duration_ms: 1.755907
+  type: 'test'
+  ...
+1..33
+# tests 33
+# suites 0
+# pass 33
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 242.666653

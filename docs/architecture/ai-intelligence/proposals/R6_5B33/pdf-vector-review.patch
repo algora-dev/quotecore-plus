@@ -1,0 +1,452 @@
+--- a/app/components/PdfPagePicker.tsx
++++ b/app/components/PdfPagePicker.tsx
+@@ -17,6 +17,7 @@
+ 
+ import React, { useCallback, useEffect, useRef, useState } from 'react';
+ import type { PDFDocumentProxy } from 'pdfjs-dist';
++import { captureSelectedPdfSource, type PdfSourceCapture } from '@/app/lib/takeoff/pdfPlanCapture';
+ 
+ const THUMB_WIDTH = 150;
+ const MAX_RENDER_WIDTH = 3000;
+@@ -51,7 +52,7 @@
+   | { kind: 'error'; message: string };
+ 
+ /** Render one PDF page to a PNG blob at high resolution. */
+-async function renderPageToBlob(doc: PDFDocumentProxy, pageNumber: number): Promise<Blob> {
++async function renderPageToBlob(doc: PDFDocumentProxy, pageNumber: number, capture = false) {
+   const page = await doc.getPage(pageNumber);
+   const base = page.getViewport({ scale: 1 });
+   const scale = Math.min(MAX_RENDER_WIDTH / base.width, MAX_RENDER_SCALE);
+@@ -63,10 +64,12 @@
+   if (!ctx) throw new Error('Canvas not supported');
+   ctx.fillStyle = '#ffffff';
+   ctx.fillRect(0, 0, canvas.width, canvas.height);
+-  await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+-  return new Promise<Blob>((resolve, reject) => {
++  // Capture mode uses the same annotation policy for the raster and operator list.
++  await page.render({ canvas, canvasContext: ctx, viewport, ...(capture ? { annotationMode: 1 as const } : {}) }).promise;
++  const blob = await new Promise<Blob>((resolve, reject) => {
+     canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG conversion failed'))), 'image/png');
+   });
++  return { blob, page, viewport };
+ }
+ 
+ function isPdf(file: File): boolean {
+@@ -161,12 +164,15 @@
+   );
+ }
+ 
+-export function usePdfPagePicker() {
++export function usePdfPagePicker(options?: { onPdfSource?: (capture: PdfSourceCapture) => void; onPdfSourceUnavailable?: () => void }) {
+   const [state, setState] = useState<PdfPagePickerState>({ kind: 'idle' });
+   const [selectedPage, setSelectedPage] = useState<number | null>(null);
+   const [converting, setConverting] = useState(false);
+   const resolverRef = useRef<((f: File | null) => void) | null>(null);
+   const docRef = useRef<PDFDocumentProxy | null>(null);
++  const originalRef = useRef<File | null>(null);
++  const sourceCallbacks = useRef(options);
++  sourceCallbacks.current = options;
+ 
+   const cleanup = useCallback(() => {
+     // pdfjs v6: destroy() lives on the loading task; the proxy exposes it
+@@ -175,6 +181,7 @@
+     if (doc?.destroy) doc.destroy().catch(() => undefined);
+     else doc?.cleanup?.();
+     docRef.current = null;
++    originalRef.current = null;
+     setSelectedPage(null);
+     setConverting(false);
+     setState({ kind: 'idle' });
+@@ -196,6 +203,7 @@
+    */
+   const convertIfNeeded = useCallback(async (file: File): Promise<File | null> => {
+     if (!isPdf(file)) return file;
++    originalRef.current = file;
+     setState({ kind: 'loading' });
+     try {
+       const pdfjs = await getPdfjs();
+@@ -223,9 +231,22 @@
+     if (!doc || selectedPage === null) return;
+     setConverting(true);
+     try {
+-      const blob = await renderPageToBlob(doc, selectedPage);
++      const original = originalRef.current;
++      const callbacks = sourceCallbacks.current;
++      const capture = !!original && !!callbacks?.onPdfSource;
++      const { blob, page, viewport } = await renderPageToBlob(doc, selectedPage, capture);
+       const pngFile = new File([blob], 'plan-page.png', { type: 'image/png' });
+-      finish(pngFile);
++      if (capture && original) {
++        try {
++          const lib = await getPdfjs();
++          const evidence = await captureSelectedPdfSource(lib.version, page, viewport, original, pngFile);
++          if (docRef.current === doc) callbacks?.onPdfSource?.(evidence);
++        } catch {
++          // Extraction failure must not prevent a normal manual takeoff.
++          try { callbacks?.onPdfSourceUnavailable?.(); } catch { /* optional observer */ }
++        }
++      }
++      if (docRef.current === doc) finish(pngFile);
+     } catch {
+       setConverting(false);
+       setState({ kind: 'error', message: 'Could not convert the selected page. Please screenshot it and upload as an image instead.' });
+--- a/app/lib/takeoff/pdfPlanVectors.ts
++++ b/app/lib/takeoff/pdfPlanVectors.ts
+@@ -0,0 +1,92 @@
++/** PDF.js 6.3.289 straight-stroke evidence adapter. Read-only, not semantic
++ * classification. Version-pinned because constructPath is a renderer IR, not
++ * a stable PDF syntax API. Unknown visibility/geometry is a hold, not absence.
++ * Use the exact viewport used to render the original PNG, not canvas ratios. */
++import {applyAffine,composeAffine,isAffineInvertible,isPointInRaster,distance} from './calibrationCoordinates';
++import type {Affine2D,Point} from './calibrationTypes';
++import {projectPdfTextItem,type PlanEvidence,type PlanLabel,type PlanSegment,type PlanSource} from './planEvidence';
++export const PDF_VECTOR_VERSION='6.3.289';
++export type PdfViewport={width:number;height:number;transform:readonly number[]};
++export type PdfOperators={fnArray:readonly number[];argsArray:readonly unknown[]};
++export type PdfVectorPage={pageNumber:number;getOperatorList(options:{annotationMode:1}):Promise<PdfOperators>;getTextContent(options:{includeMarkedContent:true}):Promise<{items:readonly unknown[]}>};
++export type ClosedStroke={id:string;segmentIds:string[]};
++export type VectorResult={state:'extracted';segments:PlanSegment[];labels:PlanLabel[];closedStrokes:ClosedStroke[];writeAuthorized:false}|{state:'held';reason:string;writeAuthorized:false};
++const hold=(reason:string):VectorResult=>({state:'held',reason,writeAuthorized:false});
++const identity:Affine2D=[1,0,0,1,0,0];
++const MAX_OPS=100_000,MAX_SEGMENTS=5000,MAX_LABELS=500,MAX_PATH_VALUES=100_000;
++const numbers=(x:unknown):number[]|null=>Array.isArray(x)||x instanceof Float32Array||x instanceof Float64Array?Array.from(x as ArrayLike<number>):null;
++const matrix=(x:unknown):Affine2D|null=>{const a=numbers(x);return a&&a.length===6&&a.every(Number.isFinite)&&isAffineInvertible(a as unknown as Affine2D)?a as unknown as Affine2D:null;};
++const same=(a:Point,b:Point)=>distance(a,b)<=1e-7;
++// Non-geometric, non-visibility operators in this exact worker version.
++// Text modes, colours, dash, clipping, images, fills, forms, optional content,
++// transparency and unknown operators are handled explicitly or held.
++const benign=new Set([1,2,3,4,5,7,8,31,32,33,34,35,36,37,39,40,41,42,43,44,45,46,47,71]);
++export function projectPdfVectors(version:string,viewport:PdfViewport,ops:PdfOperators,textItems:readonly unknown[]):VectorResult{
++ if(version!==PDF_VECTOR_VERSION)return hold('unsupported_pdfjs_version');
++ const v=matrix(viewport?.transform),w=viewport?.width,h=viewport?.height;
++ if(!v||![w,h].every(Number.isFinite)||w<=0||h<=0||Math.ceil(w)>20000||Math.ceil(h)>20000||Math.ceil(w)*Math.ceil(h)>100_000_000)return hold('invalid_render_viewport');
++ if(!Array.isArray(ops?.fnArray)||!Array.isArray(ops?.argsArray)||ops.fnArray.length!==ops.argsArray.length||ops.fnArray.length>MAX_OPS||!Array.isArray(textItems)||textItems.length>MAX_OPS)return hold('parser_budget_or_invalid_operator_list');
++ let ctm=identity,pathValues=0;const stack:Affine2D[]=[],segments:PlanSegment[]=[],closedStrokes:ClosedStroke[]=[],labels:PlanLabel[]=[];
++ const inPage=(p:Point)=>isPointInRaster(p,w,h);
++ for(let i=0;i<ops.fnArray.length;i++){
++  const op=ops.fnArray[i],args=ops.argsArray[i];
++  if(op===10){if(stack.length>=64)return hold('graphics_state_budget');stack.push(ctm);continue;}
++  if(op===11){const prior=stack.pop();if(!prior)return hold('unbalanced_graphics_state');ctm=prior;continue;}
++  if(op===12){const m=matrix(args);if(!m)return hold('invalid_graphics_transform');ctm=composeAffine(ctm,m);if(!matrix(ctm))return hold('invalid_graphics_transform');continue;}
++  if(op===38){if(!Array.isArray(args)||args.length!==1||args[0]!==0)return hold('unsupported_text_visibility');continue;}
++  if(op===6){if(!Array.isArray(args)||!Array.isArray(args[0])||args[0].length!==0)return hold('unsupported_dashed_geometry');continue;}
++  if(op===58||op===59){if(!Array.isArray(args)||typeof args[0]!=='string'||!/^#[0-9a-f]{6}$/i.test(args[0])||args[0].toLowerCase()==='#ffffff')return hold('unsupported_colour_or_visibility');continue;}
++  if(op===70){if(!Array.isArray(args)||args[0]==='OC')return hold('optional_content_visibility_unresolved');continue;}
++  if(benign.has(op))continue;
++  if(op!==91)return hold(`unsupported_graphics_operator:${op}`);
++  // Worker IR: [paint operation, [Float32Array path], bounding box].
++  // 20 stroke / 21 closeStroke; 0 move, 1 line, 2 cubic, 4 close.
++  if(!Array.isArray(args)||args.length!==3||!Array.isArray(args[1])||args[1].length!==1)return hold('invalid_path_ir');
++  if(args[0]!==20&&args[0]!==21)return hold('unsupported_nonstroke_path');
++  const raw=args[1][0];if(raw===null)continue;
++  const path=numbers(raw);if(!path||!path.length||(pathValues+=path.length)>MAX_PATH_VALUES||!path.every(Number.isFinite))return hold('invalid_or_excessive_path_ir');
++  const transform=composeAffine(v,ctm);if(!matrix(transform))return hold('invalid_graphics_transform');
++  let start:Point|null=null,last:Point|null=null,ids:string[]=[],closed=false,sub=0;
++  const add=(a:Point,b:Point)=>{if(same(a,b))return true;if(segments.length>=MAX_SEGMENTS)return false;const id=`pdf-op${i}-s${sub}-e${ids.length}`;segments.push({id,p1:a,p2:b});ids.push(id);return true;};
++  const finish=()=>{if((closed||start&&last&&same(start,last))&&ids.length>=3)closedStrokes.push({id:`pdf-op${i}-s${sub}`,segmentIds:ids.slice()});};
++  for(let j=0;j<path.length;){const cmd=path[j++];
++   if(cmd===0||cmd===1){if(j+2>path.length)return hold('invalid_path_ir');const p=applyAffine(transform,{x:path[j++],y:path[j++]});if(!inPage(p))return hold('path_outside_render_viewport');
++    if(cmd===0){finish();sub++;start=p;last=p;ids=[];closed=false;}
++    else{if(!last||closed)return hold('unsupported_path_continuation');if(!add(last,p))return hold('segment_budget_exceeded');last=p;}
++   }else if(cmd===4){if(!start||!last)return hold('invalid_path_ir');if(!closed&&!add(last,start))return hold('segment_budget_exceeded');last=start;closed=true;}
++   else return hold('unsupported_curved_or_unknown_path');
++  }
++  if(args[0]===21&&!closed&&start&&last){if(!add(last,start))return hold('segment_budget_exceeded');closed=true;}
++  finish();
++ }
++ if(stack.length)return hold('unbalanced_graphics_state');
++ for(let i=0;i<textItems.length;i++){
++  const item=textItems[i] as {str?:unknown;type?:unknown;tag?:unknown;transform?:unknown;width?:unknown;height?:unknown;dir?:unknown};
++  if(!item||typeof item!=='object')return hold('invalid_text_item');
++  if(typeof item.str!=='string'){if(['beginMarkedContent','beginMarkedContentProps','endMarkedContent'].includes(String(item.type))&&item.tag!=='OC')continue;return hold('unsupported_text_item');}
++  if(!item.str.trim())continue;
++  const t=matrix(item.transform);if(!t||typeof item.width!=='number'||typeof item.height!=='number'||item.str.length>128||item.dir!=='ltr')return hold('unsupported_text_geometry');
++  const label=projectPdfTextItem({str:item.str,transform:t,width:item.width,height:item.height,dir:item.dir},v,`pdf-text${i}`);
++  if(!label||!inPage(label.center))return hold('text_outside_or_invalid_viewport');
++  if(labels.length>=MAX_LABELS)return hold('label_budget_exceeded');labels.push(label);
++ }
++ if(!segments.length)return hold('no_straight_vector_evidence');
++ if(labels.length*segments.length>500_000)return hold('extraction_budget_exceeded');
++ return {state:'extracted',segments,labels,closedStrokes,writeAuthorized:false};
++}
++/** Actual PDFPageProxy API seam, not a new parser. SDK errors are explicit holds. */
++export async function readPdfPageVectors(version:string,page:PdfVectorPage,viewport:PdfViewport):Promise<VectorResult>{
++ if(version!==PDF_VECTOR_VERSION)return hold('unsupported_pdfjs_version');
++ try{const [ops,text]=await Promise.all([page.getOperatorList({annotationMode:1}),page.getTextContent({includeMarkedContent:true})]);return projectPdfVectors(version,viewport,ops,text.items);}catch{return hold('pdf_parser_failed');}
++}
++export type PdfCapture={documentHash:string;rasterSha256:string;pageIndex:number;viewport:PdfViewport;vectors:VectorResult};
++/** Trusted loader must supply both independently established hashes. A browser
++ * capture is a proposal, not authentication; never accept a model-supplied
++ * capture or promote it to canonical evidence without trusted re-extraction. */
++export function bindPdfCapture(capture:PdfCapture,expected:PlanSource,expectedRasterSha256:string):{state:'bound';evidence:PlanEvidence;closedStrokes:ClosedStroke[];writeAuthorized:false}|{state:'held';reason:string;writeAuthorized:false}{
++ const hex=(x:unknown)=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
++ if(!capture||!expected?.identity||!expected.view||!capture.vectors||!hex(expectedRasterSha256)||!hex(capture.documentHash)||capture.documentHash!==expected.identity.documentHash||capture.rasterSha256!==expectedRasterSha256||!Number.isSafeInteger(capture.pageIndex)||capture.pageIndex<0||capture.pageIndex!==expected.identity.pageIndex||Math.ceil(capture.viewport?.width)!==expected.sourceWidth||Math.ceil(capture.viewport?.height)!==expected.sourceHeight)return {state:'held',reason:'pdf_capture_binding_mismatch',writeAuthorized:false};
++ if(capture.vectors.state==='held')return capture.vectors;
++ if(capture.vectors.state!=='extracted'||!Array.isArray(capture.vectors.segments)||!Array.isArray(capture.vectors.labels)||!Array.isArray(capture.vectors.closedStrokes)||capture.vectors.segments.length>MAX_SEGMENTS||capture.vectors.labels.length>MAX_LABELS)return {state:'held',reason:'invalid_capture_vectors',writeAuthorized:false};
++ return {state:'bound',evidence:{...expected,identity:{...expected.identity},view:{...expected.view},complete:true,labels:capture.vectors.labels,segments:capture.vectors.segments},closedStrokes:capture.vectors.closedStrokes,writeAuthorized:false};
++}
+--- a/app/lib/takeoff/pdfPlanCapture.ts
++++ b/app/lib/takeoff/pdfPlanCapture.ts
+@@ -0,0 +1,10 @@
++/** Optional selected-page capture for the existing PDF picker. No storage,
++ * network, model call or change to manual raster rendering by default. */
++import {readPdfPageVectors,type PdfCapture,type PdfVectorPage,type PdfViewport} from './pdfPlanVectors';
++export type PdfSourceCapture=PdfCapture&{original:File;raster:File};
++export async function captureSelectedPdfSource(version:string,page:PdfVectorPage,viewport:PdfViewport,original:File,raster:File):Promise<PdfSourceCapture>{
++ // Hash the original immutable File, not the ArrayBuffer PDF.js may transfer.
++ const digest=async(file:File)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),b=>b.toString(16).padStart(2,'0')).join('');
++ const [documentHash,rasterSha256,vectors]=await Promise.all([digest(original),digest(raster),readPdfPageVectors(version,page,viewport)]);
++ return {original,raster,documentHash,rasterSha256,pageIndex:page.pageNumber-1,viewport:{width:viewport.width,height:viewport.height,transform:Array.from(viewport.transform)},vectors};
++}
+--- a/app/lib/takeoff/pdfBoundaryEvidence.ts
++++ b/app/lib/takeoff/pdfBoundaryEvidence.ts
+@@ -0,0 +1,37 @@
++/** Bridge original PDF segment identities to the existing completeness engine.
++ * Geometry comes only from the bound original, never from semantic/model
++ * coordinates. A semantic assignment is a hypothesis until independently
++ * verified; no closed rectangle is automatically a roof or opening. */
++import {bindPdfCapture,type PdfCapture} from './pdfPlanVectors';
++import type {PlanSource} from './planEvidence';
++import type {BoundGeometryEvidence,BoundaryGroup} from './geometryCompleteness';
++import type {ReviewFrame} from './measurementReview';
++import {findSelfIntersection,polygonArea,verticesDistinct} from './precision/precisionGeometry';
++import type {Point} from './calibrationTypes';
++export type PdfBoundarySelection={id:string;role:BoundaryGroup['role'];segmentIds:readonly string[]};
++export function bindPdfBoundaryEvidence(frame:ReviewFrame,expected:PlanSource,capture:PdfCapture,selections:readonly PdfBoundarySelection[]):{state:'candidate';evidence:BoundGeometryEvidence;writeAuthorized:false}|{state:'held';reason:string;writeAuthorized:false}{
++ const hold=(reason:string)=>({state:'held' as const,reason,writeAuthorized:false as const});
++ const s=frame?.scene,i=expected?.identity,v=expected?.view;
++ if(!s||!i||!v||!frame.geometryEvidenceRevision||i.pageId!==s.pageId||i.imageRevision!==s.imageRevision||i.viewId!==frame.viewId||expected.sourceWidth!==s.sourceWidth||expected.sourceHeight!==s.sourceHeight)return hold('boundary_source_frame_mismatch');
++ const bound=bindPdfCapture(capture,expected,frame.rasterSha256);if(bound.state==='held')return bound;
++ if(!Array.isArray(selections)||!selections.length||selections.length>128||!bound.evidence.complete)return hold('boundary_selection_budget_or_missing');
++ const source=new Map(bound.evidence.segments.map(x=>[x.id,x]));if(source.size!==bound.evidence.segments.length)return hold('duplicate_source_segment_identity');
++ const groups:BoundaryGroup[]=[],ids=new Set<string>();let edges=0;
++ const inside=(p:Point)=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=v.x&&p.y>=v.y&&p.x<=v.x+v.width&&p.y<=v.y+v.height;
++ for(const selection of selections as readonly PdfBoundarySelection[]){
++  if(!selection||typeof selection.id!=='string'||!selection.id||selection.id.length>256||ids.has(selection.id)||!['roof','opening'].includes(selection.role)||!Array.isArray(selection.segmentIds)||selection.segmentIds.length<3||selection.segmentIds.length>256||new Set(selection.segmentIds).size!==selection.segmentIds.length||(edges+=selection.segmentIds.length)>512)return hold('invalid_boundary_selection');
++  const segments=(selection.segmentIds as readonly string[]).map(id=>source.get(id));if(segments.some(x=>!x||!inside(x.p1)||!inside(x.p2)))return hold('unknown_or_out_of_view_source_segment');
++  // Reuse native ring validation. A selection must be a single ordered closed
++  // path; unordered source selections can use the existing reconstruction UI.
++  const rows=segments.map(x=>x!);const equal=(a:Point,b:Point)=>a.x===b.x&&a.y===b.y;
++  const points=[rows[0].p1];let end=rows[0].p2;points.push(end);
++  for(const row of rows.slice(1)){if(equal(end,row.p1))end=row.p2;else if(equal(end,row.p2))end=row.p1;else return hold('boundary_selection_not_connected');points.push(end);}
++  if(!equal(points[0],end))return hold('boundary_selection_not_closed');points.pop();
++  const vertices=points.map((point,i)=>({id:String(i),point}));if(!verticesDistinct(vertices)||polygonArea(vertices)<=1e-6||findSelfIntersection(vertices))return hold('invalid_boundary_selection_geometry');
++  ids.add(selection.id);groups.push({id:selection.id,role:selection.role,segments:rows.map(x=>({id:x.id,p1:{...x.p1},p2:{...x.p2}}))});
++ }
++ if(!groups.some(x=>x.role==='roof'))return hold('no_independent_roof_boundary');
++ // Only partial: vector extraction alone cannot establish semantic completeness
++ // or physical layer identity. Trusted caller supplies one physical scope.
++ return {state:'candidate',evidence:{frame,revision:frame.geometryEvidenceRevision,scope:'single_nonoverlapping_layer',coverage:'partial',origin:'independent_vector',groups},writeAuthorized:false};
++}
+--- a/tests/convergence/r65b33-pdf-vectors.test.ts
++++ b/tests/convergence/r65b33-pdf-vectors.test.ts
+@@ -0,0 +1,37 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {createHash} from 'node:crypto';
++import {PDF_VECTOR_VERSION as version,projectPdfVectors,readPdfPageVectors,bindPdfCapture,type PdfCapture,type PdfOperators} from '../../app/lib/takeoff/pdfPlanVectors';
++import {captureSelectedPdfSource} from '../../app/lib/takeoff/pdfPlanCapture';
++import {bindPdfBoundaryEvidence} from '../../app/lib/takeoff/pdfBoundaryEvidence';
++import {compareGeometryCoverage} from '../../app/lib/takeoff/geometryCompleteness';
++import {buildSourceToScene} from '../../app/lib/takeoff/calibrationCoordinates';
++import type {ReviewFrame} from '../../app/lib/takeoff/measurementReview';
++const viewport={width:1000,height:800,transform:[1,0,0,-1,0,800]};
++const stroke=(path:number[],paint=20)=>[paint,[new Float32Array(path)],new Float32Array(4)];
++const rect=[0,100,100,1,300,100,1,300,200,1,100,200,4,4];
++const operators:PdfOperators={fnArray:[91],argsArray:[stroke(rect)]};
++const text=[{str:'10 m',transform:[10,0,0,10,180,210],width:40,height:10,dir:'ltr'}];
++const run=(ops=operators,items:readonly unknown[]=text,v=viewport,ver=version)=>projectPdfVectors(ver,v,ops,items);
++const good=()=>{const r=run();if(r.state!=='extracted')throw Error(r.reason);return r;};
++const expectHold=(r:ReturnType<typeof run>,reason:string)=>{assert.equal(r.state,'held');if(r.state==='held')assert.equal(r.reason,reason);assert.equal(r.writeAuthorized,false);};
++const expected={identity:{documentHash:'a'.repeat(64),pageIndex:0,pageId:'p',imageRevision:'i',viewId:'roof'},sourceWidth:1000,sourceHeight:800,view:{x:0,y:0,width:1000,height:800}};
++const rasterSha256='b'.repeat(64);
++const capture=():PdfCapture=>({documentHash:expected.identity.documentHash,rasterSha256,pageIndex:0,viewport,vectors:good()});
++const frame=():ReviewFrame=>{const m=buildSourceToScene(1000,800);return {quoteId:'q',viewId:'roof',rasterSha256,calibrationRevision:'c',scanRevision:'s',geometryEvidenceRevision:'g',scene:{pageId:'p',imageRevision:'i',frameKey:'f',sourceWidth:1000,sourceHeight:800,sceneWidth:m.sceneWidth,sceneHeight:m.sceneHeight,sourceToScene:m.transform,coordinateFrame:'takeoff-scene-v1',geometryVersion:1}};};
++test('real worker IR format: rectangle closes once, source IDs retained, text uses same viewport',()=>{const r=good();assert.equal(r.segments.length,4);assert.equal(r.closedStrokes.length,1);assert.deepEqual(r.segments[0].p1,{x:100,y:700});assert.deepEqual(r.segments[0].p2,{x:300,y:700});assert.deepEqual(r.labels[0].center,{x:200,y:585});assert.deepEqual(r.closedStrokes[0].segmentIds,r.segments.map(x=>x.id));assert.equal(r.writeAuthorized,false);});
++test('nested save, transform, restore and viewport rotation preserve coordinates',()=>{const r=run({fnArray:[10,12,10,12,91,11,11,91],argsArray:[null,[2,0,0,2,10,20],null,[1,0,0,1,5,6],stroke([0,10,10,1,20,10]),null,null,stroke([0,10,10,1,20,10])]},[],{width:800,height:1000,transform:[0,1,1,0,0,0]});assert.equal(r.state,'extracted');if(r.state==='extracted'){assert.deepEqual(r.segments.map(x=>[x.p1,x.p2]),[[{x:52,y:40},{x:52,y:60}],[{x:10,y:10},{x:10,y:20}]]);}});
++test('multi-subpath stroke preserves separate paths and no artificial bridge',()=>{const r=run({fnArray:[91],argsArray:[stroke([...rect,0,500,100,1,600,100])]},[]);assert.equal(r.state,'extracted');if(r.state==='extracted'){assert.equal(r.segments.length,5);assert.equal(r.closedStrokes.length,1);}});
++test('noninteger viewport does not stretch to rounded raster',()=>{const r=run({fnArray:[91],argsArray:[stroke([0,10,10,1,20,20])]},[],{width:1000.1,height:800.2,transform:[1.001,0,0,-1.001,0,800.2]});assert.equal(r.state,'extracted');if(r.state==='extracted')assert.ok(Math.abs(r.segments[0].p1.x-10.01)<1e-10);});
++test('unsupported renderer version or malformed matrices hold',()=>{expectHold(run(operators,text,viewport,'6.4.0'),'unsupported_pdfjs_version');expectHold(run(operators,text,{...viewport,transform:[1,0,0,0,0,0]}),'invalid_render_viewport');expectHold(run({fnArray:[12,91],argsArray:[[1,0,0,0,0,0],stroke(rect)]}),'invalid_graphics_transform');});
++test('unbalanced graphics state or malformed path cannot release partial evidence',()=>{expectHold(run({fnArray:[91,11],argsArray:[stroke(rect),null]}),'unbalanced_graphics_state');expectHold(run({fnArray:[10,91],argsArray:[null,stroke(rect)]}),'unbalanced_graphics_state');expectHold(run({fnArray:[91],argsArray:[stroke([0,100])]}),'invalid_path_ir');});
++test('clipping, transparency, image, form and unknown operators hold',()=>{for(const op of [9,29,30,74,76,80,81,85,999])expectHold(run({fnArray:[91,op],argsArray:[stroke(rect),null]}),`unsupported_graphics_operator:${op}`);});
++test('curves, filled paths, dashed geometry and white colour are not trusted straight evidence',()=>{expectHold(run({fnArray:[91],argsArray:[stroke([0,10,10,2,20,20,30,30,40,40])]}),'unsupported_curved_or_unknown_path');expectHold(run({fnArray:[91],argsArray:[stroke(rect,22)]}),'unsupported_nonstroke_path');expectHold(run({fnArray:[6,91],argsArray:[[[2,3],0],stroke(rect)]}),'unsupported_dashed_geometry');expectHold(run({fnArray:[58,91],argsArray:[['#ffffff'],stroke(rect)]}),'unsupported_colour_or_visibility');});
++test('invisible text and optional content cannot calibrate',()=>{expectHold(run({fnArray:[38,91],argsArray:[[3],stroke(rect)]}),'unsupported_text_visibility');expectHold(run({fnArray:[70,91],argsArray:[['OC',{}],stroke(rect)]}),'optional_content_visibility_unresolved');});
++test('out-of-view and malformed text are held, not clamped or silently dropped',()=>{expectHold(run({fnArray:[91],argsArray:[stroke([0,-1,100,1,100,100])]}),'path_outside_render_viewport');expectHold(run(operators,[{...text[0],dir:'ttb'}]),'unsupported_text_geometry');expectHold(run(operators,[{...text[0],transform:[10,0,0,10,10000,210]}]),'text_outside_or_invalid_viewport');});
++test('bounded operator, segment and label work',()=>{expectHold(run({fnArray:new Array(100001).fill(1),argsArray:new Array(100001).fill(null)}),'parser_budget_or_invalid_operator_list');expectHold(run({fnArray:new Array(5001).fill(91),argsArray:new Array(5001).fill(stroke([0,10,10,1,20,20]))},[]),'segment_budget_exceeded');expectHold(run(operators,new Array(501).fill(text[0])),'label_budget_exceeded');});
++test('actual page API seam requests matching annotation policy and propagates parser failure as hold',async()=>{const r=await readPdfPageVectors(version,{pageNumber:1,getOperatorList:async o=>{assert.deepEqual(o,{annotationMode:1});return operators;},getTextContent:async o=>{assert.deepEqual(o,{includeMarkedContent:true});return {items:text};}},viewport);assert.equal(r.state,'extracted');const fail=await readPdfPageVectors(version,{pageNumber:1,getOperatorList:async()=>{throw Error('parser failed');},getTextContent:async()=>({items:text})},viewport);expectHold(fail,'pdf_parser_failed');});
++test('capture hashes immutable original and raster bytes and uses zero-based page index',async()=>{const original=new File(['original'],'source.pdf'),raster=new File(['raster'],'plan.png');const c=await captureSelectedPdfSource(version,{pageNumber:2,getOperatorList:async()=>operators,getTextContent:async()=>({items:text})},viewport,original,raster);assert.equal(c.original,original);assert.equal(c.raster,raster);assert.equal(c.documentHash,createHash('sha256').update('original').digest('hex'));assert.equal(c.rasterSha256,createHash('sha256').update('raster').digest('hex'));assert.equal(c.pageIndex,1);});
++test('binding requires current original document, raster digest, page index and raster dimensions',()=>{assert.equal(bindPdfCapture(capture(),expected,rasterSha256).state,'bound');for(const c of [{...capture(),documentHash:'c'.repeat(64)},{...capture(),rasterSha256:'c'.repeat(64)},{...capture(),pageIndex:1},{...capture(),viewport:{...viewport,width:999}}])assert.equal(bindPdfCapture(c,expected,rasterSha256).state,'held');});
++test('semantic selection uses original segment identities and only partial coverage',()=>{const c=capture(),f=frame(),ids=good().closedStrokes[0].segmentIds;const r=bindPdfBoundaryEvidence(f,expected,c,[{id:'roof',role:'roof',segmentIds:ids}]);assert.equal(r.state,'candidate');if(r.state==='candidate'){assert.equal(r.evidence.coverage,'partial');const result=compareGeometryCoverage(f,[],r.evidence);assert.equal(result.state,'compared');if(result.state==='compared'){assert.equal(result.metrics.missingPx2,20000);assert.equal(result.status,'discrepancies');}}});
++test('semantic selection cannot invent geometry or bind to a different image or view',()=>{const c=capture(),ids=good().closedStrokes[0].segmentIds,sel={id:'roof',role:'roof' as const,segmentIds:ids};for(const x of [{...sel,segmentIds:[...ids.slice(0,3),'invented']},{...sel,segmentIds:ids.slice(0,3)},{...sel,segmentIds:[ids[0],ids[2],ids[1],ids[3]]}])assert.equal(bindPdfBoundaryEvidence(frame(),expected,c,[x]).state,'held');assert.equal(bindPdfBoundaryEvidence({...frame(),viewId:'other'},expected,c,[sel]).state,'held');assert.equal(bindPdfBoundaryEvidence(frame(),{...expected,view:{x:0,y:0,width:50,height:50}},c,[sel]).state,'held');});
+--- a/tests/plan-r65b33/pdf-fixtures.py
++++ b/tests/plan-r65b33/pdf-fixtures.py
+@@ -0,0 +1,57 @@
++"""Generated actual PDFs and independent PyMuPDF geometry oracle, no app dependency.
++The expected physical rectangle is 10 x 5 m. Crop, rotation, and graphics-state
++transforms are deliberately varied. No customer drawings or field accuracy claims.
++"""
++import fitz, json, sys, math
++from pathlib import Path
++out=Path(sys.argv[1]); out.mkdir(parents=True,exist_ok=True)
++doc=fitz.open(); specs=[]
++for kind,rotation,crop,transform in [("valid",r,c,t) for r in (0,90,180,270) for c in (False,True) for t in (False,True)]+[("extension",r,False,False) for r in (0,90,180,270)]+[(k,r,False,False) for k in ('conflict','missing_marks','ambiguous','clip','fill','hidden','dash','curve','raster','optional','form','annotation') for r in (0,90,180,270)]:
++ p=doc.new_page(width=1000,height=800); idx=p.number
++ def dim(a,b,text,vertical=False,marks=True):
++  p.draw_line(a,b)
++  if marks:
++   for x,y in (a,b):p.draw_line((x-4,y) if vertical else (x,y-4),(x+4,y) if vertical else (x,y+4))
++  width=fitz.get_text_length(text,fontsize=8)
++  if vertical:p.insert_text((a[0]-3,(a[1]+b[1])/2+width/2),text,fontsize=8,rotate=90)
++  else:p.insert_text(((a[0]+b[0])/2-width/2,a[1]-3),text,fontsize=8)
++ if kind=='raster':
++  p.insert_image(fitz.Rect(100,100,500,400),pixmap=fitz.Pixmap(fitz.csRGB,fitz.IRect(0,0,10,10),False))
++ else:
++  dim((180,140),(580,140),'10 m')
++  dim((700,250),(700,450),'5.2 m' if kind=='conflict' else '5 m',True,kind!='missing_marks')
++  p.draw_rect(fitz.Rect(180,250,580,450))
++  if kind=='extension':p.draw_rect(fitz.Rect(300,450,460,550))
++  if kind=='ambiguous':p.draw_line((180,143),(580,143))
++  if kind=='clip':
++   x=p.get_contents()[0];doc.update_stream(x,b'q 0 0 1 1 re W n\n'+doc.xref_stream(x)+b'\nQ')
++  if kind=='fill':p.draw_rect(fitz.Rect(170,130,590,155),fill=(1,1,1),color=None)
++  if kind=='hidden':p.insert_text((400,600),'10 m',render_mode=3)
++  if kind=='dash':p.draw_line((100,600),(200,600),dashes='[3 2] 0')
++  if kind=='curve':p.draw_circle((400,600),10)
++  if kind=='optional':p.draw_line((100,600),(200,600),oc=doc.add_ocg('hidden layer',on=False))
++  if kind=='annotation':p.add_line_annot((100,600),(200,600))
++  if kind=='form':
++   f=fitz.open();f.new_page(width=100,height=100).draw_rect(fitz.Rect(10,10,80,80));p.show_pdf_page(fitz.Rect(100,550,200,650),f,0);f.close()
++ if transform:
++  # Uniform graphics-state transform, including text. Nested q/Q with translation.
++  for x in p.get_contents():doc.update_stream(x,b'q 1.1 0 0 1.1 12 -18 cm q 1 0 0 1 5 6 cm\n'+doc.xref_stream(x)+b'\nQ Q')
++ if crop:p.set_cropbox(fitz.Rect(60,50,940,750))
++ p.set_rotation(rotation);specs.append(dict(kind=kind,rotation=rotation,crop=crop,transform=transform,index=idx))
++file=out/'plans.pdf';doc.save(file);doc.close();doc=fitz.open(file)
++for s,p in zip(specs,doc):
++ scale=min(3000/p.rect.width,4);s['scale']=scale
++ s['width']=math.ceil(p.rect.width*scale);s['height']=math.ceil(p.rect.height*scale)
++ def point(q):
++  q=fitz.Point(q)*p.rotation_matrix;return [q.x*scale,q.y*scale]
++ if s['kind'] in ('valid','extension'):
++  lines=[];rings=[]
++  for path in p.get_drawings():
++   for item in path['items']:
++    if item[0]=='l':lines.append([point(item[1]),point(item[2])])
++    elif item[0]=='re':
++     r=item[1];corners=[point(r.tl),point(r.tr),point(r.br),point(r.bl)];rings.append(corners);lines.extend([[a,b] for a,b in zip(corners,corners[1:]+corners[:1])])
++  assert len(rings)==(2 if s['kind']=='extension' else 1) and len(lines)==(14 if s['kind']=='extension' else 10),(s,lines)
++  s['lines']=lines;s['corners']=rings[0]
++  s['expectedScale']=10/math.dist(*lines[0])/min(1,2000/max(s['width'],s['height']))
++(out/'expected.json').write_text(json.dumps(specs))
+--- a/tests/plan-r65b33/check-worker.mjs
++++ b/tests/plan-r65b33/check-worker.mjs
+@@ -0,0 +1,67 @@
++/** Actual bundled PDF.js worker oracle. Test-only copy exposes its existing
++ * MessageHandler for transport; no parser code replaced or production worker edited.
++ * Public SDK/browser render is a separate integration gate. */
++import assert from 'node:assert/strict';
++import {readFileSync,writeFileSync} from 'node:fs';
++import {createHash} from 'node:crypto';
++import {createRequire} from 'node:module';
++import {MessageChannel} from 'node:worker_threads';
++import {pathToFileURL} from 'node:url';
++import path from 'node:path';
++const [compiled,fixtureDir,workerPath]=process.argv.slice(2);const require=createRequire(import.meta.url);
++const {readPdfPageVectors,bindPdfCapture}=require(path.resolve(compiled,'pdfPlanVectors.js'));
++const {extractPlanReferences}=require(path.resolve(compiled,'planEvidence.js'));
++const {assessCalibrationRecovery}=require(path.resolve(compiled,'calibrationRecovery.js'));
++const {encodeCalibrationMetadata}=require(path.resolve(compiled,'calibrationCodec.js'));
++const {bindPdfBoundaryEvidence}=require(path.resolve(compiled,'pdfBoundaryEvidence.js'));
++const {compareGeometryCoverage}=require(path.resolve(compiled,'geometryCompleteness.js'));
++const {measureCurrentGeometry}=require(path.resolve(compiled,'headlessMeasurement.js'));
++const version='6.3.289',source=readFileSync(workerPath,'utf8');assert.ok(source.includes(`pdfjsVersion = ${version}`));
++const copy=path.resolve(fixtureDir,'worker-test.mjs');writeFileSync(copy,source+'\nexport {MessageHandler};\n');
++// Node 22.16 lacks these newer JS built-ins; equivalent test-only shims.
++Promise.try??=((fn,...args)=>new Promise(resolve=>resolve(fn(...args))));
++Uint8Array.prototype.toHex??=function(){return Buffer.from(this).toString('hex')};
++const {WorkerMessageHandler,MessageHandler}=await import(pathToFileURL(copy).href);
++const {port1,port2}=new MessageChannel();WorkerMessageHandler.initializeFromPort(port2);
++const main=new MessageHandler('main','worker',port1);main.on('ready',()=>{});main.on('test',()=>{});port1.start();port2.start();
++const data=readFileSync(path.join(fixtureDir,'plans.pdf')),documentHash=createHash('sha256').update(data).digest('hex');
++const name=await main.sendWithPromise('GetDocRequest',{docId:'fixture',apiVersion:version,data:new Uint8Array(data),evaluatorOptions:{ignoreErrors:false,isOffscreenCanvasSupported:false,isImageDecoderSupported:false,useSystemFonts:true,disableFontFace:true,useWasm:false}});
++const h=new MessageHandler('fixture',name,port1);const ready=new Promise((resolve,reject)=>{h.on('GetDoc',resolve);h.on('DocException',reject)});
++for(const a of ['DataLoaded','DocProgress','commonobj','obj','StartRenderPage'])h.on(a,()=>{});h.on('FetchBinaryData',()=>{throw Error('External binary fetch forbidden in fixture')});h.send('Ready',null);
++const cases=JSON.parse(readFileSync(path.join(fixtureDir,'expected.json'),'utf8'));assert.equal((await ready).pdfInfo.numPages,cases.length);
++const stream=async(action,index)=>{const reader=h.sendWithStream(action,{pageId:index,pageIndex:index,intent:2,cacheKey:`fixture-${index}`,includeMarkedContent:true,disableNormalization:false}).getReader();const result=[];for(;;){const {done,value}=await reader.read();if(done)return result;result.push(value);}};
++let valid=0,extensions=0,held=0,maxDelta=0,maxAreaDelta=0,segmentChecks=0;const reasons={};const started=performance.now();
++try{for(const f of cases){
++ const pg=await h.sendWithPromise('GetPage',{pageIndex:f.index});assert.equal(pg.rotate,f.rotation);assert.equal(pg.userUnit,1);
++ const [x0,y0,x1,y1]=pg.view,s=f.scale;const w=(x1-x0)*s,hg=(y1-y0)*s;
++ // Independent viewport math from page metadata. Browser uses getViewport directly.
++ const t={0:[s,0,0,-s,-x0*s,y1*s],90:[0,s,s,0,-y0*s,-x0*s],180:[-s,0,0,s,x1*s,-y0*s],270:[0,-s,-s,0,y1*s,x1*s]}[pg.rotate];
++ const viewport={width:pg.rotate%180?hg:w,height:pg.rotate%180?w:hg,transform:t};assert.equal(Math.ceil(viewport.width),f.width);assert.equal(Math.ceil(viewport.height),f.height);
++ const page={pageNumber:f.index+1,getOperatorList:async()=>{const chunks=await stream('GetOperatorList',f.index);assert.equal(chunks.at(-1).lastChunk,true);return {fnArray:chunks.flatMap(c=>c.fnArray),argsArray:chunks.flatMap(c=>c.argsArray)};},getTextContent:async()=>({items:(await stream('GetTextContent',f.index)).flatMap(c=>c.items)})};
++ // Worker transport test is not a browser PNG capture. Use synthetic raster hash
++ // only to exercise the pure binding contract, never claim actual raster parity.
++ const vectors=await readPdfPageVectors(version,page,viewport);
++ const rasterSha256='a'.repeat(64),expected={identity:{documentHash,pageIndex:f.index,pageId:`p${f.index}`,imageRevision:'fixture-only',viewId:'main'},sourceWidth:f.width,sourceHeight:f.height,view:{x:0,y:0,width:f.width,height:f.height}};
++ const bound=bindPdfCapture({documentHash,rasterSha256,pageIndex:f.index,viewport,vectors},expected,rasterSha256);
++ const extraction=bound.state==='bound'?extractPlanReferences(expected,bound.evidence):bound;
++ const result=assessCalibrationRecovery(extraction,{maxLinearErrorPct:2,maxAreaErrorPct:4,endpointErrorPx:0.5,distanceErrorPct:0.1,workingUnit:'meters'});
++ if(!['valid','extension'].includes(f.kind)){assert.equal(result.state,'held',JSON.stringify({f,vectors,result}));const expectedReason={conflict:'inconsistent_scale_intervals',missing_marks:'insufficient_references',ambiguous:'ambiguous_dimension_associations',clip:'unsupported_graphics_operator:29',fill:'unsupported_colour_or_visibility',hidden:'unsupported_text_visibility',dash:'unsupported_dashed_geometry',curve:'unsupported_curved_or_unknown_path',raster:'unsupported_graphics_operator:85',optional:'optional_content_visibility_unresolved',form:'unsupported_graphics_operator:74',annotation:'unsupported_graphics_operator:80'}[f.kind];assert.equal(result.reason,expectedReason);reasons[f.kind]=result.reason;held++;continue;}
++ assert.equal(vectors.state,'extracted',JSON.stringify({f,vectors}));assert.equal(vectors.segments.length,f.lines.length);assert.equal(vectors.closedStrokes.length,f.kind==='extension'?2:1);
++ const unmatched=vectors.segments.slice();const dist=(a,b)=>Math.hypot(a.x-b[0],a.y-b[1]);
++ for(const [a,b] of f.lines){const errors=unmatched.map(s=>Math.min(Math.max(dist(s.p1,a),dist(s.p2,b)),Math.max(dist(s.p1,b),dist(s.p2,a))));const min=Math.min(...errors);assert.ok(min<0.001,JSON.stringify({f,min,segments:vectors.segments}));maxDelta=Math.max(maxDelta,min);unmatched.splice(errors.indexOf(min),1);segmentChecks++;}
++ assert.equal(result.state,'candidate',JSON.stringify({f,result,extraction}));assert.ok(Math.abs(result.scale-f.expectedScale)<1e-7);
++ const accepted=extraction.references.filter(r=>result.referenceIds.includes(r.id)).map(r=>({...r,source:'manual',candidateId:null,referenceId:null,candidateRevision:null,originalLabelText:r.label,valueCorrected:false}));
++ const sceneScale=extraction.scene.sourceToScene[0];const m=measureCurrentGeometry({imageRevision:expected.identity.imageRevision,calibrationMetadata:encodeCalibrationMetadata({accepted,workingUnit:'meters',imageRevision:expected.identity.imageRevision}),type:'area',points:vectors.closedStrokes[0].segmentIds.map(id=>vectors.segments.find(s=>s.id===id).p1).map(({x,y})=>({x:x*sceneScale,y:y*sceneScale})),scene:{width:extraction.scene.sceneWidth,height:extraction.scene.sceneHeight}});
++ assert.equal(m.state,'candidate');assert.ok(Math.abs(m.value-50)<0.0001);maxAreaDelta=Math.max(maxAreaDelta,Math.abs(m.value-50));
++ if(f.kind==='extension'){
++  // Fixture roles independently known from drawing construction, not inferred by the parser.
++  const frame={quoteId:'fixture',viewId:'main',rasterSha256,calibrationRevision:'c',scanRevision:'s',geometryEvidenceRevision:'g',scene:extraction.scene};
++  const selection=vectors.closedStrokes.map((r,i)=>({id:`roof${i}`,role:'roof',segmentIds:r.segmentIds}));
++  const ref=bindPdfBoundaryEvidence(frame,expected,{documentHash,rasterSha256,pageIndex:f.index,viewport,vectors},selection);assert.equal(ref.state,'candidate');
++  const scan=[{id:'main',kind:'outline',label:'main',issues:[],points:vectors.closedStrokes[0].segmentIds.map(id=>vectors.segments.find(s=>s.id===id).p1)}];
++  const comparison=compareGeometryCoverage(frame,scan,ref.evidence);assert.equal(comparison.state,'compared');assert.equal(comparison.status,'discrepancies');
++  const missingM2=comparison.metrics.missingPx2*(sceneScale*result.scale)**2;assert.ok(Math.abs(missingM2-10)<0.0001);extensions++;
++ }else valid++;
++ }
++ console.log(JSON.stringify({valid,extensions,held,segmentChecks,maxDeltaPx:maxDelta,maxAreaDeltaM2:maxAreaDelta,elapsedMs:performance.now()-started,reasons},null,2));
++}finally{await h.sendWithPromise('Terminate',null);port1.close();port2.close();}
+--- a/tests/plan-r65b33/audit-demo.cjs
++++ b/tests/plan-r65b33/audit-demo.cjs
+@@ -0,0 +1,39 @@
++/** Existing public raster/recorded scan audit, not automated raster extraction
++ * or survey ground truth. Vertical endpoints are independently visually read
++ * to nearest pixels from the printed dimension. Units follow captured 9.15 m.
++ * The drawing is schematic; never use its printed area as field truth. */
++const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
++const root=process.argv[2],out=process.argv[3];
++const {assessCalibrationRecovery,referenceInterval}=require(path.join(root,'calibrationRecovery.js'));
++const {encodeCalibrationMetadata}=require(path.join(root,'calibrationCodec.js'));
++const {measureCurrentGeometry}=require(path.join(root,'headlessMeasurement.js'));
++const {buildMeasurementReview,conditionalCoverageArea}=require(path.join(root,'measurementReview.js'));
++const {renderMeasurementReviewOverlay}=require(path.join(root,'measurementReviewDisplay.js'));
++const image=fs.readFileSync('public/takeoff-demo/roofplan-baseline.png'),hash=crypto.createHash('sha256').update(image).digest('hex');
++assert.equal(hash,'65ccb613256776882d49278d17e5063ffb99cec7d16d10d8147b104a6247099c');
++assert.equal(image.readUInt32BE(16),998);assert.equal(image.readUInt32BE(20),786);
++const scan=JSON.parse(fs.readFileSync('app/(marketing)/takeoff-demo/demo-data/scan.json','utf8'));
++const baseline=fs.readFileSync('app/lib/demo/seed-plan.ts','utf8');
++const match=baseline.match(/point1: \{ x: ([\d.]+), y: ([\d.]+) \},\s*point2: \{ x: ([\d.]+), y: ([\d.]+) \},\s*pixelDistance: ([\d.]+),\s*actualDistance: ([\d.]+)/);assert.ok(match);
++const [x1,y1,x2,y2,,actual]=match.slice(1).map(Number);assert.equal(actual,9.15);
++const saved={id:'saved-horizontal',sceneP1:{x:x1,y:y1},sceneP2:{x:x2,y:y2},confirmedDistance:actual,confirmedUnit:'m',source:'manual',candidateId:null,referenceId:null,candidateRevision:null,originalLabelText:'9.15',valueCorrected:false};
++// Manual independent transcription from the right-hand 6.1 dimension ticks.
++const vertical={id:'audit-vertical',sceneP1:{x:877,y:58},sceneP2:{x:877,y:511},confirmedDistance:6.1,confirmedUnit:'m',label:'6.1',labelId:'audit-text',segmentId:'audit-span'};
++const policy={maxLinearErrorPct:2,maxAreaErrorPct:4,endpointErrorPx:2,distanceErrorPct:0.1,workingUnit:'meters'};
++const scene={pageId:'public-demo',imageRevision:hash,frameKey:'public-demo-audit',sourceWidth:998,sourceHeight:786,sceneWidth:998,sceneHeight:786,sourceToScene:[1,0,0,1,0,0],coordinateFrame:'takeoff-scene-v1',geometryVersion:1};
++const frame={quoteId:'public-demo',viewId:'roof',rasterSha256:hash,calibrationRevision:'captured',scanRevision:'captured',scene};
++const metadata=encodeCalibrationMetadata({accepted:[saved],workingUnit:'meters',imageRevision:hash});
++const review=buildMeasurementReview(frame,{calibration:{frame,kind:'saved',metadata,policy},scan:{frame,stage:'scan_classified',coordinateSpace:'native_scene',data:scan}});
++assert.equal(review.state,'review');assert.equal(review.calibration.reason,'independent_direction_not_established');assert.equal(conditionalCoverageArea(review,100),null);
++const result=assessCalibrationRecovery({state:'candidate',identity:{documentHash:hash,pageIndex:0,pageId:'public-demo',imageRevision:hash,viewId:'roof'},scene,references:[{...saved,label:'9.15',labelId:'saved-text',segmentId:'saved-span'},vertical],diagnostics:[],writeAuthorized:false},policy);
++assert.equal(result.state,'held');assert.equal(result.reason,'inconsistent_scale_intervals');
++const horizontal=referenceInterval(saved,policy),v=referenceInterval(vertical,policy);assert.ok(horizontal.lo>v.hi);
++const m=measureCurrentGeometry({imageRevision:hash,calibrationMetadata:metadata,type:'area',points:scan.roof_areas[0].points,scene:{width:998,height:786}});assert.equal(m.state,'candidate');
++const writtenGross=9.15*6.1+3.05*1.5,delta=m.value-writtenGross;
++const stats={savedScale:horizontal.scale,independentVerticalScale:v.scale,verticalScaleDifferencePct:(1-v.scale/horizontal.scale)*100,savedInterval:[horizontal.lo,horizontal.hi],verticalInterval:[v.lo,v.hi],savedReview:review.calibration.reason,independentAssessment:result.reason,recordedScanProjectedAreaM2:m.value,writtenRectangularGrossM2:writtenGross,differenceM2:delta,differencePct:delta/writtenGross*100};console.log(JSON.stringify(stats,null,2));
++if(out){
++ // The independent audit reference is displayed as unresolved, never accepted.
++ const visual={...review,calibration:{...review.calibration,referenceRows:[...review.calibration.referenceRows,{id:vertical.id,number:2,role:'unresolved',origin:'manual_audit',label:'6.1',distance:6.1,unit:'m',sceneSpan:453,scale:v.scale,sourceP1:vertical.sceneP1,sourceP2:vertical.sceneP2}]}};
++ const src=`data:image/png;base64,${image.toString('base64')}`;
++ fs.writeFileSync(out,`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QuoteCore+ public plan calibration audit</title><style>body{font:16px system-ui;color:#202938;background:#f5f6f8;max-width:1350px;margin:auto;padding:24px}h1{font-size:25px}h2{font-size:17px}.notice{background:white;border-left:4px solid #b45309;padding:14px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.pane{background:white;padding:12px;border:1px solid #d9dde4;border-radius:8px}.drawing{position:relative}.drawing img,.drawing svg{width:100%;height:auto;display:block}.drawing svg{position:absolute;inset:0}.legend{font-size:14px}.metrics{display:flex;flex-wrap:wrap;gap:18px}strong{color:#8a4700}button{padding:9px 14px} @media(max-width:720px){.grid{grid-template-columns:1fr}}</style><h1>QuoteCore+ — original plan calibration audit</h1><p class="notice"><strong>Needs investigation:</strong> the existing saved horizontal calibration and independently inspected vertical reference disagree. This is a public demonstration drawing, not a surveyed building or automatic raster extraction result.</p><div class="metrics"><p>Saved horizontal<br><b>${horizontal.scale.toFixed(6)} m/px</b></p><p>Independent vertical<br><b>${v.scale.toFixed(6)} m/px</b></p><p>Vertical scale lower by<br><b>${stats.verticalScaleDifferencePct.toFixed(2)}%</b></p><p>Captured scan projected area<br><b>${m.value.toFixed(2)} m²</b></p><p>Written gross rectangle estimate<br><b>${writtenGross.toFixed(2)} m²</b></p></div><div class="grid"><section class="pane"><h2>Original drawing</h2><div class="drawing"><img alt="Original public roof plan" src="${src}"></div></section><section class="pane"><h2>Saved calibration and independent reference</h2><div class="drawing"><img alt="Original public roof plan" src="${src}">${renderMeasurementReviewOverlay(visual,'calibration')}</div><p class="legend">1 teal: actual saved horizontal reference. 2 amber: manually inspected vertical reference, not accepted.</p></section><section class="pane"><h2>Original drawing</h2><div class="drawing"><img alt="Original public roof plan" src="${src}"></div></section><section class="pane"><h2>Recorded Scan Assist geometry</h2><div class="drawing"><img alt="Original public roof plan" src="${src}">${renderMeasurementReviewOverlay(review,'geometry')}</div></section></div><p>Written gross area assumes the printed 9.15 × 6.1 main rectangle and 3.05 × 1.5 extension, before openings and pitch. Neither quantity is approved. The source is schematic and the vertical endpoints were manually transcribed to approximate pixel precision. No canonical data changed.</p></html>`);
++}

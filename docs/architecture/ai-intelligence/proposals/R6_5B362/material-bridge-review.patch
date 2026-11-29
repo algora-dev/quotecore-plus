@@ -1,0 +1,120 @@
+--- /dev/null
++++ b/app/lib/takeoff/dimensionMaterialReview.ts
+@@ -0,0 +1,81 @@
++/** R6.5B3.6.2: isolated physical-material experiment. No host quote adapter,
++ * persistence, pricing, or approval. A metric scene is not a drawing calibration.
++ * The native optimiser's confirmed flags below are simulation-local preconditions. */
++import {reconstructDimensionGeometry,type Binding,type ReconstructionInput,type Result} from './dimensionGeometry';
++import {confirmReviewedFace} from './offcuts/core/directions';
++import {canonicalFingerprint} from './offcuts/core/math';
++import {validateInputs} from './offcuts/core/material';
++import {optimise} from './offcuts/core/solver';
++import {validateDraft} from './offcuts/core/editing';
++import {rootSheetLedger} from './offcuts/core/purchaseLedger';
++import {quantitySummary} from './offcuts/core/quantities';
++import {area} from './offcuts/core/regions';
++import type {Draft,EdgeKind,Point,Profile,RoofEdge,RoofFace,SolveRequest,SolveSettings} from './offcuts/core/types';
++
++export type MaterialScenario={id:string;geometryBasis:'conditional-gross-no-openings';profile:Profile;settings:SolveSettings;assumptions:string};
++export type ReviewQuantities=Omit<ReturnType<typeof quantitySummary>,'netRoofAreaM2'|'sections'>&{grossCoveredSurfaceM2:number};
++export type MaterialReview={state:'held'|'conditional-material-candidate';reasons:string[];geometry:Result;scenarioId:string;geometryFingerprint:string|null;requestFingerprint:string|null;quantities:ReviewQuantities|null;stockSchedule:ReturnType<typeof rootSheetLedger>['stockSchedule']|null;faceCoverage:{faceId:string;grossM2:number;coverM2:number}[];search:{completedTrials:number;elapsedMs:number;budgetReached:boolean;provenOptimal:false}|null;warnings:string[];engineVersion:string|null;orderReady:false;quantityApproved:false;writeAuthorized:false};
++const mm=(p:Point):Point=>({x:p.x*1000,y:p.y*1000});
++/** Re-run native reconstruction, never trust a saved totals object. Restrict to
++ * single-level planar, non-opening stock hypotheses. Known holes are unsupported;
++ * unverified openings are NOT declared absent, and net area remains unknown. */
++export function prepareDimensionMaterialScenario(binding:Binding,input:ReconstructionInput,scenario:MaterialScenario):{geometry:Result;request:SolveRequest|null;reasons:string[];geometryFingerprint:string|null;requestFingerprint:string|null}{
++ const geometry=reconstructDimensionGeometry(binding,input);
++ const hold=(...reasons:string[])=>({geometry,request:null,reasons,geometryFingerprint:null,requestFingerprint:null});
++ if(geometry.state!=='roof_candidate'||!geometry.totals||geometry.totals.grossM2===null)return hold('roof_geometry_not_established');
++ if(!scenario||scenario.geometryBasis!=='conditional-gross-no-openings'||typeof scenario.id!=='string'||!scenario.id.trim()||typeof scenario.assumptions!=='string'||!scenario.assumptions.trim()||!scenario.profile||!scenario.settings)return hold('explicit_scenario_required');
++ if(geometry.openings.length||input.openings.length)return hold('opening_geometry_not_supported_by_bridge');
++ if(geometry.edges.some(e=>e.kind==='unclassified'||e.kind==='coplanar'))return hold('unresolved_or_coplanar_boundary');
++ if(geometry.footprints.length!==1)return hold('multiple_outlines_not_supported_by_bridge');
++ if(scenario.profile.rulesConfirmed!==false)return hold('simulation_cannot_assert_product_approval');
++ const facesById=new Map(geometry.faces.map(f=>[f.id,f]));
++ const edges:RoofEdge[]=[];
++ for(const e of geometry.edges){
++  let kind:EdgeKind;
++  if(e.kind==='perimeter'){
++   const f=facesById.get(e.faces[0]);if(!f||e.faces.length!==1)return hold('invalid_perimeter_owner');
++   const dx=e.b.x-e.a.x,dy=e.b.y-e.a.y,len=Math.hypot(dx,dy);
++   if(len<=1e-7)return hold('degenerate_boundary');
++   const alignment=Math.abs(dx*f.downhill.x+dy*f.downhill.y)/len;
++   // Eave is level and across flow; barge is parallel to slope. Avoid claiming
++   // arbitrary sloping boundaries are barges, or flat-roof edges are eaves.
++   if(f.pitchDeg<=0)return hold('flat_roof_boundary_semantics_unsupported');
++   if(alignment<1e-6&&Math.abs(e.a.z-e.b.z)<1e-6)kind='spouting';
++   else if(Math.abs(alignment-1)<1e-6)kind='barge';
++   else return hold('oblique_perimeter_semantics_unsupported');
++  }else if(e.kind==='ridge'||e.kind==='hip'||e.kind==='valley')kind=e.kind;
++  else return hold('unsupported_edge_kind');
++  edges.push({id:e.id,a:mm(e.a),b:mm(e.b),kind});
++ }
++ const outlines=geometry.footprints.map(f=>({id:f.id,name:f.id,polygon:f.points.map(mm)}));
++ const faces:RoofFace[]=geometry.faces.map(f=>confirmReviewedFace({id:f.id,name:f.id,polygon:f.points.map(mm),boundary:edges.filter(e=>geometry.edges.find(g=>g.id===e.id)!.faces.includes(f.id)),flow:{...f.downhill},pitchDeg:f.pitchDeg,lap:1,lapLocked:false,laneOffsetMm:0,confirmed:false,provenance:'manual',flowSource:'manual'}));
++ const geometryFingerprint=canonicalFingerprint([binding,input,geometry]);
++ const roof={schemaVersion:1 as const,quoteId:'simulation-only',pageId:geometry.planViewId??'simulation',areaScopeId:null,imageRevision:geometry.rasterSha256,sceneWidth:Math.max(...outlines.flatMap(o=>o.polygon.map(p=>p.x)))+1,sceneHeight:Math.max(...outlines.flatMap(o=>o.polygon.map(p=>p.y)))+1,mmPerSceneUnit:1,calibrationConfirmed:true,outlines,edges,sourceRevision:geometryFingerprint,draftingTolerance:'tight' as const};
++ const request={roof,faces,profile:{...scenario.profile},settings:{...scenario.settings}};
++ const issues=validateInputs(roof,faces,request.profile,request.settings);
++ if(issues.some(i=>i.severity==='error'))return hold(...issues.filter(i=>i.severity==='error').map(i=>i.code+': '+i.message));
++ return {geometry,request,reasons:[],geometryFingerprint,requestFingerprint:canonicalFingerprint([geometryFingerprint,scenario,request])};
++}
++export function reviewDimensionMaterials(binding:Binding,input:ReconstructionInput,scenario:MaterialScenario):MaterialReview{
++ const prepared=prepareDimensionMaterialScenario(binding,input,scenario);
++ const result:MaterialReview={state:'held',reasons:prepared.reasons,geometry:prepared.geometry,scenarioId:scenario?.id??'',geometryFingerprint:prepared.geometryFingerprint,requestFingerprint:prepared.requestFingerprint,quantities:null,stockSchedule:null,faceCoverage:[],search:null,warnings:[],engineVersion:null,orderReady:false,quantityApproved:false,writeAuthorized:false};
++ if(!prepared.request)return result;
++ const request=prepared.request;
++ try{
++  const solution=optimise(request);
++  if(!solution||solution.status==='invalid'||solution.issues.some(i=>i.severity==='error')){result.reasons.push('native_solver_held',...(solution?.issues.filter(i=>i.severity==='error').map(i=>i.code+': '+i.message)??[]));return result;}
++  const draft:Draft={schemaVersion:1,...request,solution};
++  const checks=validateDraft(draft);const ledger=rootSheetLedger(solution);
++  if(checks.some(i=>i.severity==='error')||!ledger.valid){result.reasons.push('native_draft_or_ledger_invalid',...checks.filter(i=>i.severity==='error').map(i=>i.code+': '+i.message));return result;}
++  const q=quantitySummary(solution);
++  // Native 'netRoofAreaM2' means cover-cell sum here, NOT penetration-net geometry.
++  const gross=prepared.geometry.totals!.grossM2!;
++  if(!Number.isFinite(q.netRoofAreaM2)||Math.abs(q.netRoofAreaM2-gross)>1e-6||!Number.isFinite(q.purchasedLinealM)||q.purchasedLinealM<=0||Math.abs(q.suppliedCoverAreaM2-q.purchasedLinealM*request.profile.coverMm/1000)>1e-6||q.suppliedCoverAreaM2+1e-6<gross){result.reasons.push('material_coverage_does_not_reconcile');return result;}
++  const faceCoverage=prepared.geometry.faces.map(f=>({faceId:f.id,grossM2:f.grossM2,coverM2:solution.demands.filter(d=>d.faceId===f.id).reduce((n,d)=>n+area(d.cover)/1e6,0)}));
++  if(faceCoverage.some(f=>!Number.isFinite(f.coverM2)||Math.abs(f.coverM2-f.grossM2)>1e-6)||Math.abs(ledger.totals.purchasedLinealM-q.purchasedLinealM)>1e-6||Math.abs(ledger.totals.suppliedCoverAreaM2-q.suppliedCoverAreaM2)>1e-6||ledger.totals.newSheets!==q.newSheetCount){result.reasons.push('per_face_or_root_ledger_mismatch');return result;}
++  const {netRoofAreaM2,sections,...quantities}=q;
++  result.state='conditional-material-candidate';result.quantities={...quantities,grossCoveredSurfaceM2:netRoofAreaM2};result.stockSchedule=ledger.stockSchedule;result.faceCoverage=faceCoverage;result.search={completedTrials:solution.search.completedTrials,elapsedMs:solution.search.elapsedMs,budgetReached:solution.search.budgetReached,provenOptimal:false};result.engineVersion=solution.engineVersion??null;
++  result.warnings=['Research-only gross covering scenario; penetration-net area is not established by this material calculation.','Native confirmed flags are simulation-local, not drawing or product approval.','Assumed product, lap, cut rules, search settings and lane registration; not a purchasing schedule.',scenario.assumptions,...solution.issues.filter(i=>i.severity==='warning').map(i=>i.code+': '+i.message)];
++  return result;
++ }catch(error){result.reasons.push('native_material_exception: '+String(error));return result;}
++}
+--- /dev/null
++++ b/tests/convergence/r65b362-material-review.test.ts
+@@ -0,0 +1,33 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {type ReconstructionInput,type Binding,type GridPoint,type Dimension,type Citation} from '../../app/lib/takeoff/dimensionGeometry';
++import {prepareDimensionMaterialScenario as prep,reviewDimensionMaterials as run,type MaterialScenario} from '../../app/lib/takeoff/dimensionMaterialReview';
++import {DEFAULT_PROFILE,DEFAULT_SETTINGS} from '../../app/lib/takeoff/offcuts/core/types';
++const sha='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64);
++const p=(x:string,y:string):GridPoint=>({x,y});
++const cite=(sourceId:string,raw:string):Citation=>({sourceId,locator:'fixture:'+raw,raw});
++const plan=(raw:string)=>cite('plan',raw),section=(raw:string)=>cite('section',raw);
++function fixture(){
++ const sources:Binding['sources']=[{id:'plan',documentHash:sha,revision:'r1',pageIndex:0,viewId:'roof',kind:'plan'},{id:'section',documentHash:b,revision:'r1',pageIndex:1,viewId:'section-A',kind:'section'},{id:'spec',documentHash:c,revision:'r1',pageIndex:0,viewId:'spec',kind:'specification'}];
++ const binding:Binding={revision:'r1',sources,planId:'plan',rasterSha256:c,sourceWidth:1000,sourceHeight:1000};
++ const d=(id:string,axis:'x'|'y',from:string,to:string,text:string,source='plan'):Dimension=>({id,axis,from,to,text,cite:cite(source,text)});
++ const input:ReconstructionInput={...structuredClone(binding),scaleSpreadLimitPct:2,stations:{x:[{id:'a',pixel:10},{id:'b',pixel:160},{id:'c',pixel:300},{id:'d',pixel:900}],y:[{id:'a',pixel:10},{id:'b',pixel:180},{id:'c',pixel:270},{id:'d',pixel:400},{id:'e',pixel:800}]},dimensions:[d('x01','x','a','b','2 m'),d('x03','x','a','d','10 m'),d('x23','x','c','d','7 m'),d('y01','y','a','b','2 m'),d('y12','y','b','c','1 m'),d('y03','y','a','d','4 m'),d('y34','y','d','e','4 m'),d('overall','y','a','e','8000 mm','section')],footprints:[{id:'roof',points:[p('a','a'),p('d','a'),p('d','e'),p('a','e')],cite:plan('roof outline')}],faces:[{id:'north',points:[p('a','a'),p('d','a'),p('d','d'),p('a','d')],cite:plan('north roof'),pitchDeg:Math.atan(.5)*180/Math.PI,pitchEvidence:section('rise 2 / run 4'),directionEvidence:plan('fall north'),downhill:{from:p('a','d'),to:p('a','a')}},{id:'south',points:[p('a','d'),p('d','d'),p('d','e'),p('a','e')],cite:plan('south roof'),pitchDeg:Math.atan(.5)*180/Math.PI,pitchEvidence:section('rise 2 / run 4'),directionEvidence:plan('fall south'),downhill:{from:p('a','d'),to:p('a','e')}}],heights:[{id:'eave',faceId:'north',at:p('a','a'),metres:3,cite:section('eave RL 3 m')}],openings:[{id:'skylight',faceId:'north',points:[p('b','b'),p('c','b'),p('c','c'),p('b','c')],cite:plan('skylight opening')}],scope:{facesComplete:true,openingsComplete:true,cite:plan('complete independent fixture scope')}};
++ return {binding,input,d};
++}
++const scenario=():MaterialScenario=>({id:'test',geometryBasis:'conditional-gross-no-openings',profile:{...DEFAULT_PROFILE,id:'hypothesis',coverMm:750,rulesConfirmed:false},settings:{...DEFAULT_SETTINGS,stockMode:'per-lane',maxTrials:4,maxMilliseconds:1000,globalBankSearch:false,provisionalReuse:false},assumptions:'Test-only product assumptions'});
++function noOpening(){const f=fixture();f.input.openings=[];f.input.scope.openingsComplete=false;return f;}
++const close=(a:number,b:number)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
++test('metric reconstruction is not pixel calibration; even distorted drawing yields actual dimensions',()=>{const f=noOpening(),p=prep(f.binding,f.input,scenario());assert.ok(p.request);assert.equal(p.geometry.scaleStatus,'inconsistent_proportions');assert.equal(p.request.roof.mmPerSceneUnit,1);close(Math.max(...p.request.roof.outlines[0].polygon.map(v=>v.x)),10000);close(Math.max(...p.request.roof.outlines[0].polygon.map(v=>v.y)),8000);assert.equal(p.request.roof.quoteId,'simulation-only');assert.equal(p.request.roof.imageUrl,undefined);assert.equal(p.request.roof.edges.filter(e=>e.kind==='ridge').length,1);});
++test('physical surface differs from purchase coverage, native root schedule reconciles',()=>{const f=noOpening(),r=run(f.binding,f.input,scenario());assert.equal(r.state,'conditional-material-candidate',r.reasons.join(';'));const q=r.quantities!;close(q.grossCoveredSurfaceM2,80*Math.sqrt(1.25));assert.equal(r.geometry.totals!.netM2,null);assert.ok(!('netRoofAreaM2' in q));close(q.suppliedCoverAreaM2,q.purchasedLinealM*.75);assert.ok(q.suppliedCoverAreaM2>=q.grossCoveredSurfaceM2);close(q.purchasedLinealM,r.stockSchedule!.reduce((a,b)=>a+b.lengthM*b.count,0));assert.equal(q.newSheetCount,new Set(q.purchaseRows.map(row=>row.rootDemandId)).size);assert.equal(r.faceCoverage.length,2);r.faceCoverage.forEach(x=>close(x.grossM2,x.coverM2));assert.equal(r.orderReady,false);assert.equal(r.quantityApproved,false);assert.equal(r.writeAuthorized,false);assert.equal(r.search!.provenOptimal,false);});
++test('known opening is held; never silently filled',()=>{const f=fixture(),r=run(f.binding,f.input,scenario());assert.equal(r.state,'held');assert.equal(r.quantities,null);assert.ok(r.reasons.includes('opening_geometry_not_supported_by_bridge'));});
++test('missing topology held',()=>{const f=noOpening();f.input.scope.facesComplete=false;assert.equal(run(f.binding,f.input,scenario()).quantities,null);});
++test('stale source held',()=>{const f=noOpening();f.input.revision='r2';assert.equal(run(f.binding,f.input,scenario()).quantities,null);});
++test('contradictory dimension held',()=>{const f=noOpening();f.input.dimensions.push(f.d('bad','x','a','d','10.1 m','section'));assert.equal(run(f.binding,f.input,scenario()).quantities,null);});
++test('unconstrained dimension held',()=>{const f=noOpening();f.input.dimensions=[];assert.equal(run(f.binding,f.input,scenario()).quantities,null);});
++test('product rules may not be approved by simulation',()=>{const f=noOpening(),s=scenario();s.profile.rulesConfirmed=true;assert.equal(run(f.binding,f.input,s).quantities,null);});
++test('invalid product cover held',()=>{const f=noOpening(),s=scenario();s.profile.coverMm=0;assert.equal(run(f.binding,f.input,s).quantities,null);});
++test('stock length too short held by native solver',()=>{const f=noOpening(),s=scenario();s.profile.maxLengthMm=500;assert.equal(run(f.binding,f.input,s).quantities,null);});
++test('explicit scenario assumptions required',()=>{const f=noOpening(),s=scenario();s.assumptions='';assert.equal(run(f.binding,f.input,s).quantities,null);});
++test('changing cover invalidates scenario identity without changing geometry',()=>{const f=noOpening(),s=scenario(),a=prep(f.binding,f.input,s);s.profile.coverMm=762;const b=prep(f.binding,f.input,s);assert.ok(a.request&&b.request);assert.equal(a.geometryFingerprint,b.geometryFingerprint);assert.notEqual(a.requestFingerprint,b.requestFingerprint);});
++test('coplanar split held rather than introducing a false material seam',()=>{const f=noOpening();const south=f.input.faces[1];south.points=[p('a','d'),p('b','d'),p('b','e'),p('a','e')];f.input.faces.push({...south,id:'south2',points:[p('b','d'),p('d','d'),p('d','e'),p('b','e')]});assert.ok(run(f.binding,f.input,scenario()).reasons.includes('unresolved_or_coplanar_boundary'));});
++test('does not mutate sources or scenario',()=>{const f=noOpening(),s=scenario(),snapshot=JSON.stringify([f.binding,f.input,s]);run(f.binding,f.input,s);assert.equal(JSON.stringify([f.binding,f.input,s]),snapshot);});

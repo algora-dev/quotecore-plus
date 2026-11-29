@@ -11,6 +11,7 @@ import { applyPitchAndWaste, rafterPitchFactor } from '@/app/lib/pricing/engine'
 import { calculateQuantityBySpacing, calculateRequiredAreaUnits } from '@/app/lib/pricing/quantityCalculations';
 import { convertLinearToMetric, convertAreaFt2ToMetric } from '@/app/lib/measurements/conversions';
 import { isCornerValueBasis } from '@/app/lib/takeoff/cornerCount';
+import {isReservedPilotQuote,PILOT_TAKEOFF_HOLD} from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
 import { recalcAllQuoteComponents } from '../../actions';
 
 interface TakeoffMeasurement {
@@ -79,6 +80,7 @@ export async function saveTakeoffMeasurements(
    *  stamped on the same row update. */
   calibrationMetadata?: unknown,
 ): Promise<{ success: true } | { success: false; error: string }> {
+  if (isReservedPilotQuote(quoteId)) return { success: false, error: PILOT_TAKEOFF_HOLD };
   const demoContext = await assertDemoTakeoffQuote(quoteId, currentPageId);
   if (demoContext && measurements.length > 300) return { success: false, error: 'This demo accepts up to 300 measurements on its prepared plan.' };
   // Free Workspace: offcuts planner allowance (owner 2026-11-02) - 2 uses per
@@ -1141,6 +1143,7 @@ export async function initializeTakeoffPage(
   quoteId: string,
   initialImageStoragePath?: string | null,
 ): Promise<{ ok: boolean; pageId?: string; error?: string }> {
+  if (isReservedPilotQuote(quoteId)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
   try {
     const { requireCompanyContext } = await import('@/app/lib/supabase/server');
     const profile = await requireCompanyContext();
@@ -1187,6 +1190,7 @@ export async function createTakeoffPageForArea(
   areaName: string,
   imagePath?: string | null,
 ): Promise<{ ok: boolean; pageId?: string; roofAreaId?: string; error?: string }> {
+  if (isReservedPilotQuote(quoteId)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
   try {
     const { requireCompanyContext } = await import('@/app/lib/supabase/server');
     const profile = await requireCompanyContext();
@@ -1285,6 +1289,7 @@ export async function createTakeoffPage(
   quoteId: string,
   pageName?: string,
 ): Promise<{ ok: boolean; pageId?: string; error?: string }> {
+  if (isReservedPilotQuote(quoteId)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
   try {
     const { requireCompanyContext } = await import('@/app/lib/supabase/server');
     const profile = await requireCompanyContext();
@@ -1357,6 +1362,7 @@ export async function createNewTakeoffArea(
   quoteId: string,
   label?: string,
 ): Promise<{ ok: boolean; areaId?: string; label?: string; error?: string }> {
+  if (isReservedPilotQuote(quoteId)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
   try {
     const { requireCompanyContext } = await import('@/app/lib/supabase/server');
     const profile = await requireCompanyContext();
@@ -1449,6 +1455,7 @@ export async function renameTakeoffArea(
       .eq('id', areaId)
       .maybeSingle();
     if (!area) return { ok: false, error: 'Area not found' };
+    if (isReservedPilotQuote(area.quote_id)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
 
     const { data: quote } = await admin
       .from('quotes')
@@ -1491,6 +1498,7 @@ export async function finalizeTakeoffPageImage(
       .eq('id', pageId)
       .maybeSingle();
     if (!page) return { ok: false, error: 'Page not found' };
+    if (isReservedPilotQuote(page.quote_id)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
     const { data: quote } = await admin
       .from('quotes')
       .select('id')
@@ -1534,6 +1542,7 @@ export async function deleteTakeoffArea(
       .eq('id', areaId)
       .maybeSingle();
     if (!area) return { ok: false, error: 'Area not found' };
+    if (isReservedPilotQuote(area.quote_id)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
 
     const { data: quote } = await admin
       .from('quotes')
@@ -1582,6 +1591,7 @@ export async function batchCreateAiRoofAreas(
   quoteId: string,
   areas: { name: string; pitch: number }[],
 ): Promise<{ ok: boolean; areaIds?: string[]; error?: string }> {
+  if (isReservedPilotQuote(quoteId)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
   try {
     const { requireCompanyContext } = await import('@/app/lib/supabase/server');
     const profile = await requireCompanyContext();
@@ -1644,6 +1654,7 @@ export async function persistPageCalibration(
   calibrations: unknown,
   calibrationMetadata?: unknown,
 ): Promise<{ success: true; imageRevision: string | null } | { success: false; error: string }> {
+  if (isReservedPilotQuote(quoteId)) return { success: false, error: PILOT_TAKEOFF_HOLD };
   await assertDemoTakeoffQuote(quoteId);
   const supabase = await createSupabaseServerClient();
 
@@ -1734,6 +1745,7 @@ export type UpdateTakeoffAreaGeometryResult =
 export async function updateTakeoffAreaGeometry(
   input: UpdateTakeoffAreaGeometryInput,
 ): Promise<UpdateTakeoffAreaGeometryResult> {
+  if (isReservedPilotQuote(input.quoteId)) return { success: false, error: PILOT_TAKEOFF_HOLD };
   const supabase = await createSupabaseServerClient();
 
   // Ownership pre-check mirroring saveTakeoffMeasurements (clear error before

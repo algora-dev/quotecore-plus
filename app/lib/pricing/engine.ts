@@ -1,6 +1,8 @@
 // QuoteCore+ v2 Pricing Engine
 // Unified calculation: dual input → pitch → waste → costs
 
+import { decimalPackCount, decimalCoverPackCount, decimalPercentAllowance, decimalAdd, decimalProduct } from './decimal-quantity';
+
 // Shared types live in app/lib/types.ts; we re-export them here so the
 // pricing engine has a single source of truth for measurement/waste/pitch enums.
 import type {
@@ -73,13 +75,13 @@ export function pitchFactor(degrees: number, pitchType: PitchType = 'rafter'): n
 
 export function applyWaste(value: number, wasteType: WasteType, wastePercent: number, wasteFixed: number): number {
   switch (wasteType) {
-    case 'percent': return value * (1 + (wastePercent || 0) / 100);
-    case 'fixed': return value + (wasteFixed || 0);
+    case 'percent': return decimalPercentAllowance(value, wastePercent || 0);
+    case 'fixed': return decimalAdd(value, wasteFixed || 0);
     // fixed_per_segment: in manual entry (1 segment per entry) this is
     // equivalent to plain fixed. The digital takeoff path converts
     // multi-segment counts before calling this function; this fallback
     // ensures manual entries still get waste applied.
-    case 'fixed_per_segment': return value + (wasteFixed || 0);
+    case 'fixed_per_segment': return decimalAdd(value, wasteFixed || 0);
     default: return value;
   }
 }
@@ -152,62 +154,72 @@ export interface MaterialCostResult {
  * Callers should check `packDataMissing` to warn the user (e.g. ⚠ badge in
  * the quote builder) so quotes don't silently ship with £0 material cost.
  */
-export function computeMaterialCostByStrategy(args: {
+export type CoverPurchasingBasis = { areaM2: number; widthMm: number };
+export function computeMaterialCostByStrategy(args: MaterialPurchaseArgs): MaterialCostResult {
+  const { cost, packDataMissing } = computeMaterialPurchase(args);
+  return { cost, packDataMissing };
+}
+type MaterialPurchaseArgs = {
   strategy: PricingStrategy;
   totalQuantity: number;
   materialRate: number;
   packPrice: number | null;
   packSize: number | null;
   packCoverageM2: number | null;
-}): MaterialCostResult {
-  const { strategy, totalQuantity, materialRate, packPrice, packSize, packCoverageM2 } = args;
+  coverBasis?: CoverPurchasingBasis;
+};
+/** One calculation supplies both stored costs and the audit purchase count. */
+export function computeMaterialPurchase(args: MaterialPurchaseArgs): MaterialCostResult & { packCount: number } {
+  const { strategy, totalQuantity, materialRate, packPrice, packSize, packCoverageM2, coverBasis } = args;
+  const invalid = { cost: 0, packDataMissing: true, packCount: 0 };
+  // A cover conversion has a different source dimension. Support the existing
+  // lineal purchasing contract only, not area/volume packs on a lineal row.
+  if (coverBasis && (!Number.isFinite(coverBasis.areaM2) || coverBasis.areaM2 < 0 || !Number.isFinite(coverBasis.widthMm) || coverBasis.widthMm <= 0 || !['per_unit','per_pack_length'].includes(strategy) || !Number.isFinite(totalQuantity) || (coverBasis.areaM2 > 0 && totalQuantity <= 0) || totalQuantity !== coverBasis.areaM2 / (coverBasis.widthMm / 1000))) return invalid;
 
-  if (totalQuantity <= 0) return { cost: 0, packDataMissing: false };
-
-  switch (strategy) {
-    case 'per_unit': {
-      return { cost: totalQuantity * materialRate, packDataMissing: false };
-    }
-    case 'per_pack_length':
-    case 'per_pack_area':
-    case 'per_pack_volume': {
-      if (!packPrice || !packSize || packSize <= 0) return { cost: 0, packDataMissing: true };
-      const packs = Math.ceil(totalQuantity / packSize);
-      return { cost: packs * packPrice, packDataMissing: false };
-    }
-    case 'per_pack_coverage': {
-      if (!packPrice || !packCoverageM2 || packCoverageM2 <= 0) return { cost: 0, packDataMissing: true };
-      const packs = Math.ceil(totalQuantity / packCoverageM2);
-      return { cost: packs * packPrice, packDataMissing: false };
-    }
+  if (totalQuantity === 0) return { cost: 0, packDataMissing: false, packCount: 0 };
+  if (strategy === 'per_unit') {
+    // Preserve signed-rate policy and the legacy nonpositive-demand rule.
+    if (totalQuantity <= 0) return { cost: 0, packDataMissing: false, packCount: 0 };
+    try { return { cost: decimalProduct(totalQuantity, materialRate), packDataMissing: false, packCount: 0 }; }
+    catch (error) { if (error instanceof RangeError) return invalid; throw error; }
   }
+  const packs = packCountOrNull({ strategy, totalQuantity, packSize, packCoverageM2, coverBasis });
+  // Schema explicitly permits a zero pack price (free samples); missing and
+  // negative are not zero. Delegated zero-price approval stays upstream.
+  if (packs === null || packPrice === null || !Number.isFinite(packPrice) || packPrice < 0) {
+    return invalid;
+  }
+  try { return { cost: decimalProduct(packs, packPrice), packDataMissing: false, packCount: packs }; }
+  catch (error) { if (error instanceof RangeError) return invalid; throw error; }
 }
 
-/**
- * Convenience: returns the number of packs the user will need to buy
- * (useful for UI worked-example strings like "6 × 50m² rolls"). Returns 0
- * for per_unit (the concept doesn't apply) or for missing pack data.
- */
-export function computePackCount(args: {
+type PackCountArgs = {
   strategy: PricingStrategy;
   totalQuantity: number;
   packSize: number | null;
   packCoverageM2: number | null;
-}): number {
-  const { strategy, totalQuantity, packSize, packCoverageM2 } = args;
-  if (totalQuantity <= 0) return 0;
-  switch (strategy) {
-    case 'per_unit':
-      return 0;
-    case 'per_pack_length':
-    case 'per_pack_area':
-    case 'per_pack_volume':
-      if (!packSize || packSize <= 0) return 0;
-      return Math.ceil(totalQuantity / packSize);
-    case 'per_pack_coverage':
-      if (!packCoverageM2 || packCoverageM2 <= 0) return 0;
-      return Math.ceil(totalQuantity / packCoverageM2);
+  coverBasis?: CoverPurchasingBasis;
+};
+function packCountOrNull({ strategy, totalQuantity, packSize, packCoverageM2, coverBasis }: PackCountArgs): number | null {
+  if (strategy === 'per_unit' || totalQuantity === 0) return 0;
+  const capacity = strategy === 'per_pack_coverage' ? packCoverageM2
+    : ['per_pack_length', 'per_pack_area', 'per_pack_volume'].includes(strategy) ? packSize : null;
+  if (!Number.isFinite(totalQuantity) || totalQuantity < 0 || capacity === null || !Number.isFinite(capacity) || capacity <= 0) return null;
+  try {
+    if (coverBasis) {
+      if (strategy !== 'per_pack_length' || totalQuantity !== coverBasis.areaM2 / (coverBasis.widthMm / 1000)) return null;
+      return decimalCoverPackCount(coverBasis.areaM2, coverBasis.widthMm, capacity);
+    }
+    return decimalPackCount(totalQuantity, capacity);
+  } catch (error) {
+    if (error instanceof RangeError) return null;
+    throw error;
   }
+}
+
+/** UI count and priced pack count use the identical arithmetic. */
+export function computePackCount(args: PackCountArgs): number {
+  return packCountOrNull(args) ?? 0;
 }
 
 // ─── Quote Totals ────────────────────────────────────
@@ -215,7 +227,7 @@ export function computePackCount(args: {
 // The per-component pricing_strategy switch lives in computeMaterialCostByStrategy
 // above; recalc helpers call it before writing material_cost back to the row.
 
-export function computeQuoteTotals(components: QuoteComponent[], context: QuoteContext): QuoteTotals {
+export function computeQuoteTotals(components: readonly Pick<QuoteComponent, 'materialCost' | 'labourCost'>[], context: QuoteContext): QuoteTotals {
   const totalMaterials = components.reduce((sum, c) => sum + (c.materialCost ?? 0), 0);
   const totalLabour = components.reduce((sum, c) => sum + (c.labourCost ?? 0), 0);
   const subtotal = totalMaterials + totalLabour;

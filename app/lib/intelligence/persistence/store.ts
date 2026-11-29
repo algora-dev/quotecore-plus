@@ -1,3 +1,4 @@
+import type { GoalCheckpoint } from '../../smart-assistant/intelligence/goal-runtime';
 import type { DocumentRun } from '../documents/worker';
 import type { JobScope } from '../contracts/evidence';
 import type { AgentPolicy } from '../contracts/policy';
@@ -13,7 +14,7 @@ export type Upload = { id: string; bytes: number; state: 'reserved' | 'finalized
 export type Audit = { actorId: string; atMs: number; event: string; target: string };
 /** Private review history, not operational telemetry; retention and storage require integration approval. */
 export type RoofingReviewHistory = { actorId:string; atMs:number; briefRevision:number; reason:string; previous:JobFact|JobIssue|JobBrief['selectedPages'] };
-export type JobState = { scope: JobScope; revision: number; inputHash: string; tasks: Task[]; reservations: Reservation[]; uploads: Upload[]; brief?: JobBrief; roofingReviewHistory?: RoofingReviewHistory[]; documentRun?: DocumentRun; approvals: ApprovalReceipt[]; outbox: ActionBinding[]; audit: Audit[] };
+export type JobState = { scope: JobScope; revision: number; inputHash: string; tasks: Task[]; assistantGoals?: GoalCheckpoint[]; reservations: Reservation[]; uploads: Upload[]; brief?: JobBrief; roofingReviewHistory?: RoofingReviewHistory[]; documentRun?: DocumentRun; approvals: ApprovalReceipt[]; outbox: ActionBinding[]; audit: Audit[] };
 export type CompanyState = { policy: AgentPolicy; enabled: boolean; memory: MemoryRecord[]; jobs: JobState[] };
 export type Transaction = { company: CompanyState; job: JobState; authority: AuthoritySnapshot; canControl: boolean; canReview: boolean; nowMs: number; approverAuthorized(id: string): boolean };
 /** Server-only port. Implementations MUST authenticate actor, authorize canonical scope,

@@ -1,0 +1,184 @@
+TAP version 13
+# Subtest: native discrepancy proposes qualified investigation only
+ok 1 - native discrepancy proposes qualified investigation only
+  ---
+  duration_ms: 2.419099
+  type: 'test'
+  ...
+# Subtest: admission denies revoked and stale jobs before routing
+ok 2 - admission denies revoked and stale jobs before routing
+  ---
+  duration_ms: 0.256596
+  type: 'test'
+  ...
+# Subtest: no unqualified or affordable route holds
+ok 3 - no unqualified or affordable route holds
+  ---
+  duration_ms: 0.43819
+  type: 'test'
+  ...
+# Subtest: successful hypothesis requires native replay, not another blind retry
+ok 4 - successful hypothesis requires native replay, not another blind retry
+  ---
+  duration_ms: 0.21919
+  type: 'test'
+  ...
+# Subtest: independent challenge packet does not contain primary answer or findings
+ok 5 - independent challenge packet does not contain primary answer or findings
+  ---
+  duration_ms: 0.891321
+  type: 'test'
+  ...
+# Subtest: independent agreement and native replay produce candidate, never approval
+ok 6 - independent agreement and native replay produce candidate, never approval
+  ---
+  duration_ms: 0.17971
+  type: 'test'
+  ...
+# Subtest: disagreement still holds even after native candidate
+ok 7 - disagreement still holds even after native candidate
+  ---
+  duration_ms: 0.170827
+  type: 'test'
+  ...
+# Subtest: stale or same model review history holds
+ok 8 - stale or same model review history holds
+  ---
+  duration_ms: 0.269966
+  type: 'test'
+  ...
+# Subtest: invalid suggestion evidence and invented authority rejected
+ok 9 - invalid suggestion evidence and invented authority rejected
+  ---
+  duration_ms: 0.564119
+  type: 'test'
+  ...
+# Subtest: duplicate observation and generated measurement fields rejected
+ok 10 - duplicate observation and generated measurement fields rejected
+  ---
+  duration_ms: 0.524178
+  type: 'test'
+  ...
+# Subtest: attempt/time ceiling and no unnecessary AI on native result
+ok 11 - attempt/time ceiling and no unnecessary AI on native result
+  ---
+  duration_ms: 0.196806
+  type: 'test'
+  ...
+# Subtest: out-of-order independent review and invalid stage outcome rejected
+ok 12 - out-of-order independent review and invalid stage outcome rejected
+  ---
+  duration_ms: 0.260852
+  type: 'test'
+  ...
+# Subtest: complete independent page census permits original candidate only
+ok 13 - complete independent page census permits original candidate only
+  ---
+  duration_ms: 11.017475
+  type: 'test'
+  ...
+# Subtest: missing page beyond registered sources holds
+ok 14 - missing page beyond registered sources holds
+  ---
+  duration_ms: 1.923714
+  type: 'test'
+  ...
+# Subtest: explicit reviewed excluded page is counted
+ok 15 - explicit reviewed excluded page is counted
+  ---
+  duration_ms: 0.91103
+  type: 'test'
+  ...
+# Subtest: excluding page with known source holds
+ok 16 - excluding page with known source holds
+  ---
+  duration_ms: 0.215845
+  type: 'test'
+  ...
+# Subtest: duplicate and stale census rejected
+ok 17 - duplicate and stale census rejected
+  ---
+  duration_ms: 0.377247
+  type: 'test'
+  ...
+# Subtest: fragment recovery identifies original pieces but no automatic quantities
+ok 18 - fragment recovery identifies original pieces but no automatic quantities
+  ---
+  duration_ms: 2.141031
+  type: 'test'
+  ...
+# Subtest: reviewed unique fragment replay rechecks native constraints without modifying source
+ok 19 - reviewed unique fragment replay rechecks native constraints without modifying source
+  ---
+  duration_ms: 2.263586
+  type: 'test'
+  ...
+# Subtest: stale crop evidence or changed review text is rejected
+ok 20 - stale crop evidence or changed review text is rejected
+  ---
+  duration_ms: 1.481319
+  type: 'test'
+  ...
+# Subtest: reviewed recovery does not override contradicting independent section
+ok 21 - reviewed recovery does not override contradicting independent section
+  ---
+  duration_ms: 3.033603
+  type: 'test'
+  ...
+# Subtest: distant and nonparallel fragments cannot be joined
+ok 22 - distant and nonparallel fragments cannot be joined
+  ---
+  duration_ms: 1.49517
+  type: 'test'
+  ...
+# Subtest: missing witness prevents a recovered option
+ok 23 - missing witness prevents a recovered option
+  ---
+  duration_ms: 0.63132
+  type: 'test'
+  ...
+# Subtest: changed source viewport cannot produce options
+ok 24 - changed source viewport cannot produce options
+  ---
+  duration_ms: 0.257969
+  type: 'test'
+  ...
+# Subtest: replay cannot bypass incomplete independent census
+ok 25 - replay cannot bypass incomplete independent census
+  ---
+  duration_ms: 1.094336
+  type: 'test'
+  ...
+# Subtest: competing possible label fragments must not be selected even with a review
+ok 26 - competing possible label fragments must not be selected even with a review
+  ---
+  duration_ms: 1.254437
+  type: 'test'
+  ...
+# Subtest: source census rejects wrong document and duplicated document entries
+ok 27 - source census rejects wrong document and duplicated document entries
+  ---
+  duration_ms: 0.156635
+  type: 'test'
+  ...
+# Subtest: 100 generated written chains recover exact independent rectangle area and reject contradictions
+ok 28 - 100 generated written chains recover exact independent rectangle area and reject contradictions
+  ---
+  duration_ms: 173.251744
+  type: 'test'
+  ...
+# Subtest: PDF parser inserted whitespace is a proposed alternate interpretation, never silently removed
+ok 29 - PDF parser inserted whitespace is a proposed alternate interpretation, never silently removed
+  ---
+  duration_ms: 1.21631
+  type: 'test'
+  ...
+1..29
+# tests 29
+# suites 0
+# pass 29
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 291.126261

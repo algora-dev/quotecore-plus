@@ -1,0 +1,38 @@
+{
+  "stage": "R6.5B3.5",
+  "patch_sha256": "6bcde2b26f29e7b666049328935f37c7c5d1a8659055eb2897aa88d41a01dffa",
+  "changes": {
+    "app/lib/takeoff/planEvidence.ts": {
+      "before": "d201f1325e66374c219480a847f0633b840963b17da9980382dad563614230f4",
+      "after": "ea7dd5453c3c7d9b15878e1e7259e7e6b2212b5bb2d96a341612a05eca331691"
+    },
+    "app/lib/takeoff/dimensionSourceAssociation.ts": {
+      "before": null,
+      "after": "2f158172130a23f670d9c418673421ed334a90ded35d0c951f20a4fa6e06bf7e"
+    },
+    "app/components/takeoff/MeasurementEvidenceReview.tsx": {
+      "before": "824b3fc2fcc81af537f7db0b86c1707304c72e06015dd78c763f5b844b972ac2",
+      "after": "10181b8239be0245528e1f471db85d3c7d48a765bb089a12b2cdaf96c21b1adf"
+    },
+    "app/components/takeoff/DimensionSourceReview.tsx": {
+      "before": null,
+      "after": "f0f55c220727992376661623ae2e065b772bae90b96767cbc956ad6114bedd93"
+    },
+    "tests/convergence/r65b35-source-association.test.ts": {
+      "before": null,
+      "after": "bdf2b0880aa3c914548b447ee8429f66b1fc89907422ff0d5728424d7388c869"
+    },
+    "tests/plan-r65b35/source-fixtures.py": {
+      "before": null,
+      "after": "290c9fd481eab675baa9c250b029ddc6c4a6bd4eef1d662bafa3bc3e083ebf3a"
+    },
+    "tests/plan-r65b35/check-worker.mjs": {
+      "before": null,
+      "after": "7cdfe3ad30b46af4cffb3eef1e75636841cad59848db7b975fb7489e688783a0"
+    },
+    "tests/plan-r65b35/build-demo.py": {
+      "before": null,
+      "after": "a3f775fdd8581c395a38b0ff6c75ea99b478407858b3252fb48c4b2ef1a760b4"
+    }
+  }
+}

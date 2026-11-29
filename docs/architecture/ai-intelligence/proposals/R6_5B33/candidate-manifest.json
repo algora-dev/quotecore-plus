@@ -1,0 +1,38 @@
+{
+  "stage": "R6.5B3.3; apply after R6.5B3.2",
+  "patch_sha256": "1da6e0ff75344d8237e4a4c637be8da074e6a8866ba7a19764a3fbf192b1a2ad",
+  "changes": {
+    "app/components/PdfPagePicker.tsx": {
+      "before": "39192794dcba353e2a49bf8abe39bcee35bf5582f1ab2b20634630cb2fd471b8",
+      "after": "54e27e62f5dcf8da4ccc6803a2c4da936a21297539908cc9cb239654f76d0b3b"
+    },
+    "app/lib/takeoff/pdfPlanVectors.ts": {
+      "before": null,
+      "after": "22f30cf94258925e4a80ba99886c4f826f06ab0397769e1a8e0b1c08abf92749"
+    },
+    "app/lib/takeoff/pdfPlanCapture.ts": {
+      "before": null,
+      "after": "82ee836ebbf6502594edd1250cdb0d9281a4c188f89c7578984f55ac2a6c8c29"
+    },
+    "app/lib/takeoff/pdfBoundaryEvidence.ts": {
+      "before": null,
+      "after": "9fe98b49e0181c2c9b75e6392ede8bf9f023fb165914e85811a8213064695b9d"
+    },
+    "tests/convergence/r65b33-pdf-vectors.test.ts": {
+      "before": null,
+      "after": "f5ce1ececdc3b7be8098777d5a9036a86069ecc3a040ac65fc651221ac2c64a4"
+    },
+    "tests/plan-r65b33/pdf-fixtures.py": {
+      "before": null,
+      "after": "5224f3c4a260ef58c5bfbfd7352f699836db16baebfbb03752644f2be5013f2b"
+    },
+    "tests/plan-r65b33/check-worker.mjs": {
+      "before": null,
+      "after": "3c493d2f9e26586fad6fb1f455b5b709239a49f5e9c225be574a6c0865d0a5b6"
+    },
+    "tests/plan-r65b33/audit-demo.cjs": {
+      "before": null,
+      "after": "0959c071afb29dc102833f56a9796329a6dafa5961dd0533d2c84653aec44365"
+    }
+  }
+}

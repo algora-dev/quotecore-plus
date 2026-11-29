@@ -1,0 +1,7 @@
+# R6.5B3.7 architecture refinement — isolated executable workstation
+
+Keep B363D authoritative for review orchestration, A/B/C for protected quantities, scenarios and matching. B37 adds an explicit choice-only untrusted request boundary, isolated loopback pilot with real native execution, and test evidence. No production route or parallel catalogue; use the current native React component and authenticated server adapter in the next actual application mount. The local pilot is a research tool to examine interaction and fail-closed behavior with deterministic and private case fixtures, not a deployed system.
+
+Data flow: trusted host snapshot and authority → strict request boundary → fresh B363D orchestration → native geometry/material calculations and matching → conditional review DTO → estimator. Scope, inputs and rules never come from the client. Stamps are change detectors, not credentials. All authorization flags remain false. Single-flight is process-local; real multi-user integration needs per-request authenticated scope and appropriate transaction/epoch controls.
+
+Preserve raw source evidence and physical ledger independently from material scenarios, stock/pack/waste and labour quantity. Library readiness checks cover normal work and missing/misnamed components. A job may use several authorized libraries. A suitable product profile and calculation rule matter more than name similarity. No automatic selection or substitution. No rate or write authority until physical and material verification accepted. See integration handover for B37.1 gates.

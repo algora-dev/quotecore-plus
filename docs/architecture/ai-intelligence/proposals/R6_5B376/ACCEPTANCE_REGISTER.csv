@@ -1,0 +1,18 @@
+id,gate,status,evidence_required
+01,Exact 24-stage reconstruction,PASS_LOCAL,Manifest and isolation preparation log
+02,Hardening helper tests,PASS_LOCAL,27 focused tests; strict standalone TypeScript
+03,Previous intake tests including private PDF,PASS_LOCAL,23 focused tests including optional real source
+04,Full application dependency build and typecheck,NOT_RUN,Actual lockfile dependencies and full runtime build
+05,Native authenticated and cross-tenant test,NOT_RUN,Actual RLS permission and revocation tests
+06,Shared PDF.js picker runtime and ordinary quote regression,NOT_RUN,Cancel reopen password corruption portrait memory repeated worker cleanup
+07,Private PDF and native PNG upload,NOT_RUN,Actual user storage quota RLS and verified source bytes
+08,Interrupted registration retry after reload,NOT_RUN,Actual network interruption response loss recovery no duplicate
+09,Native reservation and no commercial writes,PARTIAL,Real DB and API invariant tests including queued jobs and other write paths
+10,Durable source-page-raster and native takeoff revision binding,BLOCKER,Real canonical provenance and current revision comparison
+11,Measurement-only native acquisition,BLOCKER,Independent persisted native scan attempts without commercial writes
+12,Repeatability plus independent accuracy and completeness,BLOCKER,Real same-scope scans verified against reference default 1 percent and exact counts
+13,Automatic evidence publication progress and resume,BLOCKER,No operator JSON or restart normal user journey
+14,Native material methods and library review,NOT_RUN,Actual approved supplier assumptions and customer inventory reconciliation
+15,Full synthetic plus real authenticated end-to-end,NOT_RUN,Complete browser journey desktop mobile logs time cost and before after invariants
+16,Owner acceptance,NOT_READY,All previous hard gates passed and demonstrated actual workflow
+17,Production and commercial release,NOT_AUTHORIZED,Separate approval and qualification

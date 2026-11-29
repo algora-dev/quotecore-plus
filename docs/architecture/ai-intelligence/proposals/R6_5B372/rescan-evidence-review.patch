@@ -1,0 +1,338 @@
+--- a/app/(auth)/[workspaceSlug]/quotes/[id]/intelligence-review/page.tsx
++++ b/app/(auth)/[workspaceSlug]/quotes/[id]/intelligence-review/page.tsx
+@@ -2,15 +2,16 @@
+ import Link from 'next/link';
+ import {UnifiedQuantityReview} from '@/app/components/intelligence/UnifiedQuantityReview';
+ import {requestNativeQuantityReview} from '@/app/lib/smart-assistant/library-workflow/native-review-pilot.server';
++import type {RescanReport} from '@/app/lib/intelligence/quantities/rescan-evidence';
+ import type {ReviewRequest,UnifiedReviewResult} from '@/app/lib/intelligence/quantities/unified-review';
+ export const dynamic='force-dynamic';
+ export const runtime='nodejs';
+ /** Experimental direct job route only. No navigation changes, no write actions. */
+ export default async function NativeIntelligenceReviewPage({params}:{params:Promise<{workspaceSlug:string;id:string}>}){
+  const {workspaceSlug,id}=await params;
+- let initial:UnifiedReviewResult;
++ let initial:UnifiedReviewResult & {repeatability:RescanReport};
+  try{initial=await requestNativeQuantityReview(workspaceSlug,id,{});}catch{notFound();}
+- async function request(choices:ReviewRequest):Promise<UnifiedReviewResult>{
++ async function request(choices:ReviewRequest):Promise<UnifiedReviewResult & {repeatability:RescanReport}>{
+   'use server';
+   // Bound IDs are locators, not authority. Re-authenticate and re-read every time.
+   try{return await requestNativeQuantityReview(workspaceSlug,id,choices);}catch{throw new Error('Review unavailable. Reopen the job review with current access and evidence.');}
+--- a/app/components/intelligence/UnifiedQuantityReview.tsx
++++ b/app/components/intelligence/UnifiedQuantityReview.tsx
+@@ -3,15 +3,18 @@
+ import {QcButton} from '../ui/v2/QcButton';
+ import {QcSurface,QcNotice} from '../ui/v2/QcSurface';
+ import type {UnifiedReviewResult,ReviewRequest,LibraryDecision} from '../../lib/intelligence/quantities/unified-review';
++import type {RescanReport} from '../../lib/intelligence/quantities/rescan-evidence';
++type NativeReviewResult=UnifiedReviewResult & {repeatability?:RescanReport};
+ import type {ItemChoice} from '../../lib/intelligence/quantities/multi-library-review';
+ const fmt=(v:number|null|undefined,u:string)=>v==null?'Not established':`${v.toLocaleString(undefined,{maximumFractionDigits:3})} ${u}`;
+ const key=(i:{libraryId:string;itemId:string})=>JSON.stringify([i.libraryId,i.itemId]);
+ /** Read-only review UI. The host callback must execute runUnifiedReview with
+  * fresh authenticated inputs; no raw snapshots, rules or scope from the UI.
+  * Key the component by job identity. Remount on host navigation. */
+-export function UnifiedQuantityReview({initial,request,originalDrawing}:{initial:UnifiedReviewResult;request:(choices:ReviewRequest)=>Promise<UnifiedReviewResult>;originalDrawing?:{url:string;rasterSha256:string;revision:string;viewId:string;width:number;height:number}}){
++export function UnifiedQuantityReview({initial,request,originalDrawing}:{initial:NativeReviewResult;request:(choices:ReviewRequest)=>Promise<NativeReviewResult>;originalDrawing?:{url:string;rasterSha256:string;revision:string;viewId:string;width:number;height:number}}){
+  const [result,setResult]=useState(initial),[choices,setChoices]=useState<Record<string,string>>({}),[methods,setMethods]=useState<Record<string,string>>({}),[pending,setPending]=useState(false),[error,setError]=useState(''),[stale,setStale]=useState(false),[decision,setDecision]=useState<LibraryDecision|null>(null);
+  const inFlight=useRef(false);
++ const rescan=result.repeatability, rescanHeld=!!rescan&&(rescan.state!=='within-tolerance'||!rescan.artifactBytesVerified);
+  const v=result.view,g=v.measurement.geometry,points=g.footprints.flatMap(f=>f.points),minX=Math.min(0,...points.map(p=>p.x)),minY=Math.min(0,...points.map(p=>p.y)),maxX=Math.max(1,...points.map(p=>p.x)),maxY=Math.max(1,...points.map(p=>p.y)),pad=Math.max(maxX-minX,maxY-minY)*.06;
+  const poly=(p:{x:number;y:number}[])=>p.map(x=>`${x.x},${x.y}`).join(' ');
+  const verified=originalDrawing&&originalDrawing.rasterSha256===g.rasterSha256&&originalDrawing.revision===g.revision&&originalDrawing.viewId===g.planViewId&&originalDrawing.width===g.sourceWidth&&originalDrawing.height===g.sourceHeight;
+@@ -22,12 +25,13 @@
+  return <section className="space-y-4 text-sm" aria-label="Unified Intelligence quantity review">
+   <QcNotice tone="warning">Review only. Geometry, product rules and scope are not independently accepted. No purchase, pricing or write authority.</QcNotice>
+   <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold">Intelligence review</h2><p>Measurement revision {v.measurement.revision} · {g.state} · {g.scaleStatus}</p></div><QcButton variant="secondary" pending={pending} onClick={()=>void submit({},null)}>Refresh review</QcButton></div>
++  {rescan&&<QcSurface className="p-4 space-y-2"><h3 className="font-semibold">Rescan repeatability — maximum 1%</h3><QcNotice tone="warning">{rescanHeld?'Held: matching scan evidence within 1% and retained evidence files are required before calculating alternatives.':'Within numerical tolerance; retained artifact bytes verified. Scan independence, native source equivalence and accuracy still require verification.'}</QcNotice><p>{rescan.scanCount} recorded scans · {rescan.comparisons} comparisons · counts must match exactly.</p>{rescan.findings.length>0&&<details open><summary>Discrepancies to investigate</summary>{rescan.findings.map((f,i)=><p key={i}>{f.feature} · {f.code} · {f.firstScan} / {f.secondScan}: {fmt(f.first,f.unit??'')} vs {fmt(f.second,f.unit??'')}{f.differencePercent===null?'':` (${f.differencePercent.toPrecision(6)}%)`}</p>)}{rescan.omittedFindings>0&&<p>{rescan.omittedFindings} additional findings not displayed.</p>}</details>}</QcSurface>}
+   {error&&<QcNotice tone="danger" role="alert">{error}</QcNotice>}
+   <QcSurface className="p-4 space-y-3"><h3 className="font-semibold">1. Physical measurements</h3><div className="grid gap-2 sm:grid-cols-3">{v.measurement.rows.filter(x=>['roof:projection','roof:gross','roof:net'].includes(x.id)).map(x=><div key={x.id} className="rounded-lg border p-3"><p>{x.basis}</p><p className="text-lg font-semibold">{fmt(x.value,x.unit)}</p><p>{x.state}</p></div>)}</div>
+   <div className="grid gap-3 md:grid-cols-2"><figure><figcaption>Original evidence — associated boundaries</figcaption>{verified?<svg role="img" aria-label="Original drawing and source boundaries" viewBox={`0 0 ${g.sourceWidth} ${g.sourceHeight}`} className="w-full"><image href={originalDrawing!.url} width={g.sourceWidth} height={g.sourceHeight}/>{g.faces.map(f=><polygon key={f.id} points={poly(f.sourcePoints)} fill="none" stroke="#ea580c" strokeWidth="2"/>)}</svg>:<p>Verified original raster not supplied.</p>}</figure><figure><figcaption>Reconstructed geometry (metres, equal axes)</figcaption><svg role="img" aria-label="Reconstructed roof" viewBox={`${minX-pad} ${minY-pad} ${maxX-minX+pad*2} ${maxY-minY+pad*2}`} className="w-full max-h-80">{g.footprints.map(f=><polygon key={f.id} points={poly(f.points)} fill="#f1f5f9" stroke="#64748b" strokeWidth={pad*.04}/>)}{g.faces.map(f=><polygon key={f.id} points={poly(f.points)} fill="#ffedd5" stroke="#c2410c" strokeWidth={pad*.04}><title>{f.id}: {fmt(f.grossM2,'m²')} · pitch {f.pitchDeg}°</title></polygon>)}{g.openings.map(f=><polygon key={f.id} points={poly(f.points)} fill="white" stroke="#0369a1" strokeWidth={pad*.04}/>)}</svg></figure></div>
+   <details><summary>Sources, dimensions, scan readings and findings</summary><ul className="space-y-1">{v.measurement.sources.map(s=><li key={s.id}>{s.id} · {s.kind} · page {s.pageIndex+1} · {s.revision}</li>)}{v.measurement.dimensions.map(d=><li key={d.id}>{d.text} · {d.cite.sourceId} · {d.cite.locator}</li>)}{v.measurement.rawReadings.map(r=><li key={r.id}>{r.original} · {r.locator} · calibration {r.calibrationRef??'unverified'}</li>)}{g.findings.map((f,i)=><li key={i}>{f.code}: {f.ids.join(', ')}</li>)}</ul></details></QcSurface>
+   <QcSurface className="p-4 space-y-3"><h3 className="font-semibold">2. Library readiness</h3>{v.readiness.setupQuestions.map(q=><p key={q}>{q}</p>)}{v.readiness.jobTypes.map(j=><details key={j.jobType} open><summary>{j.name}</summary>{j.requirements.map(r=><div key={r.requirement.id} className="border-t py-2"><strong>{r.requirement.description}</strong> · {r.state}{r.suggestion&&<p>{r.suggestion.question} Suggested: {r.suggestion.name}</p>}</div>)}</details>)}{v.readiness.itemAdvice.filter(a=>a.questions.length).map(a=><details key={key(a)}><summary>{a.libraryId} / {a.itemId}</summary><p>Suggested: {a.suggestedName}</p>{a.questions.map(q=><p key={q}>{q}</p>)}</details>)}</QcSurface>
+-  <QcSurface className="p-4 space-y-3"><h3 className="font-semibold">3. Products and services across libraries</h3>{v.matching.rows.map(r=><div className="border-t pt-3" key={r.requirement.id}><label className="block font-medium" htmlFor={`library-${r.requirement.id}`}>{r.description} — {fmt(r.physical.value,r.physical.unit)}</label><p>{r.state} {r.question}</p><select id={`library-${r.requirement.id}`} className="w-full max-w-full rounded-lg border p-2" disabled={pending||stale||r.state==='measurement-held'} value={choices[r.requirement.id]??''} onChange={e=>{setChoices({...choices,[r.requirement.id]:e.target.value});setDecision(null);setMethods({});}}><option value="">Leave unassigned</option>{r.candidates.filter(c=>c.eligible).map(c=><option key={key(c.item)} value={key(c.item)}>{c.libraryName} · {c.name}</option>)}</select>{r.candidates.filter(c=>!c.eligible).map(c=><p key={key(c.item)}>Held: {c.name} — {c.issues.join(', ')}</p>)}{r.nearMatches.map(c=><p key={key(c)}>Near match: {c.name} — {c.issues.join(', ')}</p>)}{r.newItemDraft&&<p>Draft suggestion: {r.newItemDraft.name}. Rule review required.</p>}<details><summary>Source evidence</summary>{r.requirement.sourceEvidence.map((e,i)=><p key={i}>{e.sourceId} · {e.locator} · {e.raw}</p>)}</details></div>)}{v.matching.excludedNative.length>0&&<details><summary>Excluded catalogue items ({v.matching.excludedNative.length})</summary>{v.matching.excludedNative.map(e=><p key={key(e)}>{e.libraryId}/{e.itemId}: {e.reason}</p>)}</details>}<QcButton variant="primary" disabled={stale} pending={pending} onClick={library}>Calculate selected alternatives</QcButton></QcSurface>
+-  {decision&&result.scenarios&&<QcSurface className="p-4 space-y-3"><h3 className="font-semibold">4. Material calculation alternatives</h3>{result.scenarios.rows.map(r=><fieldset key={r.requirementId} className="border-t pt-3"><legend className="font-medium">{r.requirementId} · {r.libraryId??'Unassigned'}</legend>{r.reason&&<p>{r.reason}</p>}{'advisory' in r&&r.advisory&&<p>{r.advisory}</p>}{r.alternatives.map(a=><div key={a.methodId} className="py-2"><label className="flex items-start gap-2"><input type="radio" name={`method-${r.requirementId}`} checked={methods[r.requirementId]===a.methodId} disabled={pending||stale||a.state!=='conditional'} onChange={()=>{setMethods({...methods,[r.requirementId]:a.methodId});setResult({...result,selected:null,allSuppliedRequirementsSelected:false});}}/><span>{a.methodId} · {a.state} · purchase {fmt(a.purchase,a.purchaseUnit)} · physical {fmt(a.physicalValue,a.physicalUnit)}</span></label>{a.reason&&<p>{a.reason}</p>}{a.warnings.map((w,i)=><p key={i}>{w}</p>)}{a.native&&<p>Native purchased length {fmt(a.native.purchasedLinealM,'m')}</p>}</div>)}</fieldset>)}<QcButton variant="primary" disabled={stale} pending={pending} onClick={selectMethods}>Review selected methods</QcButton>{result.selected&&<div role="status"><p>{result.selected.selected.length} methods returned for review. {result.allSuppliedRequirementsSelected?'All supplied requirements selected; completeness not proven.':'Some requirements remain unselected.'}</p>{result.selected.selected.map(s=><p key={s.requirementId}>{s.requirementId} · {s.method.methodId}: {fmt(s.method.purchase,s.method.purchaseUnit)}</p>)}</div>}</QcSurface>}
++  <QcSurface className="p-4 space-y-3"><h3 className="font-semibold">3. Products and services across libraries</h3>{v.matching.rows.map(r=><div className="border-t pt-3" key={r.requirement.id}><label className="block font-medium" htmlFor={`library-${r.requirement.id}`}>{r.description} — {fmt(r.physical.value,r.physical.unit)}</label><p>{r.state} {r.question}</p><select id={`library-${r.requirement.id}`} className="w-full max-w-full rounded-lg border p-2" disabled={pending||stale||rescanHeld||r.state==='measurement-held'} value={choices[r.requirement.id]??''} onChange={e=>{setChoices({...choices,[r.requirement.id]:e.target.value});setDecision(null);setMethods({});}}><option value="">Leave unassigned</option>{r.candidates.filter(c=>c.eligible).map(c=><option key={key(c.item)} value={key(c.item)}>{c.libraryName} · {c.name}</option>)}</select>{r.candidates.filter(c=>!c.eligible).map(c=><p key={key(c.item)}>Held: {c.name} — {c.issues.join(', ')}</p>)}{r.nearMatches.map(c=><p key={key(c)}>Near match: {c.name} — {c.issues.join(', ')}</p>)}{r.newItemDraft&&<p>Draft suggestion: {r.newItemDraft.name}. Rule review required.</p>}<details><summary>Source evidence</summary>{r.requirement.sourceEvidence.map((e,i)=><p key={i}>{e.sourceId} · {e.locator} · {e.raw}</p>)}</details></div>)}{v.matching.excludedNative.length>0&&<details><summary>Excluded catalogue items ({v.matching.excludedNative.length})</summary>{v.matching.excludedNative.map(e=><p key={key(e)}>{e.libraryId}/{e.itemId}: {e.reason}</p>)}</details>}<QcButton variant="primary" disabled={stale||rescanHeld} pending={pending} onClick={library}>Calculate selected alternatives</QcButton></QcSurface>
++  {decision&&result.scenarios&&<QcSurface className="p-4 space-y-3"><h3 className="font-semibold">4. Material calculation alternatives</h3>{result.scenarios.rows.map(r=><fieldset key={r.requirementId} className="border-t pt-3"><legend className="font-medium">{r.requirementId} · {r.libraryId??'Unassigned'}</legend>{r.reason&&<p>{r.reason}</p>}{'advisory' in r&&r.advisory&&<p>{r.advisory}</p>}{r.alternatives.map(a=><div key={a.methodId} className="py-2"><label className="flex items-start gap-2"><input type="radio" name={`method-${r.requirementId}`} checked={methods[r.requirementId]===a.methodId} disabled={pending||stale||a.state!=='conditional'} onChange={()=>{setMethods({...methods,[r.requirementId]:a.methodId});setResult({...result,selected:null,allSuppliedRequirementsSelected:false});}}/><span>{a.methodId} · {a.state} · purchase {fmt(a.purchase,a.purchaseUnit)} · physical {fmt(a.physicalValue,a.physicalUnit)}</span></label>{a.reason&&<p>{a.reason}</p>}{a.warnings.map((w,i)=><p key={i}>{w}</p>)}{a.native&&<p>Native purchased length {fmt(a.native.purchasedLinealM,'m')}</p>}</div>)}</fieldset>)}<QcButton variant="primary" disabled={stale||rescanHeld} pending={pending} onClick={selectMethods}>Review selected methods</QcButton>{result.selected&&<div role="status"><p>{result.selected.selected.length} methods returned for review. {result.allSuppliedRequirementsSelected?'All supplied requirements selected; completeness not proven.':'Some requirements remain unselected.'}</p>{result.selected.selected.map(s=><p key={s.requirementId}>{s.requirementId} · {s.method.methodId}: {fmt(s.method.purchase,s.method.purchaseUnit)}</p>)}</div>}</QcSurface>}
+  </section>;
+ }
+--- a/app/lib/intelligence/quantities/native-mount.ts
++++ b/app/lib/intelligence/quantities/native-mount.ts
+@@ -6,6 +6,7 @@
+ import {ensure,hash,id,record,text,unique} from '../contracts/validation';
+ import {canonicalJson,digest} from '../policy/approval';
+ import {currentPhysicalRevision,startPhysicalLedger} from './physical-ledger';
++import {assessRescans,noRescanEvidence,verifyRescanArtifacts,type ArtifactReader,type RescanEvidence,type RescanReport} from './rescan-evidence';
+ import {parseWorkstationRequest} from './workstation-boundary';
+ import {runUnifiedReview,type ReviewInputs,type ReviewHost} from './unified-review';
+ import type {LibraryCatalogItem} from '../../smart-assistant/library-workflow/contracts';
+@@ -17,7 +18,7 @@
+  * fields are native updated_at values. No rates, price snapshots or customer data. */
+ export type InventoryRow={libraryId:string;itemId:string;libraryName:string;itemName:string;libraryRevision:string;itemRevision:string;libraryCallName:string|null;itemCallName:string|null;unitSystem:string;measurementType:string;quantitySettingsHash:string};
+ export type NativeSnapshot={epoch:number;catalog:LibraryCatalogItem[];inventory:InventoryRow[]};
+-export type ReviewedSnapshot={version:1;quoteUpdatedAt:string;nativeFingerprint:string;inputs:Omit<ReviewInputs,'packet'>};
++export type ReviewedSnapshot={version:1|2;quoteUpdatedAt:string;nativeFingerprint:string;inputs:Omit<ReviewInputs,'packet'>;rescanEvidence?:RescanEvidence};
+ const clone=<T>(v:T):T=>JSON.parse(canonicalJson(v));
+ const key=(x:{libraryId:string;itemId:string})=>JSON.stringify([x.libraryId,x.itemId]);
+ const nativeKey=(x:LibraryCatalogItem)=>key({libraryId:x.collectionId,itemId:x.id});
+@@ -42,8 +43,8 @@
+ export function decodeReviewedSnapshot(bytes:Uint8Array,expectedHash:string):ReviewedSnapshot{
+  ensure(bytes.byteLength>0&&bytes.byteLength<=2_000_000,'snapshot size');
+  ensure(createHash('sha256').update(bytes).digest('hex')===hash(expectedHash,'snapshot hash'),'snapshot bytes changed');
+- const r=record(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)),'reviewed snapshot',['version','quoteUpdatedAt','nativeFingerprint','inputs']);
+- ensure(r.version===1,'snapshot version');text(r.quoteUpdatedAt,'quote revision',100);hash(r.nativeFingerprint,'native fingerprint');
++ const r=record(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)),'reviewed snapshot',['version','quoteUpdatedAt','nativeFingerprint','inputs','rescanEvidence']);
++ ensure((r.version===1&&r.rescanEvidence===undefined)||(r.version===2&&r.rescanEvidence!==undefined),'snapshot version');text(r.quoteUpdatedAt,'quote revision',100);hash(r.nativeFingerprint,'native fingerprint');
+  record(r.inputs,'reviewed inputs',['scope','ledger','head','metadata','details','requirements','approved','setup','rules']);
+  return r as unknown as ReviewedSnapshot;
+ }
+@@ -78,7 +79,7 @@
+  ensure(digest({geometry:current.geometry,rows:current.rows})===digest({geometry:replay.geometry,rows:replay.rows}),'physical reconstruction mismatch');
+  return {...inputs,packet:{scope,epoch:String(native.epoch),complete:true,rows:clone(native.catalog)}};
+ }
+-export type PilotPorts={authorize:()=>Promise<PilotActor>;readJob:(scope:QuoteScope)=>Promise<PilotJob>;readSnapshot:()=>Promise<Uint8Array>;readNative:(scope:QuoteScope)=>Promise<NativeSnapshot>};
++export type PilotPorts={authorize:()=>Promise<PilotActor>;readJob:(scope:QuoteScope)=>Promise<PilotJob>;readSnapshot:()=>Promise<Uint8Array>;readNative:(scope:QuoteScope)=>Promise<NativeSnapshot>;readArtifact?:ArtifactReader};
+ /** One in-flight pilot per process, including initial render. No cross-process
+  * promise; installer must use an isolated single instance and no concurrent edits. */
+ let busy=false;
+@@ -97,22 +98,30 @@
+   return {scope,quoteUpdatedAt:job.updatedAt,nativeFingerprint:fingerprint,native,writeAuthorized:false as const};
+  }finally{busy=false;}
+ }
+-export async function runAuthenticatedNativeReview(binding:PilotBinding,workspaceSlug:string,quoteId:string,ports:PilotPorts,payload:unknown){
++export async function runAuthenticatedNativeReview(binding:PilotBinding,workspaceSlug:string,quoteId:string,ports:PilotPorts,payload:unknown,requireRescans=false){
+  const request=parseWorkstationRequest(payload);const actor=await ports.authorize();const scope=assertPilotActor(binding,actor,workspaceSlug,quoteId);
+  ensure(!busy,'native review already running');busy=true;
+  try{
+   const guard=async(s:JobScope)=>{ensure(sameScope(scope,parseScope(s)),'review scope');const fresh=await ports.authorize();assertPilotActor(binding,fresh,workspaceSlug,quoteId);ensure(fresh.permissionRevision===actor.permissionRevision,'permissions changed');assertPilotJob(scope,await ports.readJob(scope));};
+-  let captured:ReviewInputs|undefined;
++  let captured:ReviewInputs|undefined;let repeatability:RescanReport=noRescanEvidence();
+   const host:ReviewHost={assertAuthorized:guard,readStamp:async s=>{
+    await guard(s);const reviewed=decodeReviewedSnapshot(await ports.readSnapshot(),binding.fileSha256);assertPilotJob(scope,await ports.readJob(scope),reviewed.quoteUpdatedAt);
+    const native=await ports.readNative(scope);const fingerprint=nativeFingerprint(native);
+    ensure(fingerprint===reviewed.nativeFingerprint,'reviewed native inventory changed');
+    // On first capture, independently re-run physical reconstruction and check setup.
+    // End capture rereads native state and file bytes; it does not reuse the cache.
+-   if(!captured)captured=validateReviewedInputs(scope,reviewed,native);
++   if(!captured){captured=validateReviewedInputs(scope,reviewed,native);
++    if(reviewed.version===2)repeatability=assessRescans(scope,captured.ledger,captured.head,reviewed.rescanEvidence);
++    if(requireRescans||reviewed.version===2)ensure(!request.library||repeatability.state==='within-tolerance','rescan gate held');
++   }
++   if(reviewed.version===2&&repeatability.state==='within-tolerance'){
++    if(ports.readArtifact)repeatability.artifactBytesVerified=await verifyRescanArtifacts(captured.ledger,reviewed.rescanEvidence,ports.readArtifact);
++    ensure(!request.library||repeatability.artifactBytesVerified,'rescan artifacts required');
++   }
+    assertPilotJob(scope,await ports.readJob(scope),reviewed.quoteUpdatedAt);await guard(s);
+    return digest({scope,user:actor.userId,permissionRevision:actor.permissionRevision,file:binding.fileSha256,quote:reviewed.quoteUpdatedAt,native:fingerprint});
+   },readInputs:async s=>{await guard(s);ensure(captured,'snapshot not captured');return clone(captured);}};
+-  return await runUnifiedReview(scope,host,request);
++  const review=await runUnifiedReview(scope,host,request);
++  return {...review,repeatability};
+  }finally{busy=false;}
+ }
+--- /dev/null
++++ b/app/lib/intelligence/quantities/private-evidence-files.ts
+@@ -0,0 +1,12 @@
++/** Read-only local evidence adapter. Only a trusted server host may select root.
++ * No symlink on final entry; ancestors must be operator-owned/read-only. */
++import {open} from 'node:fs/promises';
++import {constants} from 'node:fs';
++import {isAbsolute,join} from 'node:path';
++import {ensure} from '../contracts/validation';
++export async function readPrivateEvidenceArtifact(root:string|undefined,sha256:string,maxBytes:number):Promise<Uint8Array>{
++ ensure(root&&isAbsolute(root)&&/^[a-f0-9]{64}$/.test(sha256),'private rescan evidence directory');
++ ensure(Number.isSafeInteger(maxBytes)&&maxBytes>0&&maxBytes<=64*1024*1024,'rescan artifact limit');
++ const f=await open(join(root,sha256),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
++ try{const stat=await f.stat();ensure(stat.isFile()&&stat.size>0&&stat.size<=maxBytes,'rescan artifact size');const buffer=Buffer.alloc(stat.size);let offset=0;while(offset<buffer.length){const {bytesRead}=await f.read(buffer,offset,buffer.length-offset,offset);ensure(bytesRead>0,'rescan artifact shortened');offset+=bytesRead;}ensure((await f.read(Buffer.alloc(1),0,1,offset)).bytesRead===0,'rescan artifact grew');return buffer;}finally{await f.close();}
++}
+--- /dev/null
++++ b/app/lib/intelligence/quantities/rescan-evidence.ts
+@@ -0,0 +1,101 @@
++/** R6.5B3.7.2: repeatability gate, not accuracy, approval or live attachment proof.
++ * Receipts are trusted-operator declarations pinned by the private snapshot hash.
++ * No scan generation, model dispatch, price, persistence or native write. */
++import {createHash} from 'node:crypto';
++import {ensure,hash,id,record,unique} from '../contracts/validation';
++import {digest} from '../policy/approval';
++import type {JobScope} from '../contracts/evidence';
++import {verifyPhysicalLedger,startPhysicalLedger,type MeasurementRevision,type PhysicalLedger,type QuantityRow} from './physical-ledger';
++export const RESCAN_LIMIT_PERCENT=1 as const;
++export type ScanReceipt={scanId:string;head:string;captureSha256:string;attachmentId:string;attachmentRevision:string;attachmentSha256:string;takeoffId:string;takeoffRevision:string;takeoffSha256:string};
++export type RescanEvidence={version:1;scans:ScanReceipt[]};
++export type RescanFinding={code:string;feature:string;firstScan:string;secondScan:string;first:number|null;second:number|null;unit:string|null;differencePercent:number|null};
++export type RescanReport={state:'within-tolerance'|'held'|'not-assessed';limitPercent:1;scanCount:number;comparisons:number;maxDifferencePercent:number|null;findings:RescanFinding[];omittedFindings:number;receiptFingerprint:string|null;artifactBytesVerified:boolean;independenceVerified:false;nativeSourceVerified:false;quantityApproved:false};
++const flags={independenceVerified:false as const,nativeSourceVerified:false as const,quantityApproved:false as const};
++export function noRescanEvidence():RescanReport{return {state:'not-assessed',limitPercent:1,scanCount:0,comparisons:0,maxDifferencePercent:null,findings:[],omittedFindings:0,receiptFingerprint:null,artifactBytesVerified:false,...flags};}
++// Decimal representation of the finite JS input, not rounded display values.
++// Exact comparison avoids floating boundary errors, e.g. 1 vs 1.01.
++function decimal(n:number){const [m,e='0']=n.toString().split('e');const [whole,fraction='']=m.split('.');return {v:BigInt(whole+fraction),exp:Number(e)-fraction.length};}
++export function compareRescanValues(a:number,b:number,unit:QuantityRow['unit']|'px'|'mm'){
++ ensure(Number.isFinite(a)&&Number.isFinite(b)&&a>=0&&b>=0,'rescan value');
++ if(unit==='each')ensure(Number.isSafeInteger(a)&&Number.isSafeInteger(b),'rescan count');
++ if(a===b)return {within:true,percent:0};
++ const lo=Math.min(a,b),hi=Math.max(a,b);if(lo===0)return {within:false,percent:null};
++ const x=decimal(lo),y=decimal(hi),e=Math.min(x.exp,y.exp),l=x.v*10n**BigInt(x.exp-e),h=y.v*10n**BigInt(y.exp-e);
++ const percent=(hi-lo)/lo*100;
++ return {within:unit!=='each'&&(h-l)*100n<=l,percent:Number.isFinite(percent)?percent:null};
++}
++function parseEvidence(v:unknown):RescanEvidence{
++ const r=record(v,'rescan evidence',['version','scans']);ensure(r.version===1&&Array.isArray(r.scans)&&r.scans.length>=2&&r.scans.length<=10,'rescan receipt count');
++ const scans=r.scans.map(v=>{const s=record(v,'scan receipt',['scanId','head','captureSha256','attachmentId','attachmentRevision','attachmentSha256','takeoffId','takeoffRevision','takeoffSha256']);return {scanId:id(s.scanId,'scan ID'),head:hash(s.head,'scan head'),captureSha256:hash(s.captureSha256,'capture hash'),attachmentId:id(s.attachmentId,'attachment ID'),attachmentRevision:id(s.attachmentRevision,'attachment revision'),attachmentSha256:hash(s.attachmentSha256,'attachment hash'),takeoffId:id(s.takeoffId,'takeoff ID'),takeoffRevision:id(s.takeoffRevision,'takeoff revision'),takeoffSha256:hash(s.takeoffSha256,'takeoff hash')};});
++ for(const k of ['scanId','head','captureSha256'] as const)unique(scans,s=>s[k],`duplicate ${k}`);
++ unique(scans,s=>JSON.stringify([s.takeoffId,s.takeoffRevision]),'duplicate takeoff revision');
++ return {version:1,scans};
++}
++// Native mesh edge IDs contain coordinates. Re-identify through stable grid
++// stations rather than treating a tiny coordinate change as a missing edge.
++type ComparedRow=Omit<QuantityRow,'unit'|'basis'> & {unit:QuantityRow['unit']|'px'|'mm';basis:string};
++function comparisonRows(r:MeasurementRevision):ComparedRow[]{
++ const g=r.geometry;
++ const station=(axis:'x'|'y',value:number)=>{const found=Object.entries(g.stations[axis]).filter(([,m])=>Math.abs(m-value)<=1e-7);ensure(found.length===1,'ambiguous rescan edge station');return found[0][0];};
++ const edgeKeys=new Map<string,string>(g.edges.map(e=>{const endpoints=[e.a,e.b].map(p=>JSON.stringify([station('x',p.x),station('y',p.y)])).sort();return ['edge:'+e.id,'edge:'+JSON.stringify([e.kind,[...e.faces].sort(),endpoints])] as const;}));
++ const rows:ComparedRow[]=r.rows.map(row=>{const features=row.features.map(f=>edgeKeys.get(f)??f).sort();const prefix=row.features.length===1?edgeKeys.get(row.features[0]):undefined;return {...row,features,id:prefix&&row.id.startsWith(row.features[0]+':')?prefix+row.id.slice(row.features[0].length):row.id};});
++ // Individual openings: projected polygon area and actual perimeter/area, not
++ // merely aggregate deductions. Native geometry coordinates are in metres.
++ for(const o of g.openings){const f=g.faces.find(f=>f.id===o.faceId)!;const origin=o.points[0];let twice=0,perimeter=0;
++  for(let i=0;i<o.points.length;i++){const a=o.points[i],b=o.points[(i+1)%o.points.length],dx=b.x-a.x,dy=b.y-a.y;twice+=(a.x-origin.x)*(b.y-origin.y)-(b.x-origin.x)*(a.y-origin.y);perimeter+=Math.hypot(dx,dy,dx*f.gradient.x+dy*f.gradient.y);}
++  const features=['opening:'+o.id,'face:'+o.faceId],area=Math.abs(twice)/2;
++  rows.push({id:'opening:'+o.id+':projection',basis:'projected-area',unit:'m2',value:area,state:'candidate',slope:'projected',features},{id:'opening:'+o.id+':surface',basis:'gross-surface',unit:'m2',value:area/Math.cos(f.pitchDeg*Math.PI/180),state:'candidate',slope:'included',features},{id:'opening:'+o.id+':perimeter',basis:'physical-length',unit:'m',value:perimeter,state:'candidate',slope:'included',features});
++ }
++ // Compare original scan observations and individual source dimension spans;
++ // a stable reconstructed aggregate must not hide a changed underlying reading.
++ for(const d of g.scaleRows)rows.push({id:'dimension:'+d.id,basis:'source-span',unit:'m',value:d.spanM,state:'candidate',slope:'not-applicable',features:[d.axis,d.cite.sourceId]});
++ for(const o of r.rawReadings){const state=o.value===null||o.basis==='unspecified'||(o.unit==='px'&&!o.calibrationRef)?'unknown':'candidate';rows.push({id:'raw:'+JSON.stringify([o.sourceId,o.locator,o.unit,o.basis]),basis:o.basis,unit:o.unit,value:o.value,state,slope:'not-applicable',features:[o.sourceId]});}
++ unique(rows,r=>r.id,'rescan comparison IDs');return rows;
++}
++// Strict same semantic boundary: stable source registration, grid-feature
++// identities and ring topology. Conservative holds if identity cannot be proven.
++function boundary(r:MeasurementRevision){const i=r.input;const rings=(xs:typeof i.footprints)=>xs.map(x=>({id:x.id,points:x.points})).sort((a,b)=>a.id.localeCompare(b.id));return digest({binding:r.binding,footprints:rings(i.footprints),faces:rings(i.faces),directions:i.faces.map(f=>({id:f.id,downhill:f.downhill??null})).sort((a,b)=>a.id.localeCompare(b.id)),openings:rings(i.openings),openingFaces:i.openings.map(o=>[o.id,o.faceId]).sort(),facesComplete:i.scope.facesComplete,openingsComplete:i.scope.openingsComplete});}
++export function assessRescans(scope:JobScope,ledger:PhysicalLedger,head:string,raw:unknown):RescanReport{
++ verifyPhysicalLedger(ledger,scope,head);const evidence=parseEvidence(raw);
++ // All ledger revisions in this pilot batch must be accounted for; no selecting
++ // the best pair after seeing results. A new reviewed batch requires a new pin.
++ ensure(evidence.scans.length===ledger.revisions.length&&evidence.scans.every((s,i)=>s.head===ledger.revisions[i].fingerprint),'rescan batch must cover entire ledger in order');
++ const result:RescanReport={...noRescanEvidence(),state:'within-tolerance',scanCount:evidence.scans.length,receiptFingerprint:digest(evidence)};
++ const finding=(code:string,feature:string,a:string,b:string,first:number|null=null,second:number|null=null,unit:string|null=null,differencePercent:number|null=null)=>{result.state='held';if(result.findings.length<200)result.findings.push({code,feature,firstScan:a,secondScan:b,first,second,unit,differencePercent});else result.omittedFindings++;};
++ const rows=ledger.revisions.map((r,i)=>{const receipt=evidence.scans[i];const plan=r.binding.sources.find(s=>s.id===r.binding.planId);ensure(plan&&plan.documentHash===receipt.attachmentSha256&&plan.revision===receipt.attachmentRevision,'rescan receipt source mismatch');
++  const replay=startPhysicalLedger(scope,r.binding,r.input,r.rawReadings,r.reason).revisions[0];ensure(digest({geometry:r.geometry,rows:r.rows})===digest({geometry:replay.geometry,rows:replay.rows}),'rescan physical reconstruction mismatch');
++  if(r.rawReadings.length===0)finding('missing-original-readings','roof',receipt.scanId,receipt.scanId);
++  if(r.geometry.state!=='roof_candidate'||!r.input.scope.facesComplete||!r.input.scope.openingsComplete||r.geometry.edges.some(e=>e.kind==='unclassified'))finding('incomplete-geometry','roof',receipt.scanId,receipt.scanId);
++  try{return new Map(comparisonRows(r).map(x=>[x.id,x]));}catch{finding('ambiguous-feature-identity','roof',receipt.scanId,receipt.scanId);return new Map<string,ComparedRow>();}
++ });
++ for(let i=0;i<rows.length;i++)for(let j=i+1;j<rows.length;j++){const a=evidence.scans[i],b=evidence.scans[j];
++  if(a.attachmentId!==b.attachmentId||a.attachmentRevision!==b.attachmentRevision||a.attachmentSha256!==b.attachmentSha256||boundary(ledger.revisions[i])!==boundary(ledger.revisions[j])){finding('different-source-or-boundary','roof',a.scanId,b.scanId);continue;}
++  for(const key of new Set([...rows[i].keys(),...rows[j].keys()])){const x=rows[i].get(key),y=rows[j].get(key);if(!x||!y||x.unit!==y.unit||x.basis!==y.basis||x.slope!==y.slope||digest(x.features)!==digest(y.features)){finding('unmatched-feature',key,a.scanId,b.scanId);continue;}
++   if(x.state!=='candidate'||y.state!=='candidate'||x.value===null||y.value===null){finding('unknown-or-partial',key,a.scanId,b.scanId,x.value,y.value,x.unit);continue;}
++   const c=compareRescanValues(x.value,y.value,x.unit);result.comparisons++;if(c.percent!==null)result.maxDifferencePercent=Math.max(result.maxDifferencePercent??0,c.percent);if(!c.within)finding('outside-tolerance',key,a.scanId,b.scanId,x.value,y.value,x.unit,c.percent);
++  }
++ }
++ if(!result.comparisons)result.state='held';return result;
++}
++
++/** Exact capture format, bound to the original ledger input and raw readings.
++ * Store as JSON bytes; the receipt pins the exact file hash. The capture is an
++ * operator export, not proof that a native scan actually took place. */
++export function captureRecord(r:MeasurementRevision,scanId:string){return {version:1,scanId,head:r.fingerprint,binding:r.binding,input:r.input,rawReadings:r.rawReadings};}
++export type ArtifactReader=(sha256:string,maxBytes:number)=>Promise<Uint8Array>;
++/** Verify retained attachment, saved takeoff and capture bytes, including every
++ * registered source document. The opaque takeoff bytes still need native
++ * equivalence validation in the real app. No arbitrary filenames or writes. */
++export async function verifyRescanArtifacts(ledger:PhysicalLedger,raw:unknown,read:ArtifactReader){
++ const evidence=parseEvidence(raw),seen=new Set<string>();let totalBytes=0;
++ const verify=async(h:string,max:number,always=false)=>{if(!always&&seen.has(h))return null;const bytes=await read(h,max);ensure(bytes.byteLength>0&&bytes.byteLength<=max,'rescan artifact size');totalBytes+=bytes.byteLength;ensure(totalBytes<=256*1024*1024,'rescan artifact batch size');ensure(createHash('sha256').update(bytes).digest('hex')===h,'rescan artifact bytes changed');seen.add(h);return bytes;};
++ for(const [i,s] of evidence.scans.entries()){
++  const r=ledger.revisions[i];ensure(r?.fingerprint===s.head,'rescan artifact revision');
++  const bytes=await verify(s.captureSha256,1_000_000,true);ensure(bytes,'capture artifact');
++  const captured=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));ensure(digest(captured)===digest(captureRecord(r,s.scanId)),'capture artifact does not match ledger');
++  await verify(s.attachmentSha256,64*1024*1024);await verify(s.takeoffSha256,64*1024*1024);
++  for(const source of r.binding.sources)await verify(source.documentHash,64*1024*1024);
++ }
++ return true as const;
++}
+--- a/app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts
++++ b/app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts
+@@ -2,6 +2,7 @@
+ import {open} from 'node:fs/promises';
+ import {constants} from 'node:fs';
+ import {isAbsolute} from 'node:path';
++import {readPrivateEvidenceArtifact} from '../../intelligence/quantities/private-evidence-files';
+ import type {SupabaseClient} from '@supabase/supabase-js';
+ import {requestAccess,freshAccess} from '../v2/runtime.server';
+ import {requireEdits} from '../v2/actions.server';
+@@ -50,14 +51,14 @@
+  const ports:PilotPorts={
+   authorize,
+   readJob:async s=>{const {data,error}=await client.from('quotes').select('id,company_id,status,updated_at,measurement_system').eq('id',s.quoteId).eq('company_id',s.companyId).maybeSingle();ensure(!error&&data,'authorized quote required');return {id:data.id,companyId:data.company_id,status:data.status,updatedAt:data.updated_at,measurementSystem:data.measurement_system} satisfies PilotJob;},
+-  readSnapshot:readPrivateSnapshot,
++  readSnapshot:readPrivateSnapshot,readArtifact:(hash,max)=>readPrivateEvidenceArtifact(process.env.QC_INTELLIGENCE_EVIDENCE_DIR,hash,max),
+   readNative:async s=>{const a=await authorize();const epoch=await readWorkflowEpoch(db,s.companyId);const [catalog,inventory]=await Promise.all([readAssistantLibraryCatalog(db,a),readInventory(db,s.companyId)]);ensure(await readWorkflowEpoch(db,s.companyId)===epoch,'native workflow changed');await authorize();return {epoch,catalog,inventory} satisfies NativeSnapshot;},
+  };
+  return {binding,ports};
+ }
+ export async function requestNativeQuantityReview(workspaceSlug:string,quoteId:string,payload:unknown){
+  const {binding,ports}=await pilotContext(workspaceSlug,quoteId);
+- return runAuthenticatedNativeReview(binding,workspaceSlug,quoteId,ports,payload);
++ return runAuthenticatedNativeReview(binding,workspaceSlug,quoteId,ports,payload,true);
+ }
+ /** Server-only, operator test harness helper. Not a Next Server Action or route.
+  * Does not read the private snapshot, write records, or return commercial rates.
+--- /dev/null
++++ b/tests/convergence/r65b372-rescan.test.ts
+@@ -0,0 +1,56 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {createHash} from 'node:crypto';
++import {setup} from './r65b37-fixture';
++import {digest} from '../../app/lib/intelligence/policy/approval';
++import {startPhysicalLedger,revisePhysicalLedger,type PhysicalLedger,type MeasurementRevision} from '../../app/lib/intelligence/quantities/physical-ledger';
++import {assessRescans,compareRescanValues,captureRecord,verifyRescanArtifacts,type RescanEvidence} from '../../app/lib/intelligence/quantities/rescan-evidence';
++import {runAuthenticatedNativeReview,nativeFingerprint,decodeReviewedSnapshot,type QuoteScope,type PilotPorts,type ReviewedSnapshot,type NativeSnapshot} from '../../app/lib/intelligence/quantities/native-mount';
++const fixture=()=>structuredClone(setup().inputs);
++const evidence=(ledger:PhysicalLedger):RescanEvidence=>({version:1,scans:ledger.revisions.map((r,i)=>({scanId:'scan-'+i,head:r.fingerprint,captureSha256:digest(['capture',i]),attachmentId:'attachment',attachmentRevision:r.binding.sources.find(s=>s.id===r.binding.planId)!.revision,attachmentSha256:r.binding.sources.find(s=>s.id===r.binding.planId)!.documentHash,takeoffId:'takeoff',takeoffRevision:'revision-'+i,takeoffSha256:digest(['saved-takeoff',i])}))});
++const append=(l:PhysicalLedger,change:(r:MeasurementRevision)=>void=()=>{})=>{const r=structuredClone(l.revisions.at(-1)!);change(r);return revisePhysicalLedger(l,l.scope,l.head,r.binding,r.input,'rescan',r.rawReadings);};
++const check=(l:PhysicalLedger,e=evidence(l))=>assessRescans(l.scope,l,l.head,e);
++const pair=(change?:(r:MeasurementRevision)=>void)=>append(fixture().ledger,change);
++const scale=(r:MeasurementRevision,k:number)=>{for(const d of r.input.dimensions){const m=d.text.match(/^(\d+(?:\.\d+)?) (m|mm)$/)!;d.text=`${Number(m[1])*k} ${m[2]}`;d.cite.raw=d.text;}};
++const openingIncomplete=(r:MeasurementRevision)=>{r.input.scope.openingsComplete=false;};
++test('inclusive decimal boundary is order independent; no display rounding',()=>{for(const [a,b,ok] of [[100,101,true],[1,1.01,true],[0.1,0.101,true],[100,101.000001,false],[1,1.0100000000000002,false],[1e-10,1.01e-10,true],[0,0,true],[0,1e-10,false]] as const){assert.equal(compareRescanValues(a,b,'m').within,ok);assert.equal(compareRescanValues(b,a,'m').within,ok);}});
++test('exact count rule even if relative difference is under 1%',()=>{assert.equal(compareRescanValues(1000,1001,'each').within,false);assert.equal(compareRescanValues(1000,1000,'each').within,true);assert.throws(()=>compareRescanValues(1.1,1.1,'each'));});
++test('invalid finite, negative values refused',()=>{for(const v of [NaN,Infinity,-1])assert.throws(()=>compareRescanValues(v,1,'m2'));});
++test('independent integer arithmetic oracle for 20000 deterministic pairs',()=>{for(let i=1;i<=20000;i++){const a=(i*7919)%100003+1,b=a+(i%2?1:-1)*Math.floor(a*(i%201)/10000);assert.equal(compareRescanValues(a,b,'m').within,100*Math.abs(a-b)<=Math.min(a,b));}});
++test('recorded identical complete scans numerically pass without proving independence',()=>{const l=pair(),before=JSON.stringify(l),r=check(l);assert.equal(r.state,'within-tolerance');assert.ok(r.comparisons>40);assert.equal(r.maxDifferencePercent,0);assert.equal(r.independenceVerified,false);assert.equal(r.nativeSourceVerified,false);assert.equal(r.quantityApproved,false);assert.equal(JSON.stringify(l),before);});
++test('small coordinate change maps mesh edges to stable station identities',()=>{const l=pair(r=>scale(r,1.003));assert.notEqual(l.revisions[0].geometry.edges[0].id,l.revisions[1].geometry.edges[0].id);const report=check(l);assert.equal(report.state,'within-tolerance',JSON.stringify(report.findings));assert.ok(report.maxDifferencePercent!>0.6&&report.maxDifferencePercent!<1);});
++test('area over 1% held even if length is within tolerance',()=>{const report=check(pair(r=>scale(r,1.006)));assert.equal(report.state,'held');assert.ok(report.findings.some(f=>f.feature==='roof:projection'&&f.code==='outside-tolerance'));});
++test('compensating changes cannot hide a component discrepancy',()=>{const l=pair(r=>{for(const d of r.input.dimensions){if(d.axis==='y'&&d.id==='y03'){d.text='4.1 m';d.cite.raw=d.text;}if(d.axis==='y'&&d.id==='y34'){d.text='3.9 m';d.cite.raw=d.text;}}});assert.equal(l.revisions[0].geometry.totals?.planM2,l.revisions[1].geometry.totals?.planM2);const q=check(l);assert.equal(q.state,'held');assert.ok(q.findings.some(f=>f.feature==='face:north:projection'));});
++test('raw original difference holds despite identical derived geometry',()=>{const l=pair(r=>{r.rawReadings[0].value=910;r.rawReadings[0].original='910 px';});assert.deepEqual(l.revisions[0].rows,l.revisions[1].rows);assert.ok(check(l).findings.some(f=>f.feature.startsWith('raw:')&&f.code==='outside-tolerance'));});
++test('individual source opening change or omission is not interchangeable',()=>{const l=pair(r=>{r.input.openings=[];});assert.equal(check(l).state,'held');assert.ok(check(l).findings.some(f=>f.code==='different-source-or-boundary'));});
++test('unknown net surface remains held even when both scans agree',()=>{const r=fixture().ledger.revisions[0],i=structuredClone(r);openingIncomplete(i);const l=append(startPhysicalLedger(r.scope,i.binding,i.input,i.rawReadings),openingIncomplete);const q=check(l);assert.equal(q.state,'held');assert.ok(q.findings.some(f=>f.code==='unknown-or-partial'));});
++test('missing raw readings cannot pass',()=>{assert.ok(check(pair(r=>{r.rawReadings=[];})).findings.some(f=>f.code==='missing-original-readings'));});
++test('unknown raw readings cannot pass',()=>{assert.ok(check(pair(r=>{r.rawReadings[0].value=null;})).findings.some(f=>f.code==='unknown-or-partial'));});
++test('different attachment identity holds even for equal measurements',()=>{const l=pair(),e=evidence(l);e.scans[1].attachmentId='other';assert.equal(check(l,e).state,'held');});
++test('changed document revision/hash rejected or held',()=>{const l=pair(r=>{r.binding.sources[0].documentHash=digest('other source');r.input.sources=structuredClone(r.binding.sources);});assert.ok(check(l).findings.some(f=>f.code==='different-source-or-boundary'));const e=evidence(l);e.scans[1].attachmentSha256=e.scans[0].attachmentSha256;assert.throws(()=>check(l,e),/receipt source mismatch/);});
++test('duplicate capture, scan ID, head and takeoff revision rejected',()=>{const l=pair();for(const k of ['scanId','head','captureSha256','takeoffRevision'] as const){const e=evidence(l);e.scans[1][k]=e.scans[0][k];assert.throws(()=>check(l,e),/duplicate/);}});
++test('all revisions required in order, no cherry-picking or stale head',()=>{const l=append(pair()),e=evidence(l);e.scans.splice(1,1);assert.throws(()=>check(l,e),/entire ledger/);const e2=evidence(l);e2.scans.reverse();assert.throws(()=>check(l,e2),/entire ledger/);assert.throws(()=>assessRescans(l.scope,l,l.revisions[0].fingerprint,evidence(l)),/stale measurement head/);});
++test('all pairs prevent gradual drift even if successive scans agree',()=>{const l=append(pair(r=>scale(r,1.003)),r=>scale(r,1.003));const q=check(l);assert.equal(q.state,'held');assert.ok(q.findings.some(f=>f.firstScan==='scan-0'&&f.secondScan==='scan-2'&&f.feature==='roof:projection'));});
++test('forged historical derived row with rehashed chain is independently rejected',()=>{const l=structuredClone(pair());const r=l.revisions[0];r.rows[0].value=999;const {fingerprint:_,...p}=r;r.fingerprint=digest(p);const t=l.revisions[1];t.prior=r.fingerprint;const {fingerprint:__,...p2}=t;t.fingerprint=digest(p2);l.head=t.fingerprint;assert.throws(()=>check(l),/rescan physical reconstruction mismatch/);});
++test('scope mismatch, one scan and malformed receipt fail closed',()=>{const l=pair();assert.throws(()=>assessRescans({...l.scope,companyId:'other'},l,l.head,evidence(l)),/ledger scope/);const e=evidence(l);e.scans.pop();assert.throws(()=>check(l,e),/receipt count/);assert.throws(()=>check(l,{...evidence(l),tolerance:10} as RescanEvidence),/rescan evidence/);});
++const sha=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex');
++function artifactFixture(l:PhysicalLedger){const files=new Map<string,Uint8Array>();const put=(b:Uint8Array)=>{const h=sha(b);files.set(h,b);return h;};const store=(v:unknown)=>put(Buffer.from(JSON.stringify(v)));let next:PhysicalLedger|undefined;
++ for(const r of l.revisions){const b=structuredClone(r.binding),i=structuredClone(r.input);for(const source of b.sources)source.documentHash=store({fixtureSource:source.id,originalHash:source.documentHash});i.sources=structuredClone(b.sources);next=next?revisePhysicalLedger(next,l.scope,next.head,b,i,r.reason,r.rawReadings):startPhysicalLedger(l.scope,b,i,r.rawReadings,r.reason);}
++ const ledger=next!,receipts=evidence(ledger);for(const [i,s] of receipts.scans.entries()){s.captureSha256=store(captureRecord(ledger.revisions[i],s.scanId));s.takeoffSha256=store({fixtureTakeoff:i});}
++ return {ledger,receipts,files,read:async(h:string,max:number)=>{const bytes=files.get(h);assert.ok(bytes,'fixture artifact absent');assert.ok(bytes.byteLength<=max);return bytes;}};}
++function mount(l:PhysicalLedger,version:1|2=2,withArtifacts=true){const a=version===2?artifactFixture(l):null;if(a)l=a.ledger;const old=fixture(),{packet,...rest}=old,scope=old.scope as QuoteScope,updatedAt='2026-11-29T10:00:00Z';const native:NativeSnapshot={epoch:1,catalog:packet.rows,inventory:old.setup.items.map(s=>({libraryId:s.name.libraryId,itemId:s.name.itemId,libraryName:s.name.libraryName,itemName:s.name.itemName,libraryRevision:updatedAt,itemRevision:updatedAt,libraryCallName:null,itemCallName:null,unitSystem:'metric',measurementType:'area',quantitySettingsHash:digest('fixture')}))};const snapshot:ReviewedSnapshot={version,quoteUpdatedAt:updatedAt,nativeFingerprint:nativeFingerprint(native),inputs:{...rest,ledger:l,head:l.head},...(a?{rescanEvidence:a.receipts}:{})};const bytes=Buffer.from(JSON.stringify(snapshot)),binding={companyId:scope.companyId,userId:'pilot',workspaceSlug:'isolated',quoteId:scope.quoteId,fileSha256:sha(bytes)};const ports:PilotPorts={authorize:async()=>({...binding,permissionRevision:1}),readJob:async()=>({id:scope.quoteId,companyId:scope.companyId,status:'draft',updatedAt,measurementSystem:'metric'}),readNative:async()=>native,readSnapshot:async()=>bytes,...(a&&withArtifacts?{readArtifact:a.read}:{})};return {run:(payload:unknown={})=>runAuthenticatedNativeReview(binding,binding.workspaceSlug,binding.quoteId,ports,payload,true),snapshot,ports,a};}
++test('legacy snapshot on strict native route is inspectable but cannot calculate',async()=>{const f=mount(fixture().ledger,1),r=await f.run();assert.equal(r.repeatability.state,'not-assessed');await assert.rejects(f.run({library:{context:r.view.context,choices:[]}}),/rescan gate held/);});
++test('held v2 report returned; native material requests rejected server-side',async()=>{const f=mount(pair(r=>scale(r,1.006))),r=await f.run();assert.equal(r.repeatability.state,'held');await assert.rejects(f.run({library:{context:r.view.context,choices:[]}}),/rescan gate held/);});
++test('passing v2 gate permits conditional native methods only, no authority',async()=>{const f=mount(pair(r=>scale(r,1.003))),r=await f.run();assert.equal(r.repeatability.state,'within-tolerance');const library={context:r.view.context,choices:r.view.matching.rows.flatMap(row=>row.recommended?[{requirementId:row.requirement.id,libraryId:row.recommended.libraryId,itemId:row.recommended.itemId,libraryRevision:row.recommended.libraryRevision,itemRevision:row.recommended.itemRevision}]:[])};const next=await f.run({library});assert.ok(next.scenarios);assert.equal(next.repeatability.state,'within-tolerance');assert.equal(next.pricingAuthorized,false);assert.equal(next.quantityApproved,false);assert.equal(next.writeAuthorized,false);assert.equal(next.orderReady,false);});
++test('snapshot v2 evidence required, legacy cannot smuggle evidence',()=>{const f=mount(pair()),parse=(s:unknown)=>{const b=Buffer.from(JSON.stringify(s));return decodeReviewedSnapshot(b,createHash('sha256').update(b).digest('hex'));};assert.equal(parse(f.snapshot).version,2);assert.throws(()=>parse({...f.snapshot,rescanEvidence:undefined}),/snapshot version/);assert.throws(()=>parse({...f.snapshot,version:1}),/snapshot version/);});
++
++test('retained source, takeoff and capture artifacts match pinned bytes',async()=>{const a=artifactFixture(pair());assert.equal(await verifyRescanArtifacts(a.ledger,a.receipts,a.read),true);const h=a.receipts.scans[0].takeoffSha256;a.files.set(h,Buffer.from('tampered'));await assert.rejects(verifyRescanArtifacts(a.ledger,a.receipts,a.read),/artifact bytes changed/);});
++test('a re-pinned but unrelated capture cannot satisfy the ledger',async()=>{const a=artifactFixture(pair()),bytes=Buffer.from(JSON.stringify({unrelated:true})),h=sha(bytes);a.files.set(h,bytes);a.receipts.scans[0].captureSha256=h;await assert.rejects(verifyRescanArtifacts(a.ledger,a.receipts,a.read),/capture artifact does not match ledger/);});
++test('passing numerical report without retained artifacts cannot calculate',async()=>{const f=mount(pair(),2,false),r=await f.run();assert.equal(r.repeatability.state,'within-tolerance');assert.equal(r.repeatability.artifactBytesVerified,false);await assert.rejects(f.run({library:{context:r.view.context,choices:[]}}),/rescan artifacts required/);});
++test('native review rereads pinned artifacts and rejects changes during computation',async()=>{const f=mount(pair()),r=await f.run();assert.equal(r.repeatability.artifactBytesVerified,true);const read=f.ports.readArtifact!;let count=0;const target=f.a!.receipts.scans[0].captureSha256;f.ports.readArtifact=async(h,max)=>{if(h===target&&++count===2)return Buffer.from('changed');return read(h,max);};await assert.rejects(f.run({library:{context:r.view.context,choices:[]}}),/artifact bytes changed/);});
++import {mkdtemp,writeFile,symlink,mkdir,rm} from 'node:fs/promises';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++import {readPrivateEvidenceArtifact} from '../../app/lib/intelligence/quantities/private-evidence-files';
++test('actual filesystem evidence adapter reads regular bounded files only',async()=>{const root=await mkdtemp(join(tmpdir(),'qc-rescan-'));try{const bytes=Buffer.from('retained evidence'),h=sha(bytes);await writeFile(join(root,h),bytes);assert.deepEqual(await readPrivateEvidenceArtifact(root,h,100),bytes);await assert.rejects(readPrivateEvidenceArtifact(root,h,2),/artifact size/);await assert.rejects(readPrivateEvidenceArtifact(root,'../file',100),/evidence directory/);await assert.rejects(readPrivateEvidenceArtifact('relative',h,100),/evidence directory/);await assert.rejects(readPrivateEvidenceArtifact(root,'e'.repeat(64),100));await symlink(join(root,h),join(root,'a'.repeat(64)));await assert.rejects(readPrivateEvidenceArtifact(root,'a'.repeat(64),100));await mkdir(join(root,'b'.repeat(64)));await assert.rejects(readPrivateEvidenceArtifact(root,'b'.repeat(64),100),/artifact size/);}finally{await rm(root,{recursive:true,force:true});}});
++test('every registered source attachment is checked, not merely the main plan',async()=>{const a=artifactFixture(pair()),h=a.ledger.revisions[0].binding.sources[1].documentHash;a.files.delete(h);await assert.rejects(verifyRescanArtifacts(a.ledger,a.receipts,a.read),/artifact absent/);});

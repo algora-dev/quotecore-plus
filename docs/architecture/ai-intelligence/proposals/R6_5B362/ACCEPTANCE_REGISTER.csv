@@ -1,0 +1,13 @@
+capability,status,qualification
+metric reconstruction to native offcuts,focused_pass,conditional reviewed input only
+per-face gross cover and root schedule reconciliation,focused_pass,synthetic and one manually associated real project
+independent scalar checks,pass,not independent full cut optimisation
+contradictory stale incomplete inputs,focused_pass,14 focused tests total
+known opening support,held,not implemented
+product rules and selected saved offcut plan,open,actual configuration missing
+quote identity and product equivalence,open,Lot 2 vs Lot 7 and corrugate vs trapezoid
+specialist material components,open,existing native rules require separate reconciliation
+autonomous semantic extraction,open,manual associations retained
+real-project blind model qualification,open,no paid API requests
+application mounting and full build,open,not performed
+pricing,excluded,no commercial approval or persistence

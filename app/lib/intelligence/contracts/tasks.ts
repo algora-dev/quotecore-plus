@@ -1,6 +1,6 @@
 import { parseScope,type JobScope } from './evidence';
 import { choice,ensure,hash,id,integer,record } from './validation';
-export const STAGES=['intake','validate','analyze','brief','measurement_preparation','measurement_review','estimate','estimate_review','quote_draft','quote_approval','send','follow_up'] as const;
+export const STAGES=['intake','validate','analyze','brief','measurement_preparation','measurement_review','estimate','estimate_review','quote_draft','quote_approval','send','follow_up','assistant_goal'] as const;
 export type Stage=typeof STAGES[number];
 export const STATUSES=['queued','running','waiting_for_input','waiting_for_approval','paused','cancelled','retryable_failure','permanent_failure','completed','superseded'] as const;
 export type Status=typeof STATUSES[number];

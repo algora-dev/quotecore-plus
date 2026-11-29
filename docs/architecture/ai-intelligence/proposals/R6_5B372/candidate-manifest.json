@@ -1,0 +1,34 @@
+{
+  "stage": "R6.5B3.7.2",
+  "patch_sha256": "b2536ad291bfe1d326117809f490c9a09b58506c13a577887fba1b4d788896af",
+  "changes": {
+    "app/(auth)/[workspaceSlug]/quotes/[id]/intelligence-review/page.tsx": {
+      "before": "b80a770c2cbcf012f1f4b88710f44755b64a865e9ea22c2cfc99022a265996f9",
+      "after": "c37395f91d8177536fd8e921c3e2e758c89a8d965c76ef1c7466cc7c0a818761"
+    },
+    "app/components/intelligence/UnifiedQuantityReview.tsx": {
+      "before": "f6bb1c510cb57dfa1ef0aa98f317f7195560f677a0294c5b4251ad7668366597",
+      "after": "3f9ec7997206472dc70e6630340ec5a7d743dac6688506749062d80ae9318963"
+    },
+    "app/lib/intelligence/quantities/native-mount.ts": {
+      "before": "6867baf9556851b86dc1466db2e1e5b570d58ffcdd2a90ac2b4927287ce576b7",
+      "after": "20d0fa31130353e5a95bd70c55c14c5f1988484ab67f021e8b72bc5d14921163"
+    },
+    "app/lib/intelligence/quantities/private-evidence-files.ts": {
+      "before": null,
+      "after": "58c0998e123c23a470c34f7a29cfb9fecbaedd2506ade0654d7ab6a08abb7bca"
+    },
+    "app/lib/intelligence/quantities/rescan-evidence.ts": {
+      "before": null,
+      "after": "4c576dcd4c1bef68b8738614b83548b7a604f9cb2674ebdfcb1bcf953973018f"
+    },
+    "app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts": {
+      "before": "f97f64471bcfd118b18ed52f0757113e0436c24f0225dec85b70807b5d4c3892",
+      "after": "42c38d40a84e7c5a25cd262cdee0e92a5016656b0b09e2b796fc7725f63fd083"
+    },
+    "tests/convergence/r65b372-rescan.test.ts": {
+      "before": null,
+      "after": "ed27fc414b262e04b6e651c3a276206ca231bba9cef568a2905c52d574ce688c"
+    }
+  }
+}

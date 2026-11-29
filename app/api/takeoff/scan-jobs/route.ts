@@ -1,3 +1,4 @@
+import {isReservedPilotQuote,PILOT_TAKEOFF_HOLD} from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
 import { isCustomUsageCompany } from '@/app/lib/billing/custom/usage/store';
 import { rejectUnapprovedDemoPaidRoute } from '@/app/lib/demo/paid-route.server';
 /**
@@ -57,6 +58,8 @@ export async function POST(req: NextRequest) {
     if (quoteError || !quote) {
       return NextResponse.json({ success: false, error: 'Quote not found.' }, { status: 404 });
     }
+
+    if (isReservedPilotQuote(quoteId)) return NextResponse.json({success:false,error:PILOT_TAKEOFF_HOLD},{status:409});
 
     // Verify roofing company
     const { data: company } = await supabase.from('companies')

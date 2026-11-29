@@ -1,0 +1,148 @@
+TAP version 13
+# Subtest: recommended default remains 1 percent with no configured layers
+ok 1 - recommended default remains 1 percent with no configured layers
+  ---
+  duration_ms: 1.529414
+  type: 'test'
+  ...
+# Subtest: company then user then project then session precedence including zero
+ok 2 - company then user then project then session precedence including zero
+  ---
+  duration_ms: 0.645132
+  type: 'test'
+  ...
+# Subtest: session equal to inherited numeric value is still explicitly different provenance
+ok 3 - session equal to inherited numeric value is still explicitly different provenance
+  ---
+  duration_ms: 0.359131
+  type: 'test'
+  ...
+# Subtest: layer revisions invalidate context even for unchanged winning value
+ok 4 - layer revisions invalidate context even for unchanged winning value
+  ---
+  duration_ms: 0.219791
+  type: 'test'
+  ...
+# Subtest: settings reject wrong tenant, job, actor and hidden fields
+ok 5 - settings reject wrong tenant, job, actor and hidden fields
+  ---
+  duration_ms: 0.46501
+  type: 'test'
+  ...
+# Subtest: invalid lower-priority values cannot hide behind valid override
+ok 6 - invalid lower-priority values cannot hide behind valid override
+  ---
+  duration_ms: 0.277317
+  type: 'test'
+  ...
+# Subtest: resolve does not mutate packet and normalizes reasons deterministically
+ok 7 - resolve does not mutate packet and normalizes reasons deterministically
+  ---
+  duration_ms: 0.276257
+  type: 'test'
+  ...
+# Subtest: native initial request inherits, explicit session applies, omission resets inherited
+ok 8 - native initial request inherits, explicit session applies, omission resets inherited
+  ---
+  duration_ms: 51.916129
+  type: 'test'
+  ...
+# Subtest: settings revisions are checked again during a single native review
+ok 9 - settings revisions are checked again during a single native review
+  ---
+  duration_ms: 10.817275
+  type: 'test'
+  ...
+# Subtest: configured settings source unavailable must fail closed
+ok 10 - configured settings source unavailable must fail closed
+  ---
+  duration_ms: 4.251575
+  type: 'test'
+  ...
+# Subtest: settings port is not accessed for a rejected actor
+ok 11 - settings port is not accessed for a rejected actor
+  ---
+  duration_ms: 3.056905
+  type: 'test'
+  ...
+# Subtest: native request rejects injected higher-scope layers
+ok 12 - native request rejects injected higher-scope layers
+  ---
+  duration_ms: 1.880383
+  type: 'test'
+  ...
+# Subtest: configured settings do not bypass mandatory evidence gate
+ok 13 - configured settings do not bypass mandatory evidence gate
+  ---
+  duration_ms: 14.658962
+  type: 'test'
+  ...
+# Subtest: targeted explicit-unit reread compares candidate with original and preserves ledger
+ok 14 - targeted explicit-unit reread compares candidate with original and preserves ledger
+  ---
+  duration_ms: 5.564482
+  type: 'test'
+  ...
+# Subtest: targeted discrepancy preserves disagreement rather than adjusting new reading
+ok 15 - targeted discrepancy preserves disagreement rather than adjusting new reading
+  ---
+  duration_ms: 5.183758
+  type: 'test'
+  ...
+# Subtest: native unit conversion supports explicit millimetres and imperial
+ok 16 - native unit conversion supports explicit millimetres and imperial
+  ---
+  duration_ms: 7.809265
+  type: 'test'
+  ...
+# Subtest: bare numbers, ambiguous grouping, compound notes and non-finite labels hold
+ok 17 - bare numbers, ambiguous grouping, compound notes and non-finite labels hold
+  ---
+  duration_ms: 9.138987
+  type: 'test'
+  ...
+# Subtest: partial, empty, ambiguous and invalid extraction cannot become numeric candidate
+ok 18 - partial, empty, ambiguous and invalid extraction cannot become numeric candidate
+  ---
+  duration_ms: 8.156747
+  type: 'test'
+  ...
+# Subtest: document hash mismatch, missing bytes or extraction error held without fallback
+ok 19 - document hash mismatch, missing bytes or extraction error held without fallback
+  ---
+  duration_ms: 5.850984
+  type: 'test'
+  ...
+# Subtest: extractor mutating bytes holds; original caller buffer preserved
+ok 20 - extractor mutating bytes holds; original caller buffer preserved
+  ---
+  duration_ms: 5.003758
+  type: 'test'
+  ...
+# Subtest: stale, unscoped, wrong page, wrong locator or oversized crop rejected before I/O
+ok 21 - stale, unscoped, wrong page, wrong locator or oversized crop rejected before I/O
+  ---
+  duration_ms: 11.912445
+  type: 'test'
+  ...
+# Subtest: explicit pitch source note reread compares in degrees only
+ok 22 - explicit pitch source note reread compares in degrees only
+  ---
+  duration_ms: 8.910383
+  type: 'test'
+  ...
+# Subtest: investigation task execution binds to current matching source, not prior unrelated target
+ok 23 - investigation task execution binds to current matching source, not prior unrelated target
+  ---
+  duration_ms: 15.996077
+  type: 'test'
+  ...
+1..23
+# tests 23
+# suites 0
+# pass 23
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 290.639612

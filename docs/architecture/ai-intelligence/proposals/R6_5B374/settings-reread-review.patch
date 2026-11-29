@@ -1,0 +1,347 @@
+--- a/app/components/intelligence/UnifiedQuantityReview.tsx
++++ b/app/components/intelligence/UnifiedQuantityReview.tsx
+@@ -4,10 +4,11 @@
+ import {QcSurface,QcNotice} from '../ui/v2/QcSurface';
+ import {QcInput,QcField} from '../ui/v2/QcField';
+ import type {NativeReviewRequest} from '../../lib/intelligence/quantities/native-mount';
++import type {ReviewSettings} from '../../lib/intelligence/quantities/review-settings';
+ import type {RescanInvestigation} from '../../lib/intelligence/quantities/rescan-investigation';
+ import type {UnifiedReviewResult,LibraryDecision} from '../../lib/intelligence/quantities/unified-review';
+ import type {RescanReport} from '../../lib/intelligence/quantities/rescan-evidence';
+-type NativeReviewResult=UnifiedReviewResult & {repeatability?:RescanReport;investigation?:RescanInvestigation};
++type NativeReviewResult=UnifiedReviewResult & {repeatability?:RescanReport;investigation?:RescanInvestigation;settings?:ReviewSettings};
+ import type {ItemChoice} from '../../lib/intelligence/quantities/multi-library-review';
+ const fmt=(v:number|null|undefined,u:string)=>v==null?'Not established':`${v.toLocaleString(undefined,{maximumFractionDigits:3})} ${u}`;
+ const key=(i:{libraryId:string;itemId:string})=>JSON.stringify([i.libraryId,i.itemId]);
+@@ -23,7 +24,7 @@
+  const v=result.view,g=v.measurement.geometry,points=g.footprints.flatMap(f=>f.points),minX=Math.min(0,...points.map(p=>p.x)),minY=Math.min(0,...points.map(p=>p.y)),maxX=Math.max(1,...points.map(p=>p.x)),maxY=Math.max(1,...points.map(p=>p.y)),pad=Math.max(maxX-minX,maxY-minY)*.06;
+  const poly=(p:{x:number;y:number}[])=>p.map(x=>`${x.x},${x.y}`).join(' ');
+  const verified=originalDrawing&&originalDrawing.rasterSha256===g.rasterSha256&&originalDrawing.revision===g.revision&&originalDrawing.viewId===g.planViewId&&originalDrawing.width===g.sourceWidth&&originalDrawing.height===g.sourceHeight;
+- const submit=async(r:NativeReviewRequest,next:LibraryDecision|null)=>{if(inFlight.current)return;inFlight.current=true;setPending(true);setError('');try{const fresh=await request(rescan?{...r,rescanPolicy:r.rescanPolicy??rescan.policy}:r);setResult(fresh);if(fresh.repeatability){setTolerance(String(fresh.repeatability.limitPercent));setReason(fresh.repeatability.policy.reason??'');}setDecision(next);setStale(false);if(!r.library){setChoices({});setMethods({});}}catch{setError('Review is unavailable or inputs changed. Refresh the evidence before continuing. Nothing was approved.');setStale(true);setDecision(null);setMethods({});}finally{inFlight.current=false;setPending(false);}};
++ const submit=async(r:NativeReviewRequest,next:LibraryDecision|null,inherit=false)=>{if(inFlight.current)return;inFlight.current=true;setPending(true);setError('');try{const fresh=await request(rescan&&!inherit?{...r,...(r.rescanPolicy?{rescanPolicy:r.rescanPolicy}:result.settings&&result.settings.source!=='session'?{}:{rescanPolicy:rescan.policy})}:r);setResult(fresh);if(fresh.repeatability){setTolerance(String(fresh.repeatability.limitPercent));setReason(fresh.repeatability.policy.reason??'');}setDecision(next);setStale(false);if(!r.library){setChoices({});setMethods({});}}catch{setError('Review is unavailable or inputs changed. Refresh the evidence before continuing. Nothing was approved.');setStale(true);setDecision(null);setMethods({});}finally{inFlight.current=false;setPending(false);}};
+  const library=()=>{if(rescanHeld)return;const selected:ItemChoice[]=v.matching.rows.flatMap(row=>{const c=row.candidates.find(c=>c.eligible&&key(c.item)===choices[row.requirement.id]);return c?[{requirementId:row.requirement.id,libraryId:c.item.libraryId,itemId:c.item.itemId,libraryRevision:c.item.libraryRevision,itemRevision:c.item.itemRevision}]:[];});const d={context:v.context,choices:selected};setMethods({});void submit({library:d},d);};
+  const selectMethods=()=>{if(rescanHeld||!decision||!result.scenarios)return;void submit({library:decision,method:{scenarioFingerprint:result.scenarios.reviewFingerprint,choices:Object.entries(methods).filter(([,id])=>id).map(([requirementId,methodId])=>({requirementId,methodId}))}},decision);};
+  if(stale)return <section className="space-y-4 text-sm" aria-label="Unavailable Intelligence review"><QcNotice tone="danger" role="alert">{error}</QcNotice><p>Previous review details are hidden until current access and evidence are checked again.</p><QcButton variant="secondary" pending={pending} onClick={()=>void submit({},null)}>Refresh review</QcButton></section>;
+@@ -32,9 +33,9 @@
+   <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold">Intelligence review</h2><p>Measurement revision {v.measurement.revision} · {g.state} · {g.scaleStatus}</p></div><QcButton variant="secondary" pending={pending} onClick={()=>void submit({},null)}>Refresh review</QcButton></div>
+   {rescan&&<QcSurface className="p-4 space-y-3"><h3 className="font-semibold">Rescan repeatability — active tolerance {rescan.limitPercent}%</h3>
+   <div className="grid gap-3 sm:grid-cols-2"><QcField label="Rescan tolerance (%)" htmlFor={toleranceId} help="Recommended 1%; editable from 0 to 100 for this review."><QcInput id={toleranceId} type="number" min={0} max={100} step="any" value={tolerance} disabled={pending} onChange={e=>{setTolerance(e.target.value);setDecision(null);setMethods({});setChoices({});}}/></QcField><QcField label="Reason for tolerance change" htmlFor={reasonId} help="Required above 1%. This does not approve quantities."><QcInput id={reasonId} type="text" maxLength={500} value={reason} disabled={pending} onChange={e=>{setReason(e.target.value);setDecision(null);setMethods({});setChoices({});}}/></QcField></div>
+-  <div className="flex flex-wrap gap-2"><QcButton variant="primary" pending={pending} disabled={!policyValid||!policyDirty} onClick={()=>void submit({rescanPolicy:{limitPercent:limit,...(reason.trim()?{reason:reason.trim()}:{})}},null)}>Apply tolerance and recheck</QcButton><QcButton variant="secondary" pending={pending} disabled={rescan.limitPercent===1&&!rescan.policy.reason&&!policyDirty} onClick={()=>void submit({rescanPolicy:{limitPercent:1}},null)}>Reset to 1%</QcButton></div>
++  <div className="flex flex-wrap gap-2"><QcButton variant="primary" pending={pending} disabled={!policyValid||!policyDirty} onClick={()=>void submit({rescanPolicy:{limitPercent:limit,...(reason.trim()?{reason:reason.trim()}:{})}},null)}>Apply tolerance and recheck</QcButton><QcButton variant="secondary" pending={pending} disabled={rescan.limitPercent===1&&!rescan.policy.reason&&!policyDirty} onClick={()=>void submit({rescanPolicy:{limitPercent:1}},null)}>Reset to 1%</QcButton>{result.settings&&<QcButton variant="secondary" pending={pending} onClick={()=>void submit({},null,true)}>Use inherited setting</QcButton>}</div>
+   {policyDirty&&<p role="status">Apply the edited setting before selecting calculation alternatives. Previous selections are cleared.</p>}
+-  <p>Recommended 1% result: {rescan.defaultState}. Active setting: {rescan.limitPercent}%{rescan.policy.reason?` — ${rescan.policy.reason}`:''}. Session review only; no saved company preference.</p>
++  <p>Recommended 1% result: {rescan.defaultState}. Active setting: {rescan.limitPercent}%{rescan.policy.reason?` — ${rescan.policy.reason}`:''}. {result.settings?`Origin: ${result.settings.source}; inherited: ${result.settings.inheritedFrom} (${result.settings.inheritedPolicy.limitPercent}%). Session edits are not saved.`:'Session review only; no saved company preference.'}</p>
+   <QcNotice tone="warning">{rescan.state!=='within-tolerance'||!rescan.artifactBytesVerified?'Held: comparable scan evidence within the active tolerance and retained evidence files are required.':'Within the active numerical tolerance; retained artifact bytes verified. Scan independence, native source equivalence and accuracy still require verification.'}</QcNotice>
+   {rescan.limitPercent>1&&<QcNotice tone="warning">A relaxed tolerance is not the recommended 1% standard and does not waive any missing-feature, exact-count or source check.</QcNotice>}
+   <p>{rescan.scanCount} recorded scans · {rescan.comparisons} comparisons · counts must match exactly.</p>
+--- a/app/lib/intelligence/quantities/native-mount.ts
++++ b/app/lib/intelligence/quantities/native-mount.ts
+@@ -7,6 +7,7 @@
+ import {canonicalJson,digest} from '../policy/approval';
+ import {currentPhysicalRevision,startPhysicalLedger} from './physical-ledger';
+ import {assessRescans,noRescanEvidence,verifyRescanArtifacts,parseRescanPolicy,type RescanPolicy,type ArtifactReader,type RescanEvidence,type RescanReport} from './rescan-evidence';
++import {resolveReviewSettings,type ReviewSettings} from './review-settings';
+ import {buildRescanInvestigation} from './rescan-investigation';
+ import {parseWorkstationRequest} from './workstation-boundary';
+ import {runUnifiedReview,type ReviewInputs,type ReviewHost} from './unified-review';
+@@ -80,7 +81,7 @@
+  ensure(digest({geometry:current.geometry,rows:current.rows})===digest({geometry:replay.geometry,rows:replay.rows}),'physical reconstruction mismatch');
+  return {...inputs,packet:{scope,epoch:String(native.epoch),complete:true,rows:clone(native.catalog)}};
+ }
+-export type PilotPorts={authorize:()=>Promise<PilotActor>;readJob:(scope:QuoteScope)=>Promise<PilotJob>;readSnapshot:()=>Promise<Uint8Array>;readNative:(scope:QuoteScope)=>Promise<NativeSnapshot>;readArtifact?:ArtifactReader};
++export type PilotPorts={authorize:()=>Promise<PilotActor>;readJob:(scope:QuoteScope)=>Promise<PilotJob>;readSnapshot:()=>Promise<Uint8Array>;readNative:(scope:QuoteScope)=>Promise<NativeSnapshot>;readArtifact?:ArtifactReader;readSettings?:(scope:QuoteScope,userId:string)=>Promise<unknown>};
+ /** One in-flight pilot per process, including initial render. No cross-process
+  * promise; installer must use an isolated single instance and no concurrent edits. */
+ let busy=false;
+@@ -101,30 +102,36 @@
+ }
+ export type NativeReviewRequest=import('./unified-review').ReviewRequest & {rescanPolicy?:RescanPolicy};
+ export async function runAuthenticatedNativeReview(binding:PilotBinding,workspaceSlug:string,quoteId:string,ports:PilotPorts,payload:unknown,requireRescans=false){
+- const envelope=record(payload,'workstation request',['library','method','rescanPolicy']);const {rescanPolicy,...choices}=envelope;const policy=parseRescanPolicy(rescanPolicy);const request=parseWorkstationRequest(choices);const actor=await ports.authorize();const scope=assertPilotActor(binding,actor,workspaceSlug,quoteId);
++ const envelope=record(payload,'workstation request',['library','method','rescanPolicy']);const {rescanPolicy,...choices}=envelope;if(rescanPolicy!==undefined)parseRescanPolicy(rescanPolicy);const request=parseWorkstationRequest(choices);const actor=await ports.authorize();const scope=assertPilotActor(binding,actor,workspaceSlug,quoteId);
+  ensure(!busy,'native review already running');busy=true;
+  try{
+   const guard=async(s:JobScope)=>{ensure(sameScope(scope,parseScope(s)),'review scope');const fresh=await ports.authorize();assertPilotActor(binding,fresh,workspaceSlug,quoteId);ensure(fresh.permissionRevision===actor.permissionRevision,'permissions changed');assertPilotJob(scope,await ports.readJob(scope));};
+-  let captured:ReviewInputs|undefined;let repeatability:RescanReport=noRescanEvidence(policy);
++  let captured:ReviewInputs|undefined;let settings:ReviewSettings|undefined;let repeatability:RescanReport=noRescanEvidence();
+   const host:ReviewHost={assertAuthorized:guard,readStamp:async s=>{
+-   await guard(s);const reviewed=decodeReviewedSnapshot(await ports.readSnapshot(),binding.fileSha256);assertPilotJob(scope,await ports.readJob(scope),reviewed.quoteUpdatedAt);
++   await guard(s);const packet=ports.readSettings?await ports.readSettings(scope,actor.userId):undefined;
++   ensure(!ports.readSettings||packet!==undefined,'configured review settings unavailable');
++   const freshSettings=resolveReviewSettings(scope,actor.userId,packet,rescanPolicy);
++   if(settings)ensure(settings.fingerprint===freshSettings.fingerprint,'review settings changed');else settings=freshSettings;
++   const policy=settings.policy;
++   const reviewed=decodeReviewedSnapshot(await ports.readSnapshot(),binding.fileSha256);assertPilotJob(scope,await ports.readJob(scope),reviewed.quoteUpdatedAt);
+    const native=await ports.readNative(scope);const fingerprint=nativeFingerprint(native);
+    ensure(fingerprint===reviewed.nativeFingerprint,'reviewed native inventory changed');
+    // On first capture, independently re-run physical reconstruction and check setup.
+    // End capture rereads native state and file bytes; it does not reuse the cache.
+-   if(!captured){captured=validateReviewedInputs(scope,reviewed,native);
++   if(!captured){repeatability=noRescanEvidence(policy);captured=validateReviewedInputs(scope,reviewed,native);
+     if(reviewed.version===2)repeatability=assessRescans(scope,captured.ledger,captured.head,reviewed.rescanEvidence,policy);
+-    if(requireRescans||reviewed.version===2||rescanPolicy!==undefined)ensure(!request.library||repeatability.state==='within-tolerance','rescan gate held');
++    if(requireRescans||reviewed.version===2||rescanPolicy!==undefined||ports.readSettings)ensure(!request.library||repeatability.state==='within-tolerance','rescan gate held');
+    }
+    if(reviewed.version===2&&repeatability.state==='within-tolerance'){
+     if(ports.readArtifact)repeatability.artifactBytesVerified=await verifyRescanArtifacts(captured.ledger,reviewed.rescanEvidence,ports.readArtifact);
+     ensure(!request.library||repeatability.artifactBytesVerified,'rescan artifacts required');
+    }
+    assertPilotJob(scope,await ports.readJob(scope),reviewed.quoteUpdatedAt);await guard(s);
+-   return digest({scope,user:actor.userId,permissionRevision:actor.permissionRevision,file:binding.fileSha256,quote:reviewed.quoteUpdatedAt,native:fingerprint,rescanPolicy:policy});
++   return digest({scope,user:actor.userId,permissionRevision:actor.permissionRevision,file:binding.fileSha256,quote:reviewed.quoteUpdatedAt,native:fingerprint,rescanPolicy:policy,settings:freshSettings.fingerprint});
+   },readInputs:async s=>{await guard(s);ensure(captured,'snapshot not captured');return clone(captured);}};
+   const review=await runUnifiedReview(scope,host,request);
+   ensure(captured,'snapshot not captured');
+-  return {...review,repeatability,investigation:buildRescanInvestigation(scope,captured.ledger,captured.head,repeatability)};
++  ensure(settings,'settings not captured');
++  return {...review,repeatability,settings,investigation:buildRescanInvestigation(scope,captured.ledger,captured.head,repeatability)};
+  }finally{busy=false;}
+ }
+--- a/app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts
++++ b/app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts
+@@ -1,4 +1,5 @@
+ import 'server-only';
++import {createHash} from 'node:crypto';
+ import {open} from 'node:fs/promises';
+ import {constants} from 'node:fs';
+ import {isAbsolute} from 'node:path';
+@@ -51,7 +52,12 @@
+  const ports:PilotPorts={
+   authorize,
+   readJob:async s=>{const {data,error}=await client.from('quotes').select('id,company_id,status,updated_at,measurement_system').eq('id',s.quoteId).eq('company_id',s.companyId).maybeSingle();ensure(!error&&data,'authorized quote required');return {id:data.id,companyId:data.company_id,status:data.status,updatedAt:data.updated_at,measurementSystem:data.measurement_system} satisfies PilotJob;},
+-  readSnapshot:readPrivateSnapshot,readArtifact:(hash,max)=>readPrivateEvidenceArtifact(process.env.QC_INTELLIGENCE_EVIDENCE_DIR,hash,max),
++  readSnapshot:readPrivateSnapshot,
++  ...(process.env.QC_INTELLIGENCE_SETTINGS_SHA256||process.env.QC_INTELLIGENCE_SETTINGS_DIR?{readSettings:async()=>{
++   const expected=process.env.QC_INTELLIGENCE_SETTINGS_SHA256;ensure(expected&&/^[a-f0-9]{64}$/.test(expected),'settings identity');
++   const bytes=await readPrivateEvidenceArtifact(process.env.QC_INTELLIGENCE_SETTINGS_DIR,expected,65536);
++   ensure(createHash('sha256').update(bytes).digest('hex')===expected,'settings hash mismatch');return JSON.parse(Buffer.from(bytes).toString('utf8'));
++  }}:{}),readArtifact:(hash,max)=>readPrivateEvidenceArtifact(process.env.QC_INTELLIGENCE_EVIDENCE_DIR,hash,max),
+   readNative:async s=>{const a=await authorize();const epoch=await readWorkflowEpoch(db,s.companyId);const [catalog,inventory]=await Promise.all([readAssistantLibraryCatalog(db,a),readInventory(db,s.companyId)]);ensure(await readWorkflowEpoch(db,s.companyId)===epoch,'native workflow changed');await authorize();return {epoch,catalog,inventory} satisfies NativeSnapshot;},
+  };
+  return {binding,ports};
+--- /dev/null
++++ b/app/lib/intelligence/quantities/review-settings.ts
+@@ -0,0 +1,22 @@
++/** B374: trusted, read-only settings hierarchy. No browser-supplied company/user/project layers. */
++import {ensure,record,id,integer} from '../contracts/validation';
++import {parseScope,sameScope,type JobScope} from '../contracts/evidence';
++import {digest} from '../policy/approval';
++import {parseRescanPolicy,type RescanPolicy} from './rescan-evidence';
++export type SettingsLayer={revision:number;rescanPolicy:RescanPolicy};
++export type SettingsPacket={version:1;scope:JobScope;userId:string;company?:SettingsLayer;user?:SettingsLayer;project?:SettingsLayer};
++export type ReviewSettings=ReturnType<typeof resolveReviewSettings>;
++export function resolveReviewSettings(scope:JobScope,userId:string,raw:unknown,session:unknown=undefined){
++ const s=parseScope(scope);id(userId,'settings actor');
++ const layers:SettingsPacket={version:1,scope:s,userId};
++ if(raw!==undefined){const p=record(raw,'settings packet',['version','scope','userId','company','user','project']);
++  ensure(p.version===1&&sameScope(s,parseScope(p.scope))&&p.userId===userId,'settings scope/actor');
++  for(const k of ['company','user','project'] as const){if(p[k]!==undefined){const l=record(p[k],k+' settings',['revision','rescanPolicy']);ensure(l.rescanPolicy!==undefined,'missing layer policy');layers[k]={revision:integer(l.revision,k+' revision',1),rescanPolicy:parseRescanPolicy(l.rescanPolicy)};}}
++ }
++ const inheritedFrom=layers.project?'project':layers.user?'user':layers.company?'company':'recommended';
++ const inheritedPolicy=inheritedFrom==='recommended'?parseRescanPolicy():layers[inheritedFrom]!.rescanPolicy;
++ const policy=session===undefined?inheritedPolicy:parseRescanPolicy(session);
++ const source=session===undefined?inheritedFrom:'session';
++ const result={source,inheritedFrom,inheritedPolicy,policy,layerRevisions:{company:layers.company?.revision??null,user:layers.user?.revision??null,project:layers.project?.revision??null},settingsFingerprint:digest(layers),persistentWriteAuthorized:false as const};
++ return {...result,fingerprint:digest(result)};
++}
+--- /dev/null
++++ b/app/lib/intelligence/quantities/targeted-reread.ts
+@@ -0,0 +1,59 @@
++/** B374 operator-only execution of a source-linked dimension/pitch text reread.
++ * Trusted host supplies the authoritative report, ledger, reviewed box and PDF
++ * reader. Not browser input, source association approval or independent scan. */
++import {createHash} from 'node:crypto';
++import {ensure,record,finite,text,hash,id,integer} from '../contracts/validation';
++import {parseScope,sameScope,MAX_SOURCE_BYTES,type JobScope} from '../contracts/evidence';
++import {digest,canonicalJson} from '../policy/approval';
++import {verifyPhysicalLedger,type PhysicalLedger} from './physical-ledger';
++import {buildRescanInvestigation} from './rescan-investigation';
++import {compareRescanValues,parseRescanPolicy,type RescanReport} from './rescan-evidence';
++import {parseDistanceSuggestion,UNIT_TO_METERS} from '../../takeoff/calibrationCandidates';
++export type Region=[number,number,number,number];
++export type RegisteredReread={version:1;scope:JobScope;head:string;planFingerprint:string;taskKind:'verify-calibration'|'verify-pitch'|'check-absolute-accuracy';feature:string;sourceId:string;sourceRevision:string;documentHash:string;pageIndex:number;locator:string;box:Region;registrationReason:string};
++export type RegionReader=(bytes:Uint8Array,pageIndex:number,box:Region)=>Promise<{extractor:string;lines:string[];partial:boolean}>;
++export type RereadPorts={readDocument:(sha256:string,maxBytes:number)=>Promise<Uint8Array>;readRegion:RegionReader};
++const sha=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex');
++const clone=<T>(v:T):T=>JSON.parse(canonicalJson(v));
++function parseRegistration(v:unknown):RegisteredReread{
++ const r=record(v,'reread registration',['version','scope','head','planFingerprint','taskKind','feature','sourceId','sourceRevision','documentHash','pageIndex','locator','box','registrationReason']);
++ ensure(r.version===1&&['verify-calibration','verify-pitch','check-absolute-accuracy'].includes(String(r.taskKind)),'reread task kind');
++ ensure(Array.isArray(r.box)&&r.box.length===4,'reread box');const box=r.box.map(x=>finite(x,'normalized box',0,1)) as Region;
++ ensure(box[0]<box[2]&&box[1]<box[3]&&(box[2]-box[0])*(box[3]-box[1])<=.25,'bounded reread box');
++ return {version:1,scope:parseScope(r.scope),head:hash(r.head,'reread head'),planFingerprint:hash(r.planFingerprint,'investigation fingerprint'),taskKind:r.taskKind as RegisteredReread['taskKind'],feature:text(r.feature,'reread feature',256),sourceId:id(r.sourceId,'reread source'),sourceRevision:text(r.sourceRevision,'source revision',256),documentHash:hash(r.documentHash,'document hash'),pageIndex:integer(r.pageIndex,'page index',0,9999),locator:text(r.locator,'source locator',256),box,registrationReason:text(r.registrationReason,'registration reason',500)};
++}
++export async function executeRegisteredReread(scope:JobScope,ledger:PhysicalLedger,head:string,report:RescanReport,raw:unknown,ports:RereadPorts){
++ // Copy the review context before asynchronous I/O; caller must check its live head
++ // again before attaching the detached attempt to a current native review.
++ const r=parseRegistration(raw),s=parseScope(scope);verifyPhysicalLedger(ledger,s,head);
++ const plan=buildRescanInvestigation(s,ledger,head,report);ensure(sameScope(r.scope,s)&&r.head===head&&r.planFingerprint===plan.fingerprint,'stale or unrelated reread registration');
++ const task=plan.tasks.find(t=>t.kind===r.taskKind&&t.feature===(r.taskKind==='check-absolute-accuracy'?'roof':r.feature));ensure(task,'reread task not in authoritative plan');
++ if(r.taskKind!=='check-absolute-accuracy')ensure(task.targets.some(t=>t.sourceId===r.sourceId&&t.locator===r.locator),'reread task locator');
++ const current=ledger.revisions.at(-1)!,source=current.binding.sources.find(x=>x.id===r.sourceId);
++ ensure(source&&source.documentHash===r.documentHash&&source.revision===r.sourceRevision&&source.pageIndex===r.pageIndex,'reread document identity');
++ let unit:'m'|'deg',prior:number|null;
++ if(r.feature.startsWith('dimension:')){const d=current.input.dimensions.find(d=>'dimension:'+d.id===r.feature);ensure(d&&d.cite.sourceId===r.sourceId&&d.cite.locator===r.locator,'dimension source locator');unit='m';const p=parseDistanceSuggestion(d.text,d.unitNote??null);prior=p?p.distance*UNIT_TO_METERS[p.unit]:null;}
++ else if(r.feature.startsWith('face:')&&r.feature.endsWith(':pitch')){const f=current.input.faces.find(f=>'face:'+f.id+':pitch'===r.feature);ensure(f?.pitchEvidence&&f.pitchEvidence.sourceId===r.sourceId&&f.pitchEvidence.locator===r.locator,'pitch source locator');unit='deg';prior=f.pitchDeg??null;}
++ else if(r.feature.startsWith('pitch-check:')){const p=current.input.pitchChecks?.find(p=>'pitch-check:'+p.id===r.feature);ensure(p&&p.cite.sourceId===r.sourceId&&p.cite.locator===r.locator,'pitch check source locator');unit='deg';prior=p.degrees;}
++ else throw Error('Unsupported targeted reread feature');
++ if(prior!==null&&(!Number.isFinite(prior)||prior<0||prior>1e12))prior=null;
++ const policy=parseRescanPolicy(report.policy),registration=clone(r);let sourceVerified=false,extractor:string|null=null,lines:string[]=[],value:number|null=null,reason='source-unavailable';
++ try{
++  const bytes=new Uint8Array(await ports.readDocument(r.documentHash,MAX_SOURCE_BYTES));
++  ensure(bytes.length>0&&bytes.length<=MAX_SOURCE_BYTES&&sha(bytes)===r.documentHash,'source bytes mismatch');sourceVerified=true;
++  reason='extraction-unavailable';const result=await ports.readRegion(bytes,r.pageIndex,[...r.box]);
++  ensure(sha(bytes)===r.documentHash,'extractor mutated source');
++  const parsed=record(result,'region result',['extractor','lines','partial']);extractor=text(parsed.extractor,'extractor',128);
++  ensure(typeof parsed.partial==='boolean'&&Array.isArray(parsed.lines)&&parsed.lines.length<=100,'bounded extracted lines');
++  lines=parsed.lines.map(x=>text(x,'raw extracted line',512));
++  if(parsed.partial)reason='partial-region-text';else if(lines.length!==1)reason=lines.length?'ambiguous-region-text':'no-region-text';else{
++   const rawText=lines[0].trim();
++   if(unit==='m'){const p=parseDistanceSuggestion(rawText,null);if(p&&Number.isFinite(p.distance)&&p.distance>0)value=p.distance*UNIT_TO_METERS[p.unit];}
++   else {const m=rawText.match(/^(?:Roof Pitch to be )?(\d+(?:\.\d+)?)\s*°$/i);if(m&&Number(m[1])<85)value=Number(m[1]);}
++   if(value===null||!Number.isFinite(value)||value>1e12){value=null;reason='unparsed-or-unsupported-unit';}else reason='candidate-only';
++  }
++ }catch{value=null;if(!sourceVerified)reason='source-unavailable-or-hash-mismatch';else reason='extraction-unavailable-or-invalid';}
++ const comparable=value!==null&&prior!==null&&Number.isFinite(prior)&&prior>=0;
++ const result={version:1 as const,registration,policy,sourceVerified,extractor,lines,value,unit,prior,comparison:comparable?compareRescanValues(prior!,value!,unit,policy.limitPercent):null,state:value===null?'held' as const:'candidate' as const,reason,independentScanVerified:false as const,associationVerified:false as const,quantityApproved:false as const,writeAuthorized:false as const,pricingAuthorized:false as const,modelCalls:0 as const};
++ return {...result,fingerprint:digest(result)};
++}
+--- /dev/null
++++ b/scripts/intelligence-pilot/read-reread-region.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python3
++"""Trusted offline extractor for B374. Reads PDF bytes on stdin, emits only the
++registered normalized unrotated page region. No OCR, guessed unit, network or writes."""
++import sys, json, math
++import fitz
++MAX=50*1024*1024
++page_index=int(sys.argv[1]); box=json.loads(sys.argv[2])
++assert len(box)==4 and all(type(x) in (float,int) and math.isfinite(x) and 0<=x<=1 for x in box)
++assert box[0]<box[2] and box[1]<box[3] and (box[2]-box[0])*(box[3]-box[1])<=.25
++raw=sys.stdin.buffer.read(MAX+1); assert 0<len(raw)<=MAX
++with fitz.open(stream=raw,filetype='pdf') as doc:
++ assert not doc.needs_pass and 0<=page_index<len(doc)
++ p=doc[page_index]; assert p.rotation==0 and p.rect.x0==0 and p.rect.y0==0
++ assert 0<p.rect.width<=20000 and 0<p.rect.height<=20000
++ crop=fitz.Rect(box[0]*p.rect.width,box[1]*p.rect.height,box[2]*p.rect.width,box[3]*p.rect.height)
++ # Inspect full-page text spans then require whole spans in the registered box.
++ # Partial overlap is a hold, not permission to trim a digit or a unit.
++ lines=[]; partial=False; seen=0
++ for block in p.get_text('dict',flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)['blocks']:
++  for line in block.get('lines',[]):
++   selected=[]
++   for span in line.get('spans',[]):
++    seen+=1; assert seen<=100000
++    if not span['text'].strip(): continue
++    rect=fitz.Rect(span['bbox'])
++    if not rect.intersects(crop): continue
++    if not crop.contains(rect): partial=True; continue
++    selected.append(span['text'])
++   if selected:
++    # If other text on the same source line is not in the crop, hold rather than
++    # constructing a new numerical label from a fragment of a sentence.
++    if len(selected)!=sum(bool(s['text'].strip()) for s in line.get('spans',[])): partial=True
++    lines.append(''.join(selected)); assert len(lines)<=100 and len(lines[-1])<=512
++ print(json.dumps({'extractor':'PyMuPDF '+fitz.VersionBind,'lines':lines,'partial':partial},ensure_ascii=False))
+--- /dev/null
++++ b/scripts/intelligence-pilot/reread-region.cjs
+@@ -0,0 +1,10 @@
++// Operator-only harness: run against compiled B374 core and privately reviewed JSON.
++// No live app authentication. Source bytes must be in a private hash-named directory.
++const fs=require('node:fs/promises'),path=require('node:path'),{spawnSync}=require('node:child_process');
++const [compiled,input,sourceRoot,out]=process.argv.slice(2);
++if(!compiled||!input||!sourceRoot||!out)throw Error('Usage: node reread-region.cjs COMPILED INPUT_JSON PRIVATE_HASH_DIRECTORY OUTPUT_JSON');
++const core=path.resolve(compiled,'app/lib/intelligence/quantities');
++const {executeRegisteredReread}=require(path.join(core,'targeted-reread.js'));
++const {readPrivateEvidenceArtifact}=require(path.join(core,'private-evidence-files.js'));
++const reader=async(bytes,pageIndex,box)=>{const r=spawnSync('python3',[path.join(__dirname,'read-reread-region.py'),String(pageIndex),JSON.stringify(box)],{input:bytes,encoding:'utf8',timeout:15000,maxBuffer:128*1024});if(r.status!==0||r.error)throw Error('bounded region extraction failed');return JSON.parse(r.stdout);};
++(async()=>{const f=JSON.parse(await fs.readFile(input,'utf8'));const result=await executeRegisteredReread(f.scope,f.ledger,f.head,f.report,f.registration,{readDocument:(hash,max)=>readPrivateEvidenceArtifact(path.resolve(sourceRoot),hash,max),readRegion:reader});await fs.writeFile(out,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});console.log(result.state,result.reason);})().catch(e=>{console.error(e.message);process.exitCode=1;});
+--- /dev/null
++++ b/scripts/intelligence-pilot/test-reread-regions.cjs
+@@ -0,0 +1,26 @@
++// Actual generated PDF -> private hash file -> operator CLI -> native parser.
++// No mock text reader in this oracle. Optional local PyMuPDF research dependency.
++const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict'),{spawnSync}=require('node:child_process'),{createHash}=require('node:crypto');
++const root=path.resolve(process.argv[2]),q=path.join(root,'app/lib/intelligence/quantities');
++const {setup}=require(path.join(root,'tests/convergence/r65b37-fixture.js'));
++const {startPhysicalLedger}=require(path.join(q,'physical-ledger.js'));
++const {noRescanEvidence}=require(path.join(q,'rescan-evidence.js'));
++const {buildRescanInvestigation}=require(path.join(q,'rescan-investigation.js'));
++const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'qc-reread-'));let passed=0;
++try{
++ const pdf=path.join(tmp,'fixture.pdf');const create=spawnSync('python3',['-c',`import fitz,sys\nd=fitz.open(); p=d.new_page(width=400,height=400)\nfor x,y,s in [(40,50,'2 m'),(40,100,'2.20 m'),(40,150,'2000'),(40,200,'2 m'),(40,220,'3 m')]: p.insert_text((x,y),s,fontsize=12)\np=d.new_page(width=400,height=400); p.insert_text((40,50),'8000 mm'); p.set_rotation(90)\nd.save(sys.argv[1])`,pdf],{encoding:'utf8'});assert.equal(create.status,0,create.stderr);
++ const bytes=fs.readFileSync(pdf),sha=createHash('sha256').update(bytes).digest('hex');fs.copyFileSync(pdf,path.join(tmp,sha));
++ const old=setup().inputs.ledger.revisions[0],b=structuredClone(old.binding),i=structuredClone(old.input);for(const s of b.sources)s.documentHash=sha;i.sources=structuredClone(b.sources);
++ const ledger=startPhysicalLedger(old.scope,b,i,old.rawReadings),head=ledger.head,report=noRescanEvidence(),plan=buildRescanInvestigation(old.scope,ledger,head,report);
++ const cases=[
++  ['agree','x01',[35,35,80,55],'candidate',2,true],
++  ['disagree','x01',[35,85,95,105],'candidate',2.2,false],
++  ['bare','x01',[35,135,95,155],'held',null,null],
++  ['multiple','x01',[35,185,95,225],'held',null,null],
++  ['partial','x01',[42,85,95,105],'held',null,null],
++  ['empty','x01',[200,250,260,280],'held',null,null],
++  ['rotated','overall',[35,35,110,55],'held',null,null],
++ ];
++ for(const [name,dim,box,state,value,within] of cases){const d=i.dimensions.find(x=>x.id===dim),src=b.sources.find(x=>x.id===d.cite.sourceId),registration={version:1,scope:old.scope,head,planFingerprint:plan.fingerprint,taskKind:'check-absolute-accuracy',feature:'dimension:'+dim,sourceId:src.id,sourceRevision:src.revision,documentHash:src.documentHash,pageIndex:src.pageIndex,locator:d.cite.locator,box:box.map(x=>x/400),registrationReason:'independent synthetic registered region'};const input=path.join(tmp,name+'.json'),out=path.join(tmp,name+'-result.json');fs.writeFileSync(input,JSON.stringify({scope:old.scope,ledger,head,report,registration}));const cli=spawnSync(process.execPath,[path.join(__dirname,'reread-region.cjs'),root,input,tmp,out],{encoding:'utf8'});assert.equal(cli.status,0,cli.stderr);const result=JSON.parse(fs.readFileSync(out));assert.equal(result.state,state,name);assert.equal(result.value,value,name);assert.equal(result.comparison?.within??null,within,name);assert.equal(result.sourceVerified,true);assert.equal(result.quantityApproved,false);assert.equal(result.writeAuthorized,false);assert.equal(result.independentScanVerified,false);console.log(name,result.state,result.reason);passed++;}
++ console.log(`Actual generated PDF region oracle: ${passed}/${cases.length} passed`);
++}finally{fs.rmSync(tmp,{recursive:true,force:true});}
+--- /dev/null
++++ b/tests/convergence/r65b374-settings-reread.test.ts
+@@ -0,0 +1,57 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {createHash} from 'node:crypto';
++import {setup} from './r65b37-fixture';
++import {digest} from '../../app/lib/intelligence/policy/approval';
++import {resolveReviewSettings,type SettingsPacket} from '../../app/lib/intelligence/quantities/review-settings';
++import {runAuthenticatedNativeReview,nativeFingerprint,type PilotPorts,type NativeSnapshot,type ReviewedSnapshot,type QuoteScope} from '../../app/lib/intelligence/quantities/native-mount';
++import {startPhysicalLedger,revisePhysicalLedger,type PhysicalLedger} from '../../app/lib/intelligence/quantities/physical-ledger';
++import {noRescanEvidence,assessRescans,type RescanEvidence} from '../../app/lib/intelligence/quantities/rescan-evidence';
++import {buildRescanInvestigation} from '../../app/lib/intelligence/quantities/rescan-investigation';
++import {executeRegisteredReread,type RegisteredReread,type RereadPorts} from '../../app/lib/intelligence/quantities/targeted-reread';
++const fixture=()=>structuredClone(setup().inputs),scope=fixture().scope as QuoteScope,actor='pilot';
++const policy=(limitPercent:number)=>({limitPercent,...(limitPercent>1?{reason:'operator rationale'}:{})});
++const layer=(limitPercent:number,revision=1)=>({revision,rescanPolicy:policy(limitPercent)});
++const packet=(p:Partial<SettingsPacket>={}):SettingsPacket=>({version:1,scope,userId:actor,...p});
++const sha=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex');
++function mount(readSettings?:PilotPorts['readSettings']){
++ const {packet:oldPacket,...inputs}=fixture(),updatedAt='2026-11-29T10:00:00Z';
++ const native:NativeSnapshot={epoch:1,catalog:oldPacket.rows,inventory:inputs.setup.items.map(s=>({libraryId:s.name.libraryId,itemId:s.name.itemId,libraryName:s.name.libraryName,itemName:s.name.itemName,libraryRevision:updatedAt,itemRevision:updatedAt,libraryCallName:null,itemCallName:null,unitSystem:'metric',measurementType:'area',quantitySettingsHash:digest('fixture')}))};
++ const snapshot:ReviewedSnapshot={version:1,quoteUpdatedAt:updatedAt,nativeFingerprint:nativeFingerprint(native),inputs};
++ const bytes=Buffer.from(JSON.stringify(snapshot)),binding={companyId:scope.companyId,userId:actor,workspaceSlug:'isolated',quoteId:scope.quoteId,fileSha256:sha(bytes)};
++ const ports:PilotPorts={authorize:async()=>({...binding,permissionRevision:1}),readJob:async()=>({id:scope.quoteId,companyId:scope.companyId,status:'draft',updatedAt,measurementSystem:'metric'}),readNative:async()=>native,readSnapshot:async()=>bytes,...(readSettings?{readSettings}:{})};
++ return {run:(payload:unknown={})=>runAuthenticatedNativeReview(binding,binding.workspaceSlug,binding.quoteId,ports,payload,true),ports,snapshot};
++}
++test('recommended default remains 1 percent with no configured layers',()=>{const r=resolveReviewSettings(scope,actor,undefined);assert.equal(r.source,'recommended');assert.deepEqual(r.policy,{limitPercent:1});assert.deepEqual(r.layerRevisions,{company:null,user:null,project:null});assert.equal(r.persistentWriteAuthorized,false);});
++test('company then user then project then session precedence including zero',()=>{const company=layer(.8),user=layer(.25),project=layer(0);for(const [p,from,val] of [[{company},'company',.8],[{company,user},'user',.25],[{company,user,project},'project',0]] as const){const a=resolveReviewSettings(scope,actor,packet(p));assert.equal(a.source,from);assert.equal(a.policy.limitPercent,val);}const r=resolveReviewSettings(scope,actor,packet({company,user,project}),policy(2));assert.equal(r.source,'session');assert.equal(r.inheritedFrom,'project');assert.equal(r.inheritedPolicy.limitPercent,0);assert.equal(r.policy.limitPercent,2);});
++test('session equal to inherited numeric value is still explicitly different provenance',()=>{const p=packet({company:layer(1)}),a=resolveReviewSettings(scope,actor,p),b=resolveReviewSettings(scope,actor,p,policy(1));assert.notEqual(a.fingerprint,b.fingerprint);assert.equal(a.settingsFingerprint,b.settingsFingerprint);assert.equal(b.source,'session');});
++test('layer revisions invalidate context even for unchanged winning value',()=>{const a=resolveReviewSettings(scope,actor,packet({company:layer(.8),project:layer(.5)})),b=resolveReviewSettings(scope,actor,packet({company:layer(.8,2),project:layer(.5)}));assert.notEqual(a.fingerprint,b.fingerprint);assert.equal(a.policy.limitPercent,b.policy.limitPercent);});
++test('settings reject wrong tenant, job, actor and hidden fields',()=>{for(const p of [packet({scope:{...scope,companyId:'another'}}),packet({scope:{...scope,quoteId:'another'}}),packet({userId:'someone'}),{...packet(),quantityApproved:true},{...packet(),version:2},{...packet(),company:{...layer(1),writeAuthorized:true}}])assert.throws(()=>resolveReviewSettings(scope,actor,p));});
++test('invalid lower-priority values cannot hide behind valid override',()=>{for(const bad of [{revision:0,rescanPolicy:policy(1)},{revision:1,rescanPolicy:{limitPercent:2}},{revision:1,rescanPolicy:{limitPercent:'1'}},{revision:1},{revision:1,rescanPolicy:null}])assert.throws(()=>resolveReviewSettings(scope,actor,{...packet({project:layer(.5)}),company:bad},policy(1)));});
++test('resolve does not mutate packet and normalizes reasons deterministically',()=>{const p=packet({company:{revision:2,rescanPolicy:{limitPercent:2,reason:'  evidence reason  '}}}),before=JSON.stringify(p),a=resolveReviewSettings(scope,actor,p),b=resolveReviewSettings(scope,actor,p);assert.equal(a.policy.reason,'evidence reason');assert.deepEqual(a,b);assert.equal(JSON.stringify(p),before);});
++test('native initial request inherits, explicit session applies, omission resets inherited',async()=>{const f=mount(async()=>packet({company:layer(.8),project:layer(.5)})),a=await f.run(),b=await f.run({rescanPolicy:policy(2)}),c=await f.run();assert.equal(a.repeatability.limitPercent,.5);assert.equal(b.repeatability.limitPercent,2);assert.equal(b.settings.source,'session');assert.equal(c.settings.source,'project');assert.equal(c.view.context,a.view.context);assert.notEqual(a.view.context,b.view.context);assert.equal(b.writeAuthorized,false);assert.equal(b.pricingAuthorized,false);assert.equal(b.repeatability.state,'not-assessed');});
++test('settings revisions are checked again during a single native review',async()=>{let reads=0;const f=mount(async()=>packet({company:layer(.5,++reads)}));await assert.rejects(f.run(),/review settings changed/);assert.ok(reads>=2);});
++test('configured settings source unavailable must fail closed',async()=>{await assert.rejects(mount(async()=>undefined).run(),/configured review settings unavailable/);await assert.rejects(mount(async()=>{throw Error('settings unavailable');}).run(),/settings unavailable/);});
++test('settings port is not accessed for a rejected actor',async()=>{let reads=0;const f=mount(async()=>{reads++;return packet();});const old=f.ports.authorize;f.ports.authorize=async()=>({...await old(),userId:'wrong'});await assert.rejects(f.run(),/pilot admission/);assert.equal(reads,0);});
++test('native request rejects injected higher-scope layers',async()=>{const f=mount();await assert.rejects(f.run({company:layer(.5)}));await assert.rejects(f.run({settings:packet()}));});
++test('configured settings do not bypass mandatory evidence gate',async()=>{const f=mount(async()=>packet({project:layer(100)})),a=await f.run();assert.equal(a.repeatability.state,'not-assessed');assert.equal(a.repeatability.limitPercent,100);await assert.rejects(f.run({library:{context:a.view.context,choices:[]}}),/rescan gate held/);});
++const bytes=Buffer.from('private test source bytes');
++function readFixture(feature='dimension:x01',mutate?: (l:PhysicalLedger)=>PhysicalLedger){
++ const old=fixture().ledger.revisions[0],b=structuredClone(old.binding),i=structuredClone(old.input);for(const s of b.sources)s.documentHash=sha(bytes);i.sources=structuredClone(b.sources);let ledger=startPhysicalLedger(scope,b,i,old.rawReadings);if(mutate)ledger=mutate(ledger);
++ const report=noRescanEvidence(policy(1)),plan=buildRescanInvestigation(scope,ledger,ledger.head,report);const current=ledger.revisions.at(-1)!;
++ const d=feature.startsWith('dimension:')?current.input.dimensions.find(x=>'dimension:'+x.id===feature)!.cite:current.input.faces.find(x=>'face:'+x.id+':pitch'===feature)!.pitchEvidence!;
++ const source=current.binding.sources.find(x=>x.id===d.sourceId)!;
++ const registration:RegisteredReread={version:1,scope,head:ledger.head,planFingerprint:plan.fingerprint,taskKind:'check-absolute-accuracy',feature,sourceId:source.id,sourceRevision:source.revision,documentHash:source.documentHash,pageIndex:source.pageIndex,locator:d.locator,box:[.1,.1,.2,.2],registrationReason:'operator independently registered source box'};
++ let calls=0,reads=0;const ports:RereadPorts={readDocument:async(h,max)=>{reads++;assert.equal(h,sha(bytes));assert.ok(max>=bytes.length);return bytes;},readRegion:async(b,p,box)=>{calls++;assert.deepEqual(Buffer.from(b),bytes);assert.equal(p,registration.pageIndex);assert.deepEqual(box,registration.box);return {extractor:'fixture',lines:['2 m'],partial:false};}};
++ return {ledger,report,plan,registration,ports,calls:()=>calls,reads:()=>reads,run:(r:unknown=registration)=>executeRegisteredReread(scope,ledger,ledger.head,report,r,ports)};
++}
++test('targeted explicit-unit reread compares candidate with original and preserves ledger',async()=>{const f=readFixture(),before=JSON.stringify(f.ledger),r=await f.run();assert.equal(r.state,'candidate');assert.equal(r.value,2);assert.equal(r.prior,2);assert.equal(r.comparison?.within,true);assert.equal(r.sourceVerified,true);assert.equal(r.associationVerified,false);assert.equal(r.independentScanVerified,false);assert.equal(r.quantityApproved,false);assert.equal(r.pricingAuthorized,false);assert.equal(r.writeAuthorized,false);assert.equal(r.modelCalls,0);assert.equal(JSON.stringify(f.ledger),before);assert.equal(f.calls(),1);});
++test('targeted discrepancy preserves disagreement rather than adjusting new reading',async()=>{const f=readFixture();f.ports.readRegion=async()=>({extractor:'fixture',lines:['2.10 m'],partial:false});const r=await f.run();assert.equal(r.value,2.1);assert.equal(r.prior,2);assert.equal(r.comparison?.within,false);assert.equal(r.state,'candidate');});
++test('native unit conversion supports explicit millimetres and imperial',async()=>{const f=readFixture();for(const [label,value] of [['2000 mm',2],['2 ft',.6096],['200 cm',2]] as const){f.ports.readRegion=async()=>({extractor:'fixture',lines:[label],partial:false});assert.equal((await f.run()).value,value);}});
++test('bare numbers, ambiguous grouping, compound notes and non-finite labels hold',async()=>{const f=readFixture();for(const raw of ['2000','2,000','2 m plus allowance','0 m','9'.repeat(310)+' m']){f.ports.readRegion=async()=>({extractor:'fixture',lines:[raw],partial:false});const r=await f.run();assert.equal(r.state,'held');assert.equal(r.value,null);assert.equal(r.comparison,null);}});
++test('partial, empty, ambiguous and invalid extraction cannot become numeric candidate',async()=>{const f=readFixture();for(const x of [{lines:['2 m'],partial:true},{lines:[],partial:false},{lines:['2 m','2 m'],partial:false},{lines:['2 m','3 m'],partial:false},{lines:['2 m'],partial:'no'},{lines:Array(101).fill('2 m'),partial:false}]){f.ports.readRegion=async()=>({extractor:'fixture',...x} as never);assert.equal((await f.run()).state,'held');}});
++test('document hash mismatch, missing bytes or extraction error held without fallback',async()=>{const f=readFixture();f.ports.readDocument=async()=>Buffer.from('wrong');const r=await f.run();assert.equal(r.sourceVerified,false);assert.equal(f.calls(),0);assert.equal(r.state,'held');f.ports.readDocument=async()=>{throw Error('gone');};assert.equal((await f.run()).state,'held');f.ports.readDocument=async()=>bytes;f.ports.readRegion=async()=>{throw Error('no parser');};const q=await f.run();assert.equal(q.sourceVerified,true);assert.equal(q.state,'held');});
++test('extractor mutating bytes holds; original caller buffer preserved',async()=>{const f=readFixture();f.ports.readRegion=async b=>{b[0]=0;return {extractor:'fixture',lines:['2 m'],partial:false};};assert.equal((await f.run()).state,'held');assert.equal(bytes.toString(),'private test source bytes');});
++test('stale, unscoped, wrong page, wrong locator or oversized crop rejected before I/O',async()=>{const f=readFixture(),r=f.registration;for(const bad of [{...r,head:'0'.repeat(64)},{...r,planFingerprint:'0'.repeat(64)},{...r,scope:{...scope,quoteId:'different'}},{...r,sourceRevision:'stale'},{...r,documentHash:'0'.repeat(64)},{...r,pageIndex:99},{...r,locator:'wrong'},{...r,box:[0,0,1,1]},{...r,box:[.2,.2,.1,.1]},{...r,feature:'dimension:not-found'},{...r,taskKind:'verify-calibration'},{...r,quantityApproved:true}])await assert.rejects(f.run(bad));assert.equal(f.reads(),0);});
++test('explicit pitch source note reread compares in degrees only',async()=>{const f=readFixture('face:north:pitch');for(const v of ['25°','Roof Pitch to be 25°']){f.ports.readRegion=async()=>({extractor:'fixture',lines:[v],partial:false});const r=await f.run();assert.equal(r.unit,'deg');assert.equal(r.value,25);assert.equal(r.comparison?.within,false);}for(const v of ['25','25%','85°','Pitch could be 25°']){f.ports.readRegion=async()=>({extractor:'fixture',lines:[v],partial:false});assert.equal((await f.run()).state,'held');}});
++test('investigation task execution binds to current matching source, not prior unrelated target',async()=>{const f=readFixture('dimension:x01',l=>{const r=structuredClone(l.revisions[0]);r.input.dimensions[0].text='2.2 m';return revisePhysicalLedger(l,l.scope,l.head,r.binding,r.input,'rescan',r.rawReadings);});const receipts:RescanEvidence={version:1,scans:f.ledger.revisions.map((r,i)=>({scanId:'scan-'+i,head:r.fingerprint,captureSha256:digest(['c',i]),attachmentId:'attachment',attachmentRevision:r.binding.sources[0].revision,attachmentSha256:r.binding.sources[0].documentHash,takeoffId:'takeoff',takeoffRevision:'r'+i,takeoffSha256:digest(['t',i])}))};const report=assessRescans(scope,f.ledger,f.ledger.head,receipts,policy(1)),plan=buildRescanInvestigation(scope,f.ledger,f.ledger.head,report);assert.ok(plan.tasks.some(t=>t.kind==='verify-calibration'&&t.feature==='dimension:x01'));const r=await executeRegisteredReread(scope,f.ledger,f.ledger.head,report,{...f.registration,planFingerprint:plan.fingerprint,taskKind:'verify-calibration'},f.ports);assert.equal(r.prior,2.2);assert.equal(r.value,2);assert.equal(r.comparison?.within,false);});

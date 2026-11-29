@@ -1,0 +1,190 @@
+TAP version 13
+# Subtest: off by default, isolated marker and production kill switch required
+ok 1 - off by default, isolated marker and production kill switch required
+  ---
+  duration_ms: 1.295231
+  type: 'test'
+  ...
+# Subtest: authenticated initial read has independent native setup, no selections or authority
+ok 2 - authenticated initial read has independent native setup, no selections or authority
+  ---
+  duration_ms: 37.500056
+  type: 'test'
+  ...
+# Subtest: cross-company actor refused before reading quote or file
+ok 3 - cross-company actor refused before reading quote or file
+  ---
+  duration_ms: 3.669227
+  type: 'test'
+  ...
+# Subtest: different user or workspace cannot use known pinned job
+ok 4 - different user or workspace cannot use known pinned job
+  ---
+  duration_ms: 2.860259
+  type: 'test'
+  ...
+# Subtest: other quote locator is not authority
+ok 5 - other quote locator is not authority
+  ---
+  duration_ms: 2.445554
+  type: 'test'
+  ...
+# Subtest: revoked actor denied before data
+ok 6 - revoked actor denied before data
+  ---
+  duration_ms: 2.354988
+  type: 'test'
+  ...
+# Subtest: wrong quote row tenant, non-draft and nonmetric job rejected
+ok 7 - wrong quote row tenant, non-draft and nonmetric job rejected
+  ---
+  duration_ms: 2.367897
+  type: 'test'
+  ...
+# Subtest: untrusted raw payload rejected before authentication
+ok 8 - untrusted raw payload rejected before authentication
+  ---
+  duration_ms: 2.367126
+  type: 'test'
+  ...
+# Subtest: private file byte change, malformed JSON and extra fields fail closed
+ok 9 - private file byte change, malformed JSON and extra fields fail closed
+  ---
+  duration_ms: 3.282215
+  type: 'test'
+  ...
+# Subtest: bounded snapshot bytes and UTF-8
+ok 10 - bounded snapshot bytes and UTF-8
+  ---
+  duration_ms: 1.828195
+  type: 'test'
+  ...
+# Subtest: quote timestamp changes between authoring and read
+ok 11 - quote timestamp changes between authoring and read
+  ---
+  duration_ms: 2.44239
+  type: 'test'
+  ...
+# Subtest: native settings hash change without epoch bump is held
+ok 12 - native settings hash change without epoch bump is held
+  ---
+  duration_ms: 2.652716
+  type: 'test'
+  ...
+# Subtest: native rename without epoch bump is held
+ok 13 - native rename without epoch bump is held
+  ---
+  duration_ms: 1.989748
+  type: 'test'
+  ...
+# Subtest: native candidate and setup inventory must agree
+ok 14 - native candidate and setup inventory must agree
+  ---
+  duration_ms: 1.993383
+  type: 'test'
+  ...
+# Subtest: duplicate rows and absent inventory identity are rejected
+ok 15 - duplicate rows and absent inventory identity are rejected
+  ---
+  duration_ms: 2.113524
+  type: 'test'
+  ...
+# Subtest: fingerprint stable across row order; epoch changes invalidate
+ok 16 - fingerprint stable across row order; epoch changes invalidate
+  ---
+  duration_ms: 2.211292
+  type: 'test'
+  ...
+# Subtest: unmapped active inventory cannot be silently omitted from setup
+ok 17 - unmapped active inventory cannot be silently omitted from setup
+  ---
+  duration_ms: 2.78793
+  type: 'test'
+  ...
+# Subtest: unmapped item cannot be marked reviewed without native metadata
+ok 18 - unmapped item cannot be marked reviewed without native metadata
+  ---
+  duration_ms: 2.914781
+  type: 'test'
+  ...
+# Subtest: reviewed setup rules must agree with item rule hash
+ok 19 - reviewed setup rules must agree with item rule hash
+  ---
+  duration_ms: 3.075934
+  type: 'test'
+  ...
+# Subtest: unqualified nonmetric catalogue metadata is held
+ok 20 - unqualified nonmetric catalogue metadata is held
+  ---
+  duration_ms: 2.716322
+  type: 'test'
+  ...
+# Subtest: self-consistently rehashed but wrong derived physical row is held by reconstruction
+ok 21 - self-consistently rehashed but wrong derived physical row is held by reconstruction
+  ---
+  duration_ms: 5.897576
+  type: 'test'
+  ...
+# Subtest: file, job, and native revisions are checked again after calculation
+ok 22 - file, job, and native revisions are checked again after calculation
+  ---
+  duration_ms: 25.331482
+  type: 'test'
+  ...
+# Subtest: revocation during read never returns a DTO
+ok 23 - revocation during read never returns a DTO
+  ---
+  duration_ms: 9.165584
+  type: 'test'
+  ...
+# Subtest: permission revision drift during read rejected
+ok 24 - permission revision drift during read rejected
+  ---
+  duration_ms: 6.463777
+  type: 'test'
+  ...
+# Subtest: single flight holds concurrent requests and unlocks after failure
+ok 25 - single flight holds concurrent requests and unlocks after failure
+  ---
+  duration_ms: 10.369973
+  type: 'test'
+  ...
+# Subtest: actual native engine selections and methods keep raw/physical unchanged; no pricing
+ok 26 - actual native engine selections and methods keep raw/physical unchanged; no pricing
+  ---
+  duration_ms: 38.621896
+  type: 'test'
+  ...
+# Subtest: previous selection does not survive fresh permission revision
+ok 27 - previous selection does not survive fresh permission revision
+  ---
+  duration_ms: 20.049856
+  type: 'test'
+  ...
+# Subtest: review inputs detach from pinned source
+ok 28 - review inputs detach from pinned source
+  ---
+  duration_ms: 5.166684
+  type: 'test'
+  ...
+# Subtest: operator preflight reads native inventory twice, never reads private snapshot
+ok 29 - operator preflight reads native inventory twice, never reads private snapshot
+  ---
+  duration_ms: 2.112864
+  type: 'test'
+  ...
+# Subtest: operator preflight rejects native drift and revoked access
+ok 30 - operator preflight rejects native drift and revoked access
+  ---
+  duration_ms: 2.319575
+  type: 'test'
+  ...
+1..30
+# tests 30
+# suites 0
+# pass 30
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 313.523697

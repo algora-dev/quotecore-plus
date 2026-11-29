@@ -1,0 +1,184 @@
+R6_5A2 before: verified 20 file identities
+patching file 'app/(auth)/[workspaceSlug]/quotes/[id]/summary/page.tsx'
+patching file 'app/(auth)/[workspaceSlug]/quotes/actions.ts'
+patching file app/lib/pricing/calcTracer.ts
+patching file app/lib/pricing/commercial-summary.ts
+patching file app/lib/pricing/decimal-quantity.ts
+patching file app/lib/pricing/engine.ts
+patching file app/lib/pricing/quantityCalculations.ts
+patching file app/lib/smart-assistant/intelligence/canonical-estimate.ts
+patching file app/lib/smart-assistant/speed/quote-totals.ts
+patching file app/lib/smart-assistant/v2/component-plan.ts
+patching file app/lib/smart-assistant/v2/draft-plan.ts
+patching file app/lib/smart-assistant/v2/storage-number.ts
+patching file app/lib/takeoff/offcuts/core/quantities.ts
+patching file scripts/test-pricing-strategies.mjs
+patching file tests/convergence/r63-canonical.test.ts
+patching file tests/convergence/r65a-manual.test.ts
+patching file tests/convergence/r65a-pricing.test.ts
+patching file tests/convergence/r65a-review.test.ts
+patching file tests/intelligence/phase7.test.ts
+patching file tests/pricing-r65a/generate-manual-harness.cjs
+R6_5A2 after: verified 20 file identities
+R6_5B1 before: verified 6 file identities
+patching file app/lib/takeoff/precision/precisionGeometry.ts
+patching file app/lib/takeoff/calibrationRecompute.ts
+patching file app/lib/takeoff/headlessMeasurement.ts
+patching file app/lib/smart-assistant/intelligence/canonical-estimate-source.ts
+patching file tests/convergence/r63-canonical.test.ts
+patching file tests/convergence/r65b-measurement.test.ts
+R6_5B1 after: verified 6 file identities
+R6_5B2 before: verified 5 file identities
+patching file app/lib/takeoff/planEvidence.ts
+patching file app/lib/takeoff/calibrationRecovery.ts
+patching file tests/convergence/r65b2-recovery.test.ts
+patching file tests/plan-r65b2/pdf-oracle.py
+patching file tests/plan-r65b2/check-pdf-oracle.cjs
+R6_5B2 after: verified 5 file identities
+R6_5B22 before: verified 9 file identities
+patching file app/lib/takeoff/planEvidence.ts
+patching file app/lib/takeoff/calibrationRecovery.ts
+patching file app/lib/takeoff/measurementReview.ts
+patching file app/lib/takeoff/measurementReviewDisplay.ts
+patching file app/components/takeoff/MeasurementEvidenceReview.tsx
+patching file tests/convergence/r65b22-review.test.ts
+patching file tests/plan-r65b22/pdf-gap-oracle.py
+patching file tests/plan-r65b22/review-demo-fixture.py
+patching file tests/plan-r65b22/build-review-demo.cjs
+R6_5B22 after: verified 9 file identities
+R6_5B3 before: verified 8 file identities
+patching file app/lib/takeoff/geometryCompleteness.ts
+patching file app/lib/takeoff/measurementReview.ts
+patching file app/lib/takeoff/measurementReviewDisplay.ts
+patching file app/components/takeoff/MeasurementEvidenceReview.tsx
+patching file tests/convergence/r65b3-completeness.test.ts
+patching file tests/plan-r65b3/coverage-oracle.py
+patching file tests/plan-r65b3/check-coverage-oracle.cjs
+patching file tests/plan-r65b22/build-review-demo.cjs
+R6_5B3 after: verified 8 file identities
+R6_5B32 before: verified 10 file identities
+patching file app/lib/takeoff/componentCompleteness.ts
+patching file app/lib/takeoff/faceQuantityReview.ts
+patching file app/lib/takeoff/measurementReview.ts
+patching file app/lib/takeoff/measurementReviewDisplay.ts
+patching file app/components/takeoff/MeasurementEvidenceReview.tsx
+patching file tests/convergence/r65b32-components.test.ts
+patching file tests/convergence/r65b32-face-quantity.test.ts
+patching file tests/plan-r65b32/line-oracle.py
+patching file tests/plan-r65b32/check-line-oracle.cjs
+patching file tests/plan-r65b32/check-face-oracle.cjs
+R6_5B32 after: verified 10 file identities
+R6_5B33 before: verified 8 file identities
+patching file app/components/PdfPagePicker.tsx
+patching file app/lib/takeoff/pdfPlanVectors.ts
+patching file app/lib/takeoff/pdfPlanCapture.ts
+patching file app/lib/takeoff/pdfBoundaryEvidence.ts
+patching file tests/convergence/r65b33-pdf-vectors.test.ts
+patching file tests/plan-r65b33/pdf-fixtures.py
+patching file tests/plan-r65b33/check-worker.mjs
+patching file tests/plan-r65b33/audit-demo.cjs
+R6_5B33 after: verified 8 file identities
+R6_5B34 before: verified 7 file identities
+patching file app/lib/takeoff/dimensionGeometry.ts
+patching file app/components/takeoff/DimensionGeometryReview.tsx
+patching file app/components/takeoff/MeasurementEvidenceReview.tsx
+patching file tests/convergence/r65b34-dimension-geometry.test.ts
+patching file tests/plan-r65b34/physical-oracle.py
+patching file tests/plan-r65b34/check-physical-oracle.cjs
+patching file tests/plan-r65b34/audit-physical-demo.cjs
+R6_5B34 after: verified 7 file identities
+R6_5B35 before: verified 8 file identities
+patching file app/lib/takeoff/planEvidence.ts
+patching file app/lib/takeoff/dimensionSourceAssociation.ts
+patching file app/components/takeoff/MeasurementEvidenceReview.tsx
+patching file app/components/takeoff/DimensionSourceReview.tsx
+patching file tests/convergence/r65b35-source-association.test.ts
+patching file tests/plan-r65b35/source-fixtures.py
+patching file tests/plan-r65b35/check-worker.mjs
+patching file tests/plan-r65b35/build-demo.py
+R6_5B35 after: verified 8 file identities
+R6_5B351 before: verified 7 file identities
+patching file app/lib/takeoff/planEvidence.ts
+patching file app/lib/takeoff/dimensionSourceAssociation.ts
+patching file app/lib/takeoff/measurementInvestigation.ts
+patching file app/lib/intelligence/policy/measurement-reasoning.ts
+patching file app/components/takeoff/DimensionSourceReview.tsx
+patching file tests/convergence/r65b35-source-association.test.ts
+patching file tests/convergence/r65b351-reasoning.test.ts
+R6_5B351 after: verified 7 file identities
+R6_5B36 before: verified 7 file identities
+patching file app/lib/takeoff/measurementRecovery.ts
+patching file app/lib/intelligence/policy/measurement-investigation.ts
+patching file app/components/takeoff/MeasurementRecoveryReview.tsx
+patching file tests/convergence/r65b36-recovery.test.ts
+patching file tests/convergence/r65b36-investigation.test.ts
+patching file tests/plan-r65b36/fragment-fixtures.py
+patching file tests/plan-r65b36/check-worker.mjs
+R6_5B36 after: verified 7 file identities
+R6_5B361 before: verified 7 file identities
+patching file app/lib/intelligence/pilot/measurement-pilot.ts
+patching file tests/convergence/r65b361-pilot.test.ts
+patching file scripts/intelligence-pilot/prepare_sources.py
+patching file scripts/intelligence-pilot/run-pilot.ts
+patching file scripts/intelligence-pilot/test_prepare_sources.py
+patching file scripts/intelligence-pilot/build_review.py
+patching file scripts/intelligence-pilot/test_review.py
+R6_5B361 after: verified 7 file identities
+R6_5B362 before: verified 2 file identities
+patching file app/lib/takeoff/dimensionMaterialReview.ts
+patching file tests/convergence/r65b362-material-review.test.ts
+R6_5B362 after: verified 2 file identities
+R6_5B363A before: verified 3 file identities
+patching file app/lib/intelligence/quantities/physical-ledger.ts
+patching file app/lib/intelligence/quantities/multi-library-review.ts
+patching file tests/convergence/r65b363a-ledger.test.ts
+R6_5B363A after: verified 3 file identities
+R6_5B363B before: verified 3 file identities
+patching file app/lib/intelligence/quantities/material-scenarios.ts
+patching file app/lib/intelligence/quantities/library-naming.ts
+patching file tests/convergence/r65b363b-material-scenarios.test.ts
+R6_5B363B after: verified 3 file identities
+R6_5B363C before: verified 3 file identities
+patching file app/lib/intelligence/quantities/library-matching.ts
+patching file app/lib/intelligence/quantities/library-readiness.ts
+patching file tests/convergence/r65b363c-library-matching.test.ts
+R6_5B363C after: verified 3 file identities
+R6_5B363D before: verified 4 file identities
+patching file app/lib/intelligence/quantities/unified-review.ts
+patching file app/lib/intelligence/quantities/unified-review.server.ts
+patching file app/components/intelligence/UnifiedQuantityReview.tsx
+patching file tests/convergence/r65b363d-unified-review.test.ts
+R6_5B363D after: verified 4 file identities
+app/lib/intelligence/quantities/unified-review.server.ts(2,35): error TS2307: Cannot find module '@supabase/supabase-js' or its corresponding type declarations.
+app/lib/smart-assistant/library-workflow/service.server.ts(2,37): error TS2307: Cannot find module '@supabase/supabase-js' or its corresponding type declarations.
+app/lib/smart-assistant/library-workflow/service.server.ts(3,35): error TS2307: Cannot find module '@/app/lib/supabase/admin' or its corresponding type declarations.
+app/lib/smart-assistant/library-workflow/service.server.ts(20,31): error TS2307: Cannot find module '@/app/lib/demo/context' or its corresponding type declarations.
+app/lib/smart-assistant/retrieval/registry.ts(2,22): error TS2732: Cannot find module './schema.json'. Consider using '--resolveJsonModule' to import module with '.json' extension.
+app/lib/smart-assistant/v2/actions.server.ts(3,37): error TS2307: Cannot find module '@supabase/supabase-js' or its corresponding type declarations.
+app/lib/smart-assistant/v2/actions.server.ts(4,35): error TS2307: Cannot find module '@/app/lib/supabase/admin' or its corresponding type declarations.
+app/lib/smart-assistant/v2/area-plan.ts(14,52): error TS2307: Cannot find module '@/app/lib/pricing/engine' or its corresponding type declarations.
+app/lib/smart-assistant/v2/component-plan.ts(2,90): error TS2307: Cannot find module '@/app/lib/pricing/engine' or its corresponding type declarations.
+app/lib/smart-assistant/v2/component-plan.ts(3,83): error TS2307: Cannot find module '@/app/lib/pricing/calcTracer' or its corresponding type declarations.
+app/lib/smart-assistant/v2/creation.server.ts(2,37): error TS2307: Cannot find module '@supabase/supabase-js' or its corresponding type declarations.
+app/lib/smart-assistant/v2/creation.server.ts(3,35): error TS2307: Cannot find module '@/app/lib/supabase/admin' or its corresponding type declarations.
+app/lib/smart-assistant/v2/creation.server.ts(4,40): error TS2307: Cannot find module '@/app/(auth)/[workspaceSlug]/quotes/new/actions' or its corresponding type declarations.
+app/lib/smart-assistant/v2/creation.server.ts(5,37): error TS2307: Cannot find module '@/app/(auth)/[workspaceSlug]/quotes/actions' or its corresponding type declarations.
+app/lib/smart-assistant/v2/creation.server.ts(6,52): error TS2307: Cannot find module '@/app/lib/trades/assertCompatible' or its corresponding type declarations.
+app/lib/smart-assistant/v2/creation.server.ts(7,49): error TS2307: Cannot find module '@/app/lib/trades/measurement-type-whitelist' or its corresponding type declarations.
+app/lib/smart-assistant/v2/database.ts(2,37): error TS2307: Cannot find module '@/app/lib/supabase/database.types' or its corresponding type declarations.
+app/lib/smart-assistant/v2/database.ts(3,37): error TS2307: Cannot find module '@supabase/supabase-js' or its corresponding type declarations.
+app/lib/smart-assistant/v2/draft-plan.ts(2,107): error TS2307: Cannot find module '@/app/lib/pricing/engine' or its corresponding type declarations.
+app/lib/smart-assistant/v2/draft-plan.ts(3,36): error TS2307: Cannot find module '@/app/lib/pricing/calcTracer' or its corresponding type declarations.
+app/lib/smart-assistant/v2/draft-plan.ts(4,83): error TS2307: Cannot find module '@/app/lib/trades/measurement-type-whitelist' or its corresponding type declarations.
+app/lib/smart-assistant/v2/draft-plan.ts(7,80): error TS2307: Cannot find module '@/app/lib/measurements/conversions' or its corresponding type declarations.
+app/lib/smart-assistant/v2/runtime.server.ts(2,37): error TS2307: Cannot find module '@supabase/supabase-js' or its corresponding type declarations.
+app/lib/smart-assistant/v2/runtime.server.ts(3,44): error TS2307: Cannot find module '@/app/lib/supabase/server' or its corresponding type declarations.
+app/lib/smart-assistant/v2/runtime.server.ts(6,31): error TS2307: Cannot find module '@/app/lib/demo/context' or its corresponding type declarations.
+app/lib/smart-assistant/v2/session.server.ts(2,37): error TS2307: Cannot find module '@supabase/supabase-js' or its corresponding type declarations.
+app/lib/smart-assistant/v2/session.server.ts(3,35): error TS2307: Cannot find module '@/app/lib/supabase/admin' or its corresponding type declarations.
+app/lib/smart-assistant/v2/storage-number.ts(1,38): error TS2307: Cannot find module '@/app/lib/pricing/decimal-quantity' or its corresponding type declarations.
+app/lib/smart-assistant/v2/units.ts(1,77): error TS2307: Cannot find module '@/app/lib/measurements/conversions' or its corresponding type declarations.
+app/lib/smart-assistant/workflow-controller/configuration.server.ts(2,37): error TS2307: Cannot find module '@supabase/supabase-js' or its corresponding type declarations.
+app/lib/smart-assistant/workflow-controller/structural-diff.ts(4,80): error TS2307: Cannot find module '@/app/lib/measurements/conversions' or its corresponding type declarations.
+app/lib/smart-assistant/workflow-controller/structural-diff.ts(5,10): error TS2305: Module '"@/app/lib/types"' has no exported member 'normalizeMeasurementSystem'.
+app/lib/smart-assistant/workflow-controller/structural-diff.ts(5,43): error TS2724: '"@/app/lib/types"' has no exported member named 'MeasurementSystem'. Did you mean 'MeasurementType'?

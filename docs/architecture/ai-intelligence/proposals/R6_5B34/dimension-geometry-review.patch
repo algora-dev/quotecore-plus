@@ -1,0 +1,335 @@
+--- /dev/null
++++ b/app/lib/takeoff/dimensionGeometry.ts
+@@ -0,0 +1,134 @@
++/** R6.5B3.4: dimension-driven, read-only reconstruction. All physical coordinates
++ * are metres in a common x/y-down datum, NOT calibrated scene coordinates.
++ * Input associations are supplied by an authorized, independently reviewed
++ * source adapter; this module neither recognizes annotations nor authenticates
++ * documents. Never persist its results as native measurements or pricing. */
++import {parseDistanceSuggestion,UNIT_TO_METERS} from './calibrationCandidates';
++import type {DistanceUnit,Point} from './calibrationTypes';
++import {canonicalFingerprint,containsPoint,distance,dot,projection,signedArea,sub,unit,validateRing} from './offcuts/core/math';
++import {area,fromRing,intersect,subtract,unionAll} from './offcuts/core/regions';
++import {sceneToSurface} from './offcuts/core/material';
++import {buildSharedTopology} from './offcuts/core/sharedTopology';
++import type {RoofFace,RoofInput} from './offcuts/core/types';
++export type Source={id:string;documentHash:string;revision:string;pageIndex:number;viewId:string;kind:'plan'|'elevation'|'section'|'specification'};
++export type Citation={sourceId:string;locator:string;raw:string};
++export type Station={id:string;pixel:number}; // independently associated axis station, not snapped from Scan Assist
++export type GridPoint={x:string;y:string};
++export type Dimension={id:string;axis:'x'|'y';from:string;to:string;text:string;unitNote?:DistanceUnit;unitEvidence?:Citation;cite:Citation};
++export type RingRef={id:string;points:GridPoint[];cite:Citation};
++export type Face=RingRef&{pitchDeg:number|null;downhill?:{from:GridPoint;to:GridPoint};pitchEvidence?:Citation;directionEvidence:Citation};
++export type Height={id:string;faceId:string;at:GridPoint;metres:number;cite:Citation};
++export type PitchCheck={id:string;faceId:string;degrees:number;cite:Citation};
++export type Opening=RingRef&{faceId:string};
++export type ReconstructionInput={revision:string;sources:Source[];planId:string;rasterSha256:string;sourceWidth:number;sourceHeight:number;stations:{x:Station[];y:Station[]};dimensions:Dimension[];footprints:RingRef[];faces:Face[];heights:Height[];pitchChecks?:PitchCheck[];openings:Opening[];scope:{facesComplete:boolean;openingsComplete:boolean;cite:Citation};declaredNotToScale?:Citation;scaleSpreadLimitPct:number};
++export type Binding={revision:string;sources:Source[];planId:string;rasterSha256:string;sourceWidth:number;sourceHeight:number};
++export type Finding={code:string;ids:string[];residual?:number;detail?:string};
++export type ScaleRow={id:string;axis:'x'|'y';metresPerPixel:number;spanM:number;spanPx:number;cite:Citation};
++export type PhysicalFace={id:string;points:Point[];sourcePoints:Point[];pitchDeg:number;downhill:Point;gradient:Point;datumM:number;pitchEvidence:Citation[];directionEvidence:Citation;planM2:number;grossM2:number;openingM2:number;netM2:number|null};
++export type Edge={id:string;faces:string[];a:Point&{z:number};b:Point&{z:number};lengthM:number;kind:'perimeter'|'ridge'|'hip'|'valley'|'coplanar'|'unclassified'};
++export type Result={state:'held'|'plan_candidate'|'roof_candidate';revision:string;rasterSha256:string;sourceWidth:number;sourceHeight:number;planId:string;planViewId:string|null;findings:Finding[];scaleRows:ScaleRow[];scaleStatus:'not_assessed'|'declared_not_to_scale'|'inconsistent_proportions'|'nonuniform_axes'|'consistent_with_references';stations:{x:Record<string,number>;y:Record<string,number>};footprints:{id:string;points:Point[];sourcePoints:Point[]}[];faces:PhysicalFace[];openings:{id:string;faceId:string;points:Point[];sourcePoints:Point[]}[];edges:Edge[];totals:{planM2:number;grossM2:number|null;openingM2:number|null;netM2:number|null;openingCount:number|null;openingPerimeterM:number|null;edgeM:Record<Edge['kind'],number>|null}|null;writeAuthorized:false;quantityApproved:false};
++const EPS=1e-7; // numerical only, not an accepted field tolerance
++const validId=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(s)&&!['constructor','prototype'].includes(s);
++const sha=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
++const uniq=(xs:string[])=>new Set(xs).size===xs.length;
++const near=(a:number,b:number)=>Math.abs(a-b)<=EPS;
++const allFinite=(xs:number[])=>xs.every(Number.isFinite);
++const allowedUnits=Object.keys(UNIT_TO_METERS);
++type Constraint={id:string;a:string;b:string;delta:number};
++/** Solve exact difference constraints, verify EVERY redundant equation. An
++ * independent chain can recover a missing span; conflicting cycles are not
++ * resolved by arbitrary source ranking, averaging, or dropping an outlier. */
++function solve(nodes:string[],constraints:Constraint[],anchor:string,findings:Finding[],code:string):Map<string,number>|null{
++ const graph=new Map(nodes.map(n=>[n,[] as {id:string;to:string;delta:number}[]]));
++ for(const c of constraints){graph.get(c.a)!.push({id:c.id,to:c.b,delta:c.delta});graph.get(c.b)!.push({id:c.id,to:c.a,delta:-c.delta});}
++ const values=new Map<string,number>([[anchor,0]]),queue=[anchor];
++ for(let i=0;i<queue.length;i++)for(const e of graph.get(queue[i])!){if(!values.has(e.to)){values.set(e.to,values.get(queue[i])!+e.delta);queue.push(e.to);}}
++ const missing=nodes.filter(n=>!values.has(n));if(missing.length)findings.push({code:`${code}_underdetermined`,ids:missing});
++ let conflict=false;for(const c of constraints){if(!values.has(c.a)||!values.has(c.b))continue;const residual=values.get(c.b)!-values.get(c.a)!-c.delta;if(!near(residual,0)){conflict=true;findings.push({code:`${code}_conflict`,ids:[c.id,c.a,c.b],residual});}}
++ return conflict||missing.length?null:values;
++}
++export function reconstructDimensionGeometry(expected:Binding,input:ReconstructionInput):Result{
++ const r:Result={state:'held',revision:expected?.revision??'',rasterSha256:expected?.rasterSha256??'',sourceWidth:expected?.sourceWidth??0,sourceHeight:expected?.sourceHeight??0,planId:expected?.planId??'',planViewId:null,findings:[],scaleRows:[],scaleStatus:'not_assessed',stations:{x:{},y:{}},footprints:[],faces:[],openings:[],edges:[],totals:null,writeAuthorized:false,quantityApproved:false};
++ const fail=(code:string,ids:string[]=[],detail?:string)=>{r.findings.push({code,ids,detail});return r;};
++ try{
++ if(!expected||!input||!validId(expected.revision)||input.revision!==expected.revision||!sha(expected.rasterSha256)||input.rasterSha256!==expected.rasterSha256||input.planId!==expected.planId||input.sourceWidth!==expected.sourceWidth||input.sourceHeight!==expected.sourceHeight||![expected.sourceWidth,expected.sourceHeight].every(n=>Number.isSafeInteger(n)&&n>0&&n<=20000)||!Array.isArray(expected.sources)||!Array.isArray(input.sources)||expected.sources.length>32||canonicalFingerprint(expected.sources)!==canonicalFingerprint(input.sources)||JSON.stringify(expected.sources)!==JSON.stringify(input.sources))return fail('stale_or_wrong_source');
++ const sources=new Map(expected.sources.map(s=>[s.id,s]));if(sources.size!==expected.sources.length||expected.sources.some(s=>!validId(s.id)||!sha(s.documentHash)||!validId(s.revision)||!validId(s.viewId)||!Number.isSafeInteger(s.pageIndex)||s.pageIndex<0||!['plan','elevation','section','specification'].includes(s.kind))||sources.get(input.planId)?.kind!=='plan')return fail('invalid_source_register');
++ r.planViewId=sources.get(input.planId)!.viewId;
++ const citation=(c:Citation)=>c&&sources.has(c.sourceId)&&typeof c.locator==='string'&&c.locator.trim().length>0&&c.locator.length<=256&&typeof c.raw==='string'&&c.raw.trim().length>0&&c.raw.length<=512;
++ if(!input.scope||!citation(input.scope.cite)||typeof input.scope.facesComplete!=='boolean'||typeof input.scope.openingsComplete!=='boolean'||!Number.isFinite(input.scaleSpreadLimitPct)||input.scaleSpreadLimitPct<=0||input.scaleSpreadLimitPct>20||input.declaredNotToScale&&!citation(input.declaredNotToScale))return fail('invalid_scope_or_policy');
++ if(![input.dimensions,input.footprints,input.faces,input.heights,input.openings].every(Array.isArray)||input.dimensions.length>256||input.heights.length>128||input.footprints.length<1||input.footprints.length>8||input.faces.length>24||input.openings.length>24)return fail('geometry_budget_or_scope');
++ const rings=[...input.footprints,...input.faces,...input.openings];if(!rings.every(g=>validId(g.id)&&citation(g.cite)&&g.cite.sourceId===input.planId&&Array.isArray(g.points)&&g.points.length>=3&&g.points.length<=48)||rings.reduce((n,g)=>n+g.points.length,0)>192||!uniq(rings.map(g=>g.id))||!uniq([...input.dimensions,...input.heights].map(g=>g.id)))return fail('invalid_ring_or_duplicate_identity');
++ const stationMaps={x:new Map<string,number>(),y:new Map<string,number>()},solved={x:new Map<string,number>(),y:new Map<string,number>()};
++ if(!input.dimensions.every(d=>validId(d.id)&&['x','y'].includes(d.axis)&&citation(d.cite)&&d.text===d.cite.raw&&(!d.unitNote||allowedUnits.includes(d.unitNote)&&citation(d.unitEvidence!))))return fail('invalid_dimension_evidence');
++ let axisFailure=false;
++ for(const axis of ['x','y'] as const){const st=input.stations?.[axis];if(!Array.isArray(st)||st.length<2||st.length>64||!st.every(s=>validId(s.id)&&Number.isFinite(s.pixel)&&s.pixel>=0&&s.pixel<=(axis==='x'?input.sourceWidth:input.sourceHeight))||!uniq(st.map(s=>s.id)))return fail('invalid_station_register',[axis]);
++  const sorted=[...st].sort((a,b)=>a.pixel-b.pixel);if(sorted.some((s,i)=>i>0&&s.pixel<=sorted[i-1].pixel))return fail('ambiguous_station_order',[axis]);
++  const map=stationMaps[axis];for(const s of sorted)map.set(s.id,s.pixel);
++  const cs:Constraint[]=[];for(const d of input.dimensions.filter(d=>d.axis===axis)){
++   const parsed=parseDistanceSuggestion(d.text,d.unitNote??null);const a=map.get(d.from),b=map.get(d.to);if(!parsed||a===undefined||b===undefined||a===b)return fail('unreadable_or_unassociated_dimension',[d.id]);
++   const m=parsed.distance*UNIT_TO_METERS[parsed.unit];if(!Number.isFinite(m)||m<=EPS||m>10000)return fail('invalid_dimension_value',[d.id]);
++   cs.push({id:d.id,a:d.from,b:d.to,delta:Math.sign(b-a)*m});if(d.cite.sourceId===input.planId)r.scaleRows.push({id:d.id,axis,metresPerPixel:m/Math.abs(b-a),spanM:m,spanPx:Math.abs(b-a),cite:d.cite});
++  }
++  const s=solve(sorted.map(s=>s.id),cs,sorted[0].id,r.findings,`dimension_${axis}`);if(!s){axisFailure=true;continue;}
++  if(sorted.some((p,i)=>i>0&&s.get(p.id)!-s.get(sorted[i-1].id)!<=EPS)||s.get(sorted.at(-1)!.id)!>10000)return fail('physical_station_order_conflict',[axis]);
++  solved[axis]=s;r.stations[axis]=Object.fromEntries(s);
++  for(let i=1;i<sorted.length;i++){const a=sorted[i-1].id,b=sorted[i].id;if(!cs.some(c=>c.a===a&&c.b===b||c.a===b&&c.b===a)){const paths=new Map<string,string[]>([[a,[]]]),queue=[a];for(let k=0;k<queue.length&&!paths.has(b);k++)for(const c of cs){const next=c.a===queue[k]?c.b:c.b===queue[k]?c.a:null;if(next&&!paths.has(next)){paths.set(next,[...paths.get(queue[k])!,c.id]);queue.push(next);}}r.findings.push({code:'span_recovered_from_chain',ids:[axis,a,b,...(paths.get(b)??[])],detail:`${s.get(b)!-s.get(a)!} m`});}}
++ }
++ const spread=(xs:number[])=>xs.length>1?(Math.max(...xs)/Math.min(...xs)-1)*100:0;
++ const xs=r.scaleRows.filter(s=>s.axis==='x').map(s=>s.metresPerPixel),ys=r.scaleRows.filter(s=>s.axis==='y').map(s=>s.metresPerPixel);
++ const limit=input.scaleSpreadLimitPct;r.scaleStatus=input.declaredNotToScale?'declared_not_to_scale':spread(xs)>limit||spread(ys)>limit?'inconsistent_proportions':xs.length&&ys.length?(spread([...xs,...ys])>limit?'nonuniform_axes':'consistent_with_references'):'not_assessed';
++ if(r.scaleStatus!=='consistent_with_references')r.findings.push({code:r.scaleStatus,ids:r.scaleRows.map(s=>s.id)});
++ if(axisFailure)return r;
++ const point=(p:GridPoint):Point=>{if(!p||!solved.x.has(p.x)||!solved.y.has(p.y))throw Error('unconstrained_vertex');return {x:solved.x.get(p.x)!,y:solved.y.get(p.y)!};};
++ const sourcePoint=(p:GridPoint):Point=>({x:stationMaps.x.get(p.x)!,y:stationMaps.y.get(p.y)!});
++ const ring=(g:RingRef)=>{const points=g.points.map(point);if(validateRing(points)||Math.abs(signedArea(points))<=EPS)throw Error('invalid_physical_ring:'+g.id);return {id:g.id,points,sourcePoints:g.points.map(sourcePoint)};};
++ const footprints=input.footprints.map(ring),fr=footprints.map(f=>fromRing(f.points)),master=unionAll(fr),planM2=area(master);
++ if(!Number.isFinite(planM2)||planM2<=EPS||Math.abs(fr.reduce((n,g)=>n+area(g),0)-planM2)>EPS)return fail('overlapping_or_invalid_footprints');
++ r.footprints=footprints;r.state='plan_candidate';r.totals={planM2,grossM2:null,openingM2:null,netM2:null,openingCount:null,openingPerimeterM:null,edgeM:null};
++ if(!input.scope.facesComplete||!input.faces.length)return fail('face_scope_incomplete');
++ // Separate layers and overlapping decks need independently identified physical
++ // scope; this release does not interpret a plan overlap as a second roof.
++ const faces=input.faces.map(f=>{if(!citation(f.directionEvidence))throw Error('invalid_direction_evidence:'+f.id);
++  const g=ring(f);const flow=f.pitchDeg===0&&!f.downhill?{x:0,y:1}:unit(sub(point(f.downhill!.to),point(f.downhill!.from)));
++  let pitch=f.pitchDeg;let pitchEvidence:Citation[]=[];
++  if(pitch===null){const hs=input.heights.filter(h=>h.faceId===f.id);if(hs.some(h=>!citation(h.cite)||!Number.isFinite(h.metres)||!containsPoint(g.points,point(h.at))))throw Error('invalid_height_evidence:'+f.id);
++   let best:{a:Height;b:Height;run:number}|null=null;for(let i=0;i<hs.length;i++)for(let j=0;j<i;j++){const run=dot(sub(point(hs[i].at),point(hs[j].at)),flow);if(Math.abs(run)>EPS&&(!best||Math.abs(run)>Math.abs(best.run)))best={a:hs[j],b:hs[i],run};}
++   if(!best)throw Error('pitch_underdetermined:'+f.id);const slope=-(best.b.metres-best.a.metres)/best.run;if(slope<0)throw Error('height_and_flow_conflict:'+f.id);pitch=Math.atan(slope)*180/Math.PI;pitchEvidence=[best.a.cite,best.b.cite];r.findings.push({code:'pitch_recovered_from_height_difference',ids:[f.id,best.a.id,best.b.id]});
++  }else{if(!citation(f.pitchEvidence!))throw Error('invalid_pitch_evidence:'+f.id);pitchEvidence=[f.pitchEvidence!];}
++  if(!Number.isFinite(pitch)||pitch<0||pitch>=85)throw Error('invalid_pitch:'+f.id);
++  const slope=Math.tan(pitch*Math.PI/180);const gradient={x:-flow.x*slope,y:-flow.y*slope};const plan=area(fromRing(g.points));
++  const frame={origin:g.points[0],u:{x:flow.y,y:-flow.x},v:flow,mmPerSceneUnit:1000,pitchCos:Math.cos(pitch*Math.PI/180)};
++  const gross=Math.abs(signedArea(g.points.map(p=>sceneToSurface(p,frame))))/1e6;if(!allFinite([gross,plan])||Math.abs(gross-plan/frame.pitchCos)>Math.max(EPS,gross*1e-10))throw Error('surface_area_reconciliation_failed:'+f.id);
++  return {...g,pitchDeg:pitch,downhill:flow,gradient,datumM:0,pitchEvidence,directionEvidence:f.directionEvidence,planM2:plan,grossM2:gross,openingM2:0,netM2:null} as PhysicalFace;
++ });
++ const pitchChecks=input.pitchChecks??[];if(!Array.isArray(pitchChecks)||pitchChecks.length>128||!uniq(pitchChecks.map(p=>p.id)))return fail('invalid_pitch_check_register');
++ for(const p of pitchChecks){const f=faces.find(f=>f.id===p.faceId);if(!f||!validId(p.id)||!citation(p.cite)||!Number.isFinite(p.degrees)||p.degrees<0||p.degrees>=85)return fail('invalid_pitch_check',[p.id]);if(!near(f.pitchDeg,p.degrees)){r.findings.push({code:'pitch_evidence_conflict',ids:[p.id,p.faceId],residual:p.degrees-f.pitchDeg});return r;}}
++ const regions=faces.map(f=>fromRing(f.points)),covered=unionAll(regions);const gap=area(subtract(master,covered)),outside=area(subtract(covered,master)),overlap=regions.reduce((n,g)=>n+area(g),0)-area(covered);
++ if(Math.max(gap,outside,overlap)>EPS){for(const [code,residual] of [['face_gap',gap],['face_outside',outside],['face_overlap',overlap]] as const)if(residual>EPS)r.findings.push({code,ids:faces.map(f=>f.id),residual});return r;}
++ // Reuse native shared-edge noding, including a long edge split by shorter
++ // neighbouring faces. All native quantities are here in metres (scale=1000).
++ const roof:RoofInput={schemaVersion:1,quoteId:'review-only',pageId:input.planId,areaScopeId:null,imageRevision:input.revision,sourceRevision:input.revision,sceneWidth:10000,sceneHeight:10000,mmPerSceneUnit:1000,calibrationConfirmed:false,outlines:footprints.map(f=>({id:f.id,name:f.id,polygon:f.points})),edges:[]};
++ const nativeFaces:RoofFace[]=faces.map(f=>({id:f.id,name:f.id,polygon:f.points,boundary:[],flow:f.downhill,pitchDeg:f.pitchDeg,lap:1,lapLocked:false,laneOffsetMm:0,confirmed:false,provenance:'manual'}));
++ const mesh=buildSharedTopology(roof,nativeFaces),nodes=new Map(mesh.nodes.map(n=>[n.id,n.point])),byFace=new Map(faces.map(f=>[f.id,f]));
++ if(nodes.size!==mesh.nodes.length||mesh.edges.some(e=>e.a===e.b||!nodes.has(e.a)||!nodes.has(e.b)||e.faceIds.length<1||e.faceIds.length>2))return fail('invalid_native_topology');
++ const constraints:Constraint[]=[],datum='@absolute';
++ for(const h of input.heights){const f=byFace.get(h.faceId);if(!validId(h.id)||!f||!citation(h.cite)||!Number.isFinite(h.metres)||Math.abs(h.metres)>10000||!containsPoint(f.points,point(h.at)))return fail('invalid_height_evidence',[h.id]);constraints.push({id:h.id,a:datum,b:f.id,delta:h.metres-dot(f.gradient,point(h.at))});}
++ for(const e of mesh.edges.filter(e=>e.faceIds.length===2)){const [f,g]=e.faceIds.map(id=>byFace.get(id)!);const a=nodes.get(e.a)!,b=nodes.get(e.b)!;const da=dot(sub(f.gradient,g.gradient),a),db=dot(sub(f.gradient,g.gradient),b);if(!near(da,db))return fail('shared_edge_pitch_discontinuity',[e.id,f.id,g.id],`${da-db} m`);constraints.push({id:e.id,a:f.id,b:g.id,delta:da});}
++ const heights=solve([datum,...faces.map(f=>f.id)],constraints,datum,r.findings,'elevation');if(!heights)return r;
++ for(const f of faces){f.datumM=heights.get(f.id)!;if(!input.heights.some(h=>h.faceId===f.id))r.findings.push({code:'face_elevation_recovered_from_continuity',ids:[f.id]});}
++ const z=(f:PhysicalFace,p:Point)=>f.datumM+dot(f.gradient,p);
++ const edges:Edge[]=mesh.edges.map(e=>{const a=nodes.get(e.a)!,b=nodes.get(e.b)!,[f,g]=e.faceIds.map(id=>byFace.get(id)!);let kind:Edge['kind']='perimeter';
++  if(g){const normal={x:-(b.y-a.y),y:b.x-a.x};const inward=(face:PhysicalFace)=>{const i=face.points.findIndex((p,i)=>projection(a,p,face.points[(i+1)%face.points.length]).distance<EPS&&projection(b,p,face.points[(i+1)%face.points.length]).distance<EPS);if(i<0)throw Error('edge_not_on_face');const v=sub(face.points[(i+1)%face.points.length],face.points[i]);return Math.sign(signedArea(face.points))*Math.sign(dot(v,sub(b,a)))*dot(face.gradient,unit(normal));};const s=inward(f),t=inward(g);kind=near(s,0)&&near(t,0)?'coplanar':s<-EPS&&t<-EPS?(near(z(f,a),z(f,b))?'ridge':'hip'):s>EPS&&t>EPS?'valley':near(f.gradient.x,g.gradient.x)&&near(f.gradient.y,g.gradient.y)?'coplanar':'unclassified';}
++  const za=z(f,a),zb=z(f,b);return {id:e.id,faces:[...e.faceIds],a:{...a,z:za},b:{...b,z:zb},lengthM:Math.hypot(b.x-a.x,b.y-a.y,zb-za),kind};});
++ // Check native mesh length conservation on each face, as well as endpoint z.
++ for(const f of faces){const nativeLen=edges.filter(e=>e.faces.includes(f.id)).reduce((n,e)=>n+e.lengthM,0),direct=f.points.reduce((n,a,i)=>{const b=f.points[(i+1)%f.points.length];return n+Math.hypot(distance(a,b),z(f,b)-z(f,a));},0);if(Math.abs(nativeLen-direct)>EPS||edges.some(e=>e.faces.includes(f.id)&&(!near(e.a.z,z(f,e.a))||!near(e.b.z,z(f,e.b)))))return fail('edge_conservation_or_height_conflict',[f.id]);}
++ const openings=input.openings.map(o=>({...ring(o),faceId:o.faceId}));const openingRegions=openings.map(o=>fromRing(o.points));
++ for(let i=0;i<openings.length;i++){const o=openings[i],f=byFace.get(o.faceId);if(!f||area(subtract(openingRegions[i],fromRing(f.points)))>EPS||o.points.some(p=>!containsPoint(f.points,p,false))||f.points.some((a,j)=>o.points.some((p,k)=>{const b=f.points[(j+1)%f.points.length],q=o.points[(k+1)%o.points.length];return projection(a,p,q).distance<EPS||projection(p,a,b).distance<EPS;})))return fail('opening_outside_or_on_face_boundary',[o.id]);
++  for(let j=0;j<i;j++)if(area(intersect(openingRegions[i],openingRegions[j]))>EPS)return fail('overlapping_openings',[o.id,openings[j].id]);f.openingM2+=area(openingRegions[i])/Math.cos(f.pitchDeg*Math.PI/180);
++ }
++ const gross=faces.reduce((n,f)=>n+f.grossM2,0),deduct=faces.reduce((n,f)=>n+f.openingM2,0);if(!allFinite([gross,deduct])||deduct>=gross)return fail('invalid_opening_deduction');
++ for(const f of faces)f.netM2=input.scope.openingsComplete?f.grossM2-f.openingM2:null;
++ const edgeM:Record<Edge['kind'],number>={perimeter:0,ridge:0,hip:0,valley:0,coplanar:0,unclassified:0};for(const e of edges)edgeM[e.kind]+=e.lengthM;
++ r.faces=faces;r.openings=openings;r.edges=edges;r.state='roof_candidate';r.totals={planM2,grossM2:gross,openingM2:deduct,netM2:input.scope.openingsComplete?gross-deduct:null,openingCount:input.scope.openingsComplete?openings.length:null,openingPerimeterM:input.scope.openingsComplete?openings.reduce((n,o)=>{const f=byFace.get(o.faceId)!;return n+o.points.reduce((sum,a,i)=>{const b=o.points[(i+1)%o.points.length];return sum+Math.hypot(distance(a,b),z(f,b)-z(f,a));},0);},0):null,edgeM};if(!input.scope.openingsComplete)r.findings.push({code:'opening_scope_incomplete',ids:[]});if(edgeM.unclassified>EPS)r.findings.push({code:'unclassified_shared_edges',ids:edges.filter(e=>e.kind==='unclassified').map(e=>e.id)});return r;
++ }catch(e){return fail('reconstruction_held',[],e instanceof Error?e.message:'invalid input');}
++}
+--- /dev/null
++++ b/app/components/takeoff/DimensionGeometryReview.tsx
+@@ -0,0 +1,26 @@
++'use client';
++import type {Result} from '../../lib/takeoff/dimensionGeometry';
++import type {ReviewDocument} from '../../lib/takeoff/measurementReviewDisplay';
++import {reviewReason} from '../../lib/takeoff/measurementReviewDisplay';
++/** Only display against the original raster after the existing review verifies
++ * bytes and dimensions. Physical plot is NOT overlaid via a fitted scale. */
++export function DimensionGeometryReview({result,review,sourceUrl,expectedRevision}:{result:Result;review:ReviewDocument;sourceUrl:string|null;expectedRevision:string}){
++ const {frame}=review;
++ if(result.revision!==expectedRevision||result.rasterSha256!==frame.rasterSha256||result.planViewId!==frame.viewId||result.sourceWidth!==frame.scene.sourceWidth||result.sourceHeight!==frame.scene.sourceHeight)return <p role="status">Physical reconstruction belongs to a different source or revision.</p>;
++ const rings=result.footprints,points=rings.flatMap(r=>r.points),w=Math.max(1,...points.map(p=>p.x)),h=Math.max(1,...points.map(p=>p.y)),pad=Math.max(w,h)*.05;
++ const poly=(p:{x:number;y:number}[])=>p.map(v=>`${v.x},${v.y}`).join(' ');
++ const f=(v:number|null|undefined)=>v==null?'Not established':v.toFixed(3);
++ return <section className="space-y-3 rounded-lg border p-3" aria-label="Dimension-driven physical reconstruction">
++  <h3 className="font-semibold">Dimension-driven geometry — {reviewReason(result.state)}</h3><p>Read-only candidate. Original graphical proportions are not physical measurements. Neither scale nor pricing is changed.</p>
++  <p>Drawing scale: {reviewReason(result.scaleStatus)}</p>
++  {rings.length>0&&<div className="grid gap-3 md:grid-cols-2">
++   <figure className="rounded-lg border p-2"><figcaption>Original — associated topology, not a scaled correction</figcaption>{sourceUrl?<svg viewBox={`0 0 ${result.sourceWidth} ${result.sourceHeight}`} className="block w-full" role="img" aria-label="Original drawing with source-associated boundaries"><image href={sourceUrl} width={result.sourceWidth} height={result.sourceHeight}/>{rings.map(r=><polygon key={r.id} points={poly(r.sourcePoints)} fill="none" stroke="#b45309" strokeWidth="2"/>)}{result.faces.map(r=><polygon key={r.id} points={poly(r.sourcePoints)} fill="none" stroke="#2563eb" strokeWidth="2"/>)}{result.openings.map(r=><polygon key={r.id} points={poly(r.sourcePoints)} fill="none" stroke="#0891b2" strokeWidth="2"/>)}</svg>:<p>Original raster not verified.</p>}</figure>
++   <figure className="rounded-lg border p-2"><figcaption>Physical reconstruction — metres, equal axes</figcaption><svg viewBox={`${-pad} ${-pad} ${w+2*pad} ${h+2*pad}`} className="block w-full" role="img" aria-label="Physical plan reconstructed from dimensions">{rings.map(r=><polygon key={r.id} points={poly(r.points)} fill="#fef3c7" stroke="#b45309" strokeWidth={pad*.06}/>)}{result.faces.map(r=><polygon key={r.id} points={poly(r.points)} fill="#dbeafe" stroke="#2563eb" strokeWidth={pad*.06}/>)}{result.openings.map(r=><polygon key={r.id} points={poly(r.points)} fill="white" stroke="#0891b2" strokeWidth={pad*.06}/>)}</svg><p>Extent: {w.toFixed(3)} × {h.toFixed(3)} m (local datum)</p></figure>
++  </div>}
++  {result.totals&&<dl className="grid grid-cols-2 gap-2"><div><dt>Projected footprint m²</dt><dd>{f(result.totals.planM2)}</dd></div><div><dt>Gross surface m²</dt><dd>{f(result.totals.grossM2)}</dd></div><div><dt>Identified openings m²</dt><dd>{f(result.totals.openingM2)}</dd></div><div><dt>Net surface m²</dt><dd>{f(result.totals.netM2)}</dd></div><div><dt>Opening count</dt><dd>{result.totals.openingCount??'Not established'}</dd></div><div><dt>Opening perimeter m</dt><dd>{f(result.totals.openingPerimeterM)}</dd></div>{result.totals.edgeM&&Object.entries(result.totals.edgeM).map(([kind,m])=><div key={kind}><dt>{reviewReason(kind)} m (unique segments)</dt><dd>{f(m)}</dd></div>)}</dl>}
++  {result.faces.length>0&&<div className="overflow-x-auto"><table className="w-full text-left"><caption>Face quantities and plane evidence</caption><thead><tr><th>Face</th><th>Pitch °</th><th>Downhill x/y</th><th>Datum m</th><th>Gross m²</th><th>Net m²</th></tr></thead><tbody>{result.faces.map(r=><tr className="border-t" key={r.id}><td>{r.id}</td><td>{f(r.pitchDeg)}</td><td>{f(r.downhill.x)} / {f(r.downhill.y)}</td><td>{f(r.datumM)}</td><td>{f(r.grossM2)}</td><td>{f(r.netM2)}</td></tr>)}</tbody></table></div>}
++  {result.scaleRows.length>0&&<div className="overflow-x-auto"><table className="w-full text-left"><caption>Written references and graphical spans</caption><thead><tr><th>Reference</th><th>Axis</th><th>Written m</th><th>Pixels</th><th>m/px</th></tr></thead><tbody>{result.scaleRows.map(r=><tr className="border-t" key={r.id}><td>{r.cite.raw} · {r.cite.locator}</td><td>{r.axis}</td><td>{f(r.spanM)}</td><td>{f(r.spanPx)}</td><td>{r.metresPerPixel.toPrecision(6)}</td></tr>)}</tbody></table></div>}
++  <h4 className="font-semibold">Investigation findings</h4><ul className="list-disc pl-5">{result.findings.map((r,i)=><li key={i}>{reviewReason(r.code)} {r.ids.join(', ')} {r.residual!==undefined?`· residual ${r.residual.toPrecision(5)}`:''} {r.detail??''}</li>)}</ul>
++  <p>Only explicitly associated dimensions and source evidence were used. Segment count is not a stock count. Unresolved findings remain held; no automatic approval.</p>
++ </section>;
++}
+--- a/app/components/takeoff/MeasurementEvidenceReview.tsx
++++ b/app/components/takeoff/MeasurementEvidenceReview.tsx
+@@ -1,5 +1,8 @@
+ 'use client';
+ import {useEffect,useMemo,useState} from 'react';
++import {DimensionGeometryReview} from './DimensionGeometryReview';
++import type {Result as DimensionGeometryResult} from '../../lib/takeoff/dimensionGeometry';
++type PhysicalReview={result:DimensionGeometryResult;expectedRevision:string};
+ import {referenceReviewBox,coverageReviewBox,conditionalCoverageArea,componentReviewBox,conditionalComponentLength,type MeasurementReview} from '../../lib/takeoff/measurementReview';
+ import type {ComponentIssue} from '../../lib/takeoff/componentCompleteness';
+ import type {CoverageKind} from '../../lib/takeoff/geometryCompleteness';
+@@ -7,11 +10,11 @@
+ /** Mount inside existing takeoff/assistant review surface. Source blob must be
+  * the exact normalized raster loaded through native authorized page reader.
+  * Read only; corrections use existing calibration and precision edit workflows. */
+-export function MeasurementEvidenceReview({review,sourceBlob}:{review:MeasurementReview;sourceBlob:Blob|null}){
++export function MeasurementEvidenceReview({review,sourceBlob,physical}:{review:MeasurementReview;sourceBlob:Blob|null;physical?:PhysicalReview}){
+  if(review.state==='held')return <p role="status">Measurement review unavailable: {reviewReason(review.reason)}</p>;
+- return <Evidence key={JSON.stringify([review.frame.quoteId,review.frame.scene.pageId,review.frame.scene.imageRevision,review.frame.scene.frameKey,review.frame.rasterSha256,review.frame.viewId,review.frame.calibrationRevision,review.frame.scanRevision,review.frame.geometryEvidenceRevision,review.frame.componentEvidenceRevision])} review={review} sourceBlob={sourceBlob}/>;
++ return <Evidence key={JSON.stringify([review.frame.quoteId,review.frame.scene.pageId,review.frame.scene.imageRevision,review.frame.scene.frameKey,review.frame.rasterSha256,review.frame.viewId,review.frame.calibrationRevision,review.frame.scanRevision,review.frame.geometryEvidenceRevision,review.frame.componentEvidenceRevision])} review={review} sourceBlob={sourceBlob} physical={physical}/>;
+ }
+-function Evidence({review,sourceBlob}:{review:ReviewDocument;sourceBlob:Blob|null}){
++function Evidence({review,sourceBlob,physical}:{review:ReviewDocument;sourceBlob:Blob|null;physical?:PhysicalReview}){
+  const {sourceWidth:w,sourceHeight:h}=review.frame.scene;
+  const [loaded,setLoaded]=useState<{blob:Blob;url:string}|null>(null),[error,setError]=useState('');
+  const [layer,setLayer]=useState<ReviewLayer>('calibration'),[mode,setMode]=useState<'compare'|'original'|'marked'>('compare'),[focus,setFocus]=useState<string|null>(null),[opacity,setOpacity]=useState(100),[coverageFocus,setCoverageFocus]=useState<CoverageKind|null>(null),[componentFocus,setComponentFocus]=useState<ComponentIssue|null>(null);
+@@ -57,5 +60,6 @@
+     <p>Amber = missing, red = extra, purple = duplicate, cyan = possible classification discrepancy, pink = unclassified. Same-position lines on separate physical levels are not duplicates. No automatic correction or deduction.</p>
+    </>}
+   </div>
++  {physical&&<DimensionGeometryReview result={physical.result} expectedRevision={physical.expectedRevision} review={review} sourceUrl={src??null}/>}
+  </section>;
+ }
+--- /dev/null
++++ b/tests/convergence/r65b34-dimension-geometry.test.ts
+@@ -0,0 +1,39 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {reconstructDimensionGeometry,type ReconstructionInput,type Binding,type GridPoint,type Dimension,type Citation} from '../../app/lib/takeoff/dimensionGeometry';
++const sha='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64);
++const p=(x:string,y:string):GridPoint=>({x,y});
++const cite=(sourceId:string,raw:string):Citation=>({sourceId,locator:'fixture:'+raw,raw});
++const plan=(raw:string)=>cite('plan',raw),section=(raw:string)=>cite('section',raw);
++function fixture(){
++ const sources:Binding['sources']=[{id:'plan',documentHash:sha,revision:'r1',pageIndex:0,viewId:'roof',kind:'plan'},{id:'section',documentHash:b,revision:'r1',pageIndex:1,viewId:'section-A',kind:'section'},{id:'spec',documentHash:c,revision:'r1',pageIndex:0,viewId:'spec',kind:'specification'}];
++ const binding:Binding={revision:'r1',sources,planId:'plan',rasterSha256:c,sourceWidth:1000,sourceHeight:1000};
++ const d=(id:string,axis:'x'|'y',from:string,to:string,text:string,source='plan'):Dimension=>({id,axis,from,to,text,cite:cite(source,text)});
++ const input:ReconstructionInput={...structuredClone(binding),scaleSpreadLimitPct:2,stations:{x:[{id:'a',pixel:10},{id:'b',pixel:160},{id:'c',pixel:300},{id:'d',pixel:900}],y:[{id:'a',pixel:10},{id:'b',pixel:180},{id:'c',pixel:270},{id:'d',pixel:400},{id:'e',pixel:800}]},dimensions:[d('x01','x','a','b','2 m'),d('x03','x','a','d','10 m'),d('x23','x','c','d','7 m'),d('y01','y','a','b','2 m'),d('y12','y','b','c','1 m'),d('y03','y','a','d','4 m'),d('y34','y','d','e','4 m'),d('overall','y','a','e','8000 mm','section')],footprints:[{id:'roof',points:[p('a','a'),p('d','a'),p('d','e'),p('a','e')],cite:plan('roof outline')}],faces:[{id:'north',points:[p('a','a'),p('d','a'),p('d','d'),p('a','d')],cite:plan('north roof'),pitchDeg:Math.atan(.5)*180/Math.PI,pitchEvidence:section('rise 2 / run 4'),directionEvidence:plan('fall north'),downhill:{from:p('a','d'),to:p('a','a')}},{id:'south',points:[p('a','d'),p('d','d'),p('d','e'),p('a','e')],cite:plan('south roof'),pitchDeg:Math.atan(.5)*180/Math.PI,pitchEvidence:section('rise 2 / run 4'),directionEvidence:plan('fall south'),downhill:{from:p('a','d'),to:p('a','e')}}],heights:[{id:'eave',faceId:'north',at:p('a','a'),metres:3,cite:section('eave RL 3 m')}],openings:[{id:'skylight',faceId:'north',points:[p('b','b'),p('c','b'),p('c','c'),p('b','c')],cite:plan('skylight opening')}],scope:{facesComplete:true,openingsComplete:true,cite:plan('complete independent fixture scope')}};
++ return {binding,input,d};
++}
++const close=(a:number|null|undefined,b:number)=>assert.ok(a!=null&&Math.abs(a-b)<1e-7,`${a} vs ${b}`);
++const run=(f=fixture())=>reconstructDimensionGeometry(f.binding,f.input);
++test('dimension chains reconstruct independently of source proportions and recover absent station interval',()=>{const r=run();assert.equal(r.state,'roof_candidate');assert.equal(r.scaleStatus,'inconsistent_proportions');close(r.stations.x.c-r.stations.x.b,1);assert.ok(r.findings.some(f=>f.code==='span_recovered_from_chain'));assert.equal(r.quantityApproved,false);assert.equal(r.writeAuthorized,false);});
++test('gable surface, opening deduction, ridge once, and propagated datum',()=>{const r=run();assert.equal(r.state,'roof_candidate');const k=Math.sqrt(1.25);close(r.totals?.planM2,80);close(r.totals?.grossM2,80*k);close(r.totals?.openingM2,k);close(r.totals?.netM2,79*k);close(r.totals?.openingPerimeterM,2+2*k);close(r.totals?.edgeM?.ridge,10);close(r.totals?.edgeM?.perimeter,20+16*k);assert.equal(r.totals?.openingCount,1);assert.equal(r.edges.filter(e=>e.faces.length===2).length,1);assert.ok(r.findings.some(f=>f.code==='face_elevation_recovered_from_continuity'));close(r.faces.find(f=>f.id==='south')?.datumM,7);});
++test('redundant dimension contradiction is held, not averaged',()=>{const f=fixture();f.input.dimensions.push(f.d('bad','x','a','d','10.1 m','section'));const r=run(f);assert.equal(r.state,'held');assert.equal(r.totals,null);assert.ok(r.findings.some(f=>f.code==='dimension_x_conflict'));});
++test('underconstrained chain does not use pixels',()=>{const f=fixture();f.input.dimensions=f.input.dimensions.filter(d=>d.id!=='x23');assert.equal(run(f).state,'held');});
++test('revision and source register are pinned',()=>{const f=fixture();f.input.sources[1].revision='r2';assert.equal(run(f).findings[0].code,'stale_or_wrong_source');});
++test('bare text must have a cited unit note',()=>{const f=fixture();f.input.dimensions[0].text=f.input.dimensions[0].cite.raw='2000';assert.equal(run(f).state,'held');f.input.dimensions[0].unitNote='mm';assert.equal(run(f).state,'held');f.input.dimensions[0].unitEvidence=plan('all dimensions mm');assert.equal(run(f).state,'roof_candidate');});
++test('reverse dimension direction and imperial conversion',()=>{const f=fixture();f.input.dimensions[0]=f.d('x01','x','b','a','200 cm');assert.equal(run(f).state,'roof_candidate');});
++test('elevation conflicts preserve plan only',()=>{const f=fixture();f.input.heights.push({id:'bad',faceId:'south',at:p('d','e'),metres:4,cite:section('RL 4 m')});const r=run(f);assert.equal(r.state,'plan_candidate');assert.equal(r.totals?.grossM2,null);assert.ok(r.findings.some(f=>f.code==='elevation_conflict'));});
++test('pitch/flow discontinuity along ridge holds',()=>{const f=fixture();f.input.faces[1].downhill={from:p('a','d'),to:p('d','e')};const r=run(f);assert.equal(r.state,'plan_candidate');assert.ok(r.findings.some(f=>f.code==='shared_edge_pitch_discontinuity'));});
++test('absence of elevations cannot be replaced by arbitrary zero datum',()=>{const f=fixture();f.input.heights=[];const r=run(f);assert.equal(r.state,'plan_candidate');assert.ok(r.findings.some(f=>f.code==='elevation_underdetermined'));});
++test('missing face scope returns projected footprint only',()=>{const f=fixture();f.input.scope.facesComplete=false;const r=run(f);assert.equal(r.state,'plan_candidate');assert.equal(r.totals?.grossM2,null);});
++test('missing opening coverage does not assert net or count',()=>{const f=fixture();f.input.scope.openingsComplete=false;const r=run(f);assert.equal(r.state,'roof_candidate');assert.equal(r.totals?.netM2,null);assert.equal(r.totals?.openingCount,null);assert.equal(r.totals?.openingPerimeterM,null);});
++test('overlap and gap rejected',()=>{const f=fixture();f.input.faces[1].points=[p('a','c'),p('d','c'),p('d','e'),p('a','e')];assert.ok(run(f).findings.some(f=>f.code==='face_overlap'));f.input.faces[0].points=[p('a','a'),p('d','a'),p('d','b'),p('a','b')];assert.ok(run(f).findings.some(f=>f.code==='face_gap'));});
++test('opening crossing a face boundary rejected',()=>{const f=fixture();f.input.openings[0].points=[p('b','b'),p('c','b'),p('c','e'),p('b','e')];assert.equal(run(f).state,'plan_candidate');});
++test('overlapping duplicate openings rejected',()=>{const f=fixture();f.input.openings.push({...f.input.openings[0],id:'duplicate'});assert.ok(run(f).findings.some(f=>f.code==='overlapping_openings'));});
++test('unknown source cannot supply pitch',()=>{const f=fixture();f.input.faces[0].pitchEvidence=cite('unknown','pitch');assert.equal(run(f).state,'plan_candidate');});
++test('nonuniform axes even when each axis is uniformly scaled',()=>{const f=fixture();const px={x:[0,100,150,500],y:[0,200,300,400,800]};for(const axis of ['x','y'] as const)f.input.stations[axis].forEach((s,i)=>s.pixel=px[axis][i]);assert.equal(run(f).scaleStatus,'nonuniform_axes');f.input.declaredNotToScale=plan('NTS');assert.equal(run(f).scaleStatus,'declared_not_to_scale');});
++test('same-plane split along a ridge segment uses noded shared boundaries without duplicate lengths',()=>{const f=fixture();const south=f.input.faces[1];south.points=[p('a','d'),p('b','d'),p('b','e'),p('a','e')];f.input.faces.push({...south,id:'south2',points:[p('b','d'),p('d','d'),p('d','e'),p('b','e')]});const r=run(f);assert.equal(r.state,'roof_candidate');close(r.totals?.edgeM?.ridge,10);close(r.totals?.edgeM?.coplanar,4*Math.sqrt(1.25));assert.equal(r.edges.filter(e=>e.kind==='ridge').length,2);});
++test('invalid source pixel order against written constraints is rejected',()=>{const f=fixture();f.input.dimensions.push(f.d('short','x','a','c','1 m'));assert.equal(run(f).state,'held');});
++test('conflicting independently associated specification pitch is held',()=>{const f=fixture();f.input.pitchChecks=[{id:'spec-pitch',faceId:'north',degrees:30,cite:cite('spec','30 degrees')}];assert.ok(run(f).findings.some(f=>f.code==='pitch_evidence_conflict'));});
++test('a second height check on the same face must agree with its slope',()=>{const f=fixture();f.input.heights.push({id:'ridge-height',faceId:'north',at:p('a','d'),metres:5,cite:section('ridge RL 5 m')});assert.equal(run(f).state,'roof_candidate');f.input.heights[1].metres=5.5;assert.equal(run(f).state,'plan_candidate');});
++test('pitch recovered from a written height difference and physical run, not raster',()=>{const f=fixture();f.input.faces[0].pitchDeg=null;f.input.faces[0].pitchEvidence=undefined;f.input.heights.push({id:'ridge-height',faceId:'north',at:p('a','d'),metres:5,cite:section('ridge RL 5 m')});const r=run(f);assert.equal(r.state,'roof_candidate');close(r.faces[0].pitchDeg,Math.atan(.5)*180/Math.PI);assert.ok(r.findings.some(f=>f.code==='pitch_recovered_from_height_difference'));});
++test('unknown pitch with one height does not infer slope',()=>{const f=fixture();f.input.faces[0].pitchDeg=null;assert.equal(run(f).state,'plan_candidate');});
+--- /dev/null
++++ b/tests/plan-r65b34/physical-oracle.py
+@@ -0,0 +1,51 @@
++"""Independent deterministic 3D oracle. Fixture roles/coordinates known at generation;
++not extraction accuracy. GEOS verifies projected polygons and independent 3D
++triangle cross products and endpoint identities establish areas and lengths."""
++import json, random, math, sys
++from shapely.geometry import Polygon
++from shapely.ops import unary_union
++rng=random.Random(6534)
++def norm(a): return math.sqrt(sum(x*x for x in a))
++def sub(a,b): return tuple(x-y for x,y in zip(a,b))
++def cross(a,b): return (a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
++def area3(r): return sum(norm(cross(sub(r[i],r[0]),sub(r[i+1],r[0])))/2 for i in range(1,len(r)-1))
++def cite(raw,source='plan'): return dict(sourceId=source,locator='oracle:'+raw,raw=raw)
++def case(i):
++    half=rng.randint(4,12); w=2*half+rng.randint(3,24); h=2*half; rise=rng.randint(1,6); z0=rng.randint(-2,10); mode=['gable','hip','valley','flat'][i%4]
++    if mode=='flat': rise=0
++    # Vertex elevations are independently assigned; gradients are not used for oracle output.
++    a=(0,0,z0); b=(w,0,z0); c=(w,h,z0); d=(0,h,z0)
++    l=(half if mode=='hip' else 0,half,z0+(-rise if mode=='valley' else rise)); rr=(w-half if mode=='hip' else w,half,l[2]);
++    rings=[[a,b,rr,l],[l,rr,c,d]]; downs=[(l,(l[0],0,z0)),(l,(l[0],h,z0))]
++    if mode=='hip': rings += [[a,l,d],[b,c,rr]]; downs += [(l,(0,half,z0)),(rr,(w,half,z0))]
++    if mode=='valley': downs=[(a,l),(d,l)]
++    opening=[(1,1,z0+(-rise if mode=='valley' else rise)/half),(2,1,z0+(-rise if mode=='valley' else rise)/half),(2,2,z0+2*(-rise if mode=='valley' else rise)/half),(1,2,z0+2*(-rise if mode=='valley' else rise)/half)] if mode!='hip' else []
++    # Distinct source pixel stations, deliberately uneven.
++    pts=[a,b,c,d]+[p for r in rings for p in r]+[p for pair in downs for p in pair]+opening
++    stations={}; ids={}; dims=[]
++    for axis,k in [('x',0),('y',1)]:
++        vals=sorted({p[k] for p in pts}); ids[axis]={v:f'{axis}{j}' for j,v in enumerate(vals)}; px=5; stations[axis]=[]
++        for j,v in enumerate(vals):
++            px+=rng.randint(25,90);stations[axis].append(dict(id=ids[axis][v],pixel=px));
++            if j: 
++                text=f'{v-vals[j-1]} m';dims.append(dict(id=f'{axis}d{j}',axis=axis,**{'from':ids[axis][vals[j-1]],'to':ids[axis][v]},text=text,cite=cite(text)))
++        text=f'{vals[-1]-vals[0]} m';dims.append(dict(id=axis+'overall',axis=axis,**{'from':ids[axis][vals[0]],'to':ids[axis][vals[-1]]},text=text,cite=cite(text,'section')))
++    def p(q):return dict(x=ids['x'][q[0]],y=ids['y'][q[1]])
++    def ring(id,r):return dict(id=id,points=list(map(p,r)),cite=cite(id))
++    sources=[dict(id='plan',documentHash='a'*64,revision='r1',pageIndex=0,viewId='roof',kind='plan'),dict(id='section',documentHash='b'*64,revision='r1',pageIndex=1,viewId='section',kind='section')]
++    binding=dict(revision='r1',sources=sources,planId='plan',rasterSha256='c'*64,sourceWidth=1000,sourceHeight=1000)
++    faces=[]
++    for j,r in enumerate(rings):
++        start,end=downs[j]; pitch=math.degrees(math.atan(rise/half));faces.append(dict(**ring(f'f{j}',r),pitchDeg=pitch,pitchEvidence=cite(str(pitch),'section'),directionEvidence=cite('downhill'),downhill={'from':p(start),'to':p(end)}))
++    inp=dict(**binding,scaleSpreadLimitPct=2,stations=stations,dimensions=dims,footprints=[ring('footprint',[a,b,c,d])],faces=faces,heights=[dict(id='RL',faceId='f0',at=p(a),metres=z0,cite=cite(str(z0),'section'))],openings=[dict(**ring('opening',opening),faceId='f0')] if opening else [],scope=dict(facesComplete=True,openingsComplete=True,cite=cite('fixture scope')))
++    plan=unary_union([Polygon([(p[0],p[1]) for p in r]) for r in rings]).area
++    gross=sum(area3(r) for r in rings); deduct=area3(opening) if opening else 0
++    ledger={}
++    for j,r in enumerate(rings):
++        for k,a1 in enumerate(r):
++            b1=r[(k+1)%len(r)]; key=tuple(sorted([a1,b1]));ledger.setdefault(key,[]).append(j)
++    edges=[]
++    for (a1,b1),fs in ledger.items():
++        kind='perimeter' if len(fs)==1 else 'coplanar' if mode=='flat' else 'valley' if mode=='valley' else 'ridge' if a1[2]==b1[2] else 'hip';edges.append(dict(a=a1,b=b1,length=norm(sub(a1,b1)),kind=kind,faces=len(fs)))
++    return dict(id=i,mode=mode,binding=binding,input=inp,expected=dict(plan=plan,gross=gross,opening=deduct,net=gross-deduct,edges=edges,openingCount=int(bool(opening))))
++json.dump([case(i) for i in range(400)],sys.stdout,separators=(',',':'))
+--- /dev/null
++++ b/tests/plan-r65b34/check-physical-oracle.cjs
+@@ -0,0 +1,12 @@
++const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
++const {reconstructDimensionGeometry}=require(path.join(process.argv[2],'dimensionGeometry.js'));
++const cases=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));let checks=0,max=0;const modes={};
++const close=(a,b,label)=>{const err=Math.abs(a-b);assert.ok(Number.isFinite(a)&&err<1e-7,`${label}: ${a} != ${b}`);max=Math.max(max,err);checks++;};
++for(const c of cases){const r=reconstructDimensionGeometry(c.binding,c.input),e=c.expected;assert.equal(r.state,'roof_candidate',`${c.id}: ${JSON.stringify(r.findings)}`);modes[c.mode]=(modes[c.mode]??0)+1;
++ for(const [key,v] of [['planM2',e.plan],['grossM2',e.gross],['openingM2',e.opening],['netM2',e.net],['openingCount',e.openingCount]])close(r.totals[key],v,`${c.id} ${key}`);
++ assert.equal(r.edges.length,e.edges.length,`case ${c.id} edge count`);const used=new Set();
++ for(const edge of e.edges){const dist=(a,b)=>Math.hypot(a.x-b[0],a.y-b[1],a.z-b[2]);const match=r.edges.find(x=>dist(x.a,edge.a)<1e-7&&dist(x.b,edge.b)<1e-7||dist(x.a,edge.b)<1e-7&&dist(x.b,edge.a)<1e-7);assert.ok(match&&!used.has(match.id),`case ${c.id} unmatched edge ${JSON.stringify(edge)}`);used.add(match.id);assert.equal(match.kind,edge.kind);assert.equal(match.faces.length,edge.faces);close(match.lengthM,edge.length,`${c.id} edge`);}
++ // Adverse independent source conflict: no quantities permitted.
++ const bad=structuredClone(c.input);const d=bad.dimensions.at(-1);d.text=d.cite.raw='999 m';const held=reconstructDimensionGeometry(c.binding,bad);assert.equal(held.state,'held');assert.equal(held.totals,null);
++}
++console.log(JSON.stringify({cases:cases.length,modes,scalarChecks:checks,adverseDimensionCases:cases.length,maxAbsoluteError:max}));
+--- /dev/null
++++ b/tests/plan-r65b34/audit-physical-demo.cjs
+@@ -0,0 +1,22 @@
++/** Independent manual transcription of the public schematic. No inferred pitch,
++ * openings, dormer apex location, or scale-based interpolation. */
++const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto');
++const {reconstructDimensionGeometry}=require(path.join(process.argv[2],'dimensionGeometry.js'));
++const image=fs.readFileSync('public/takeoff-demo/roofplan-baseline.png'),hash=crypto.createHash('sha256').update(image).digest('hex');assert.equal(hash,'65ccb613256776882d49278d17e5063ffb99cec7d16d10d8147b104a6247099c');
++const source={id:'plan',documentHash:hash,revision:'public-demo-original',pageIndex:0,viewId:'roof',kind:'plan'};
++const binding={revision:'manual-demo-audit-B34',sources:[source],planId:'plan',rasterSha256:hash,sourceWidth:998,sourceHeight:786};
++const cite=(raw,locator)=>({sourceId:'plan',raw,locator});const unitEvidence=cite('Metres interpreted from captured 9.15 m reference; drawing labels omit units','B33 audit assumption');
++const d=(id,axis,from,to,text,locator)=>({id,axis,from,to,text,unitNote:'m',unitEvidence,cite:cite(text,locator)});
++const p=(x,y)=>({x,y});
++const input={...binding,scaleSpreadLimitPct:2,stations:{x:[{id:'L',pixel:87},{id:'A',pixel:312},{id:'B',pixel:507},{id:'R',pixel:731}],y:[{id:'T',pixel:58},{id:'ridge',pixel:285},{id:'E',pixel:510},{id:'D',pixel:601}]},dimensions:[d('x-left','x','L','A','3.05','bottom chain left'),d('x-middle','x','A','B','3.05','bottom chain centre'),d('x-right','x','B','R','3.05','bottom chain right'),d('x-total','x','L','R','9.15','bottom overall'),d('y-half','y','T','ridge','3.05','right upper'),d('y-main','y','T','E','6.1','right main'),d('y-total','y','T','D','7.6','right overall'),d('y-extension','y','E','D','1.5','right extension')],footprints:[{id:'footprint',points:[p('L','T'),p('R','T'),p('R','E'),p('B','E'),p('B','D'),p('A','D'),p('A','E'),p('L','E')],cite:cite('Manually associated outer boundary','original visible perimeter')}],faces:[],heights:[],openings:[],scope:{facesComplete:false,openingsComplete:false,cite:cite('Pitch, height, opening dimensions and dormer geometry not established','manual audit limitations')}};
++const r=reconstructDimensionGeometry(binding,input);assert.equal(r.state,'plan_candidate');assert.equal(r.scaleStatus,'inconsistent_proportions');assert.ok(Math.abs(r.totals.planM2-60.39)<1e-9);assert.equal(r.totals.grossM2,null);assert.equal(r.totals.netM2,null);
++const scan=JSON.parse(fs.readFileSync('app/(marketing)/takeoff-demo/demo-data/scan.json','utf8'));
++const src=`data:image/png;base64,${image.toString('base64')}`,poly=ps=>ps.map(p=>`${p.x},${p.y}`).join(' '),foot=r.footprints[0];
++const sx=r.scaleRows.filter(s=>s.axis==='x');const spread=(Math.max(...sx.map(s=>s.metresPerPixel))/Math.min(...sx.map(s=>s.metresPerPixel))-1)*100;
++const stats={state:r.state,scaleStatus:r.scaleStatus,projectedFootprintM2:r.totals.planM2,grossSurfaceM2:null,netSurfaceM2:null,horizontalSpanPixels:sx.slice(0,3).map(s=>s.spanPx),horizontalSpanMetres:sx.slice(0,3).map(s=>s.spanM),horizontalScaleSpreadPct:spread,physicalStations:r.stations,findings:r.findings};console.log(JSON.stringify(stats,null,2));
++if(process.argv[3]){
++ const original=`<image href="${src}" width="998" height="786"/>`,scanLayer=scan.roof_areas.map(s=>`<polygon points="${poly(s.points)}" fill="#2563eb" fill-opacity=".12" stroke="#2563eb" stroke-width="4"/>`).join('');
++ const refs=[...input.dimensions.map((d,i)=>{const a=input.stations[d.axis].find(p=>p.id===d.from).pixel,b=input.stations[d.axis].find(p=>p.id===d.to).pixel;return d.axis==='x'?`<line x1="${a}" y1="${i===3?762:682}" x2="${b}" y2="${i===3?762:682}" stroke="#b45309" stroke-width="5" stroke-opacity=".75"/>`:`<line x1="${[805,877,960,877][i-4]}" y1="${a}" x2="${[805,877,960,877][i-4]}" y2="${b}" stroke="#b45309" stroke-width="5" stroke-opacity=".75"/>`;})].join('');
++ const html=`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QuoteCore+ | Dimension-driven physical review</title><style>body{font:15px system-ui;color:#202938;background:#f5f6f8;max-width:1300px;margin:auto;padding:24px}h1{font-size:28px}h2{font-size:17px}.notice{background:white;border-left:4px solid #b45309;padding:14px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.pane{background:white;padding:15px;border:1px solid #d9dde4;border-radius:9px}.pane svg,.pane img{width:100%;height:auto;display:block}.metrics{display:flex;flex-wrap:wrap;gap:28px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px;border-bottom:1px solid #e2e8f0}button{padding:8px 12px;margin-right:6px;cursor:pointer;border:1px solid #cbd5e1;border-radius:6px;background:white}button[aria-pressed=true]{background:#fff2e5;border-color:#b45309}small{color:#475569}@media(max-width:760px){.grid{grid-template-columns:1fr}}</style><h1>QuoteCore+ Intelligence <small>R6.5B3.4</small></h1><h2>Dimension-driven physical geometry · public demonstration audit</h2><p class="notice"><b>Plan footprint candidate only.</b> Written dimensions conflict with graphical proportions. This is a manually associated schematic, not field truth. Metres are interpreted from the captured calibration. Pitch, roof heights, opening sizes and the dormer apex remain unresolved; no gross or net sloping area is asserted.</p><div class="metrics"><p>Written projected footprint<br><b>${r.totals.planM2.toFixed(2)} m²</b></p><p>Horizontal chain scale spread<br><b>${spread.toFixed(2)}%</b></p><p>Gross / net sloping area<br><b>Not established</b></p></div><div class="grid"><section class="pane"><h2>1 · Original drawing</h2><img src="${src}" alt="Original public roof drawing"></section><section class="pane"><h2>2 · Original with evidence layers</h2><button aria-pressed="true" onclick="toggleLayer(this,'refs')">Written spans</button><button aria-pressed="true" onclick="toggleLayer(this,'scan')">Captured Scan Assist outline</button><button aria-pressed="true" onclick="toggleLayer(this,'source')">Associated boundary</button><svg viewBox="0 0 998 786" role="img" aria-label="Original with written references and captured scan outline">${original}<g id="scan">${scanLayer}</g><g id="source"><polygon points="${poly(foot.sourcePoints)}" stroke="#059669" stroke-width="4" fill="none" stroke-dasharray="10 5"/></g><g id="refs">${refs}</g></svg><p>Amber: transcribed dimension spans. Blue: actual recorded Scan Assist outline. Green: associated source perimeter (not corrected coordinates).</p></section><section class="pane"><h2>3 · Reconstructed physical plan (equal metre axes)</h2><svg viewBox="-1 -1 12 9.6" role="img" aria-label="Physical footprint 9.15 by 7.6 metres"><polygon points="${poly(foot.points)}" fill="#dbeafe" stroke="#2563eb" stroke-width=".04"/><line x1="0" y1="3.05" x2="9.15" y2="3.05" stroke="#94a3b8" stroke-dasharray=".12 .12" stroke-width=".025"/><text x="4.575" y="-0.28" text-anchor="middle" font-size=".28">9.15 m</text><text x="4.575" y="6.77" text-anchor="middle" font-size=".25">3.05 m</text><text x="9.55" y="3.05" font-size=".25">6.10 m</text><text x="6.3" y="7.35" font-size=".25">1.50 m</text><line x1="0" y1="8.1" x2="1" y2="8.1" stroke="#334155" stroke-width=".04"/><text x=".5" y="8.4" font-size=".22" text-anchor="middle">1 m</text></svg><p>Only the dimension-supported footprint and 3.05 m horizontal datum are shown. The internal roof faces and openings are intentionally not invented.</p></section><section class="pane"><h2>4 · Dimensional discrepancies</h2><table><thead><tr><th>Written</th><th>Axis</th><th>Span px</th><th>m/px</th></tr></thead><tbody>${r.scaleRows.map(s=>`<tr><td>${s.cite.raw} m</td><td>${s.axis}</td><td>${s.spanPx}</td><td>${s.metresPerPixel.toFixed(6)}</td></tr>`).join('')}</tbody></table><p>All three lower spans say 3.05 m, yet measure ${sx.slice(0,3).map(s=>s.spanPx).join(', ')} px. A global or even a two-axis scale cannot reproduce these printed dimensions. The 9.15 = 3 × 3.05 and 7.6 = 6.1 + 1.5 equations close exactly.</p></section></div><script>function toggleLayer(btn,id){const shown=btn.getAttribute('aria-pressed')==='true';btn.setAttribute('aria-pressed',String(!shown));document.getElementById(id).style.display=shown?'none':'';}</script><p>Offline candidate demonstration; not mounted React UI, automatic extraction, surveyed truth or a commercial quantity. No original data changed.</p></html>`;
++ fs.writeFileSync(process.argv[3],html);
++}

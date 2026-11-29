@@ -1,0 +1,12 @@
+Gate,Status,Detail
+Unified orchestration,Passed focused,19 strict TypeScript tests with trusted mock host
+Fresh scope and revisions,Passed mocked,Before and after read and action; complete host revision coverage required
+Actual native reader adapter,Implemented unmounted,Calls existing authenticated reader; syntax only; no DB access
+Complete authorized setup inventory,Open,Independent host dependency required; no silent use of mapped-only job catalogue
+Native review UI,Implemented unmounted,TSX syntax only; full app and React typecheck required
+Offline real-project preview,Passed desktop/mobile,Precomputed native DTO and local selections; not live route or actual product rules
+Lot7 multi-library scenario,Passed conditional,Four selections and one missing valley; geometry and prior alternatives unchanged
+Persistence and learning,Open,No migration or approval grants
+Real measurement and material acceptance,Open,Manually associated Lot7 and illustrative product rules
+Live AI qualification,Open,No separate paid API calls
+Commercial pricing,Blocked,Physical/material acceptance and authorized application integration required

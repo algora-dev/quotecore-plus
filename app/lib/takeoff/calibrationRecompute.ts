@@ -8,6 +8,7 @@
 // counts) are skipped and listed.
 import type { EffectiveCalibration } from './calibrationTypes';
 import { METERS_PER_FOOT } from './calibrationCandidates';
+import { polygonArea, polygonPerimeter, verticesDistinct, findSelfIntersection, GEOMETRY_TOLERANCE } from './precision/precisionGeometry';
 
 export type RecomputeMeasurementType =
   | 'line'
@@ -113,24 +114,22 @@ export interface RecomputeResult {
   skipped: RecomputeSkipped[];
 }
 
-function polygonPixelArea(points: ReadonlyArray<{ x: number; y: number }>): number {
-  let sum = 0;
-  for (let i = 0; i < points.length; i++) {
-    const j = (i + 1) % points.length;
-    sum += points[i].x * points[j].y;
-    sum -= points[j].x * points[i].y;
-  }
-  return Math.abs(sum / 2);
+// Bound quadratic topology validation for untrusted/stored geometry. Native
+// scene paths are normally small; larger polygons need explicit review.
+export const MAX_RECOMPUTE_POINTS = 2048;
+function validPoints(points: ReadonlyArray<{x:number;y:number}>): boolean {
+  return Array.isArray(points) && points.length <= MAX_RECOMPUTE_POINTS &&
+    Array.from(points).every(p=>p!=null && Number.isFinite(p.x) && Number.isFinite(p.y));
 }
-
+function polygonPixelArea(points: ReadonlyArray<{ x: number; y: number }>): number {
+  if (!validPoints(points) || points.length<3) return NaN;
+  const vertices=points.map((point,i)=>({point,id:String(i)}));
+  const area=polygonArea(vertices);
+  return Number.isFinite(area) && area>GEOMETRY_TOLERANCE && verticesDistinct(vertices) && !findSelfIntersection(vertices) ? area : NaN;
+}
 function polylinePixelLength(points: ReadonlyArray<{ x: number; y: number }>): number {
-  let total = 0;
-  for (let i = 1; i < points.length; i++) {
-    const dx = points[i].x - points[i - 1].x;
-    const dy = points[i].y - points[i - 1].y;
-    total += Math.sqrt(dx * dx + dy * dy);
-  }
-  return total;
+  if (!validPoints(points) || points.length<2 || points.some((p,i)=>i>0 && Math.hypot(p.x-points[i-1].x,p.y-points[i-1].y)<=GEOMETRY_TOLERANCE)) return NaN;
+  return polygonPerimeter(points.map((point,i)=>({point,id:String(i)})),false);
 }
 
 /** Pitch factor identical to app/lib/pricing/engine.ts rafterPitchFactor. */
@@ -166,7 +165,7 @@ function hasGeometry(m: RecomputeMeasurementRecord): boolean {
 export function computeCalibrationRecompute(input: RecomputeInput): RecomputeResult {
   const { measurements, roofAreas, oldScale, newCalibration } = input;
 
-  if (!newCalibration || !Number.isFinite(newCalibration.scale) || newCalibration.scale <= 0) {
+  if (!newCalibration || !Number.isFinite(newCalibration.scale) || newCalibration.scale <= 0 || !['meters','feet'].includes(newCalibration.unit)) {
     throw new Error('computeCalibrationRecompute: invalid newCalibration');
   }
   if (oldScale !== null && (!Number.isFinite(oldScale) || oldScale <= 0)) {
@@ -184,6 +183,8 @@ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeRes
 
   // --- Roof areas first: their recomputed plan areas feed derived entries. ---
   const newPlanAreaByRoofAreaId = new Map<string, number>();
+  const roofIds = new Set<string>();
+  const measurementIds = new Set<string>();
   for (const ra of roofAreas) {
     if (!ra || typeof ra.id !== 'string' || !Array.isArray(ra.points) || ra.points.length < 3) {
       errors.push({
@@ -193,12 +194,14 @@ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeRes
       });
       continue;
     }
+    if (roofIds.has(ra.id)) { errors.push({recordId:ra.id,code:'INVALID_RECORD',message:'duplicate roof geometry identity'}); continue; }
+    roofIds.add(ra.id);
     const pxArea = polygonPixelArea(ra.points);
     if (!Number.isFinite(pxArea) || pxArea <= 0) {
       errors.push({
         recordId: ra.id,
         code: 'MISSING_GEOMETRY',
-        message: 'roof area polygon has zero pixel area - cannot rescale',
+        message: 'roof area polygon has invalid geometry or zero pixel area - cannot rescale',
       });
       continue;
     }
@@ -217,8 +220,11 @@ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeRes
       continue;
     }
 
+    if (measurementIds.has(m.id)) { errors.push({recordId:m.id,code:'INVALID_RECORD',message:'duplicate measurement identity'}); continue; }
+    measurementIds.add(m.id);
     // Scale-independent: point counts.
     if (m.type === 'point') {
+      if (!Number.isSafeInteger(m.value) || m.value<=0) { errors.push({recordId:m.id,code:'INVALID_RECORD',message:'invalid point count'}); continue; }
       skipped.push({ id: m.id, type: m.type, reason: 'count is scale-independent' });
       continue;
     }
@@ -275,23 +281,24 @@ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeRes
           errors.push({
             recordId: m.id,
             code: 'MISSING_GEOMETRY',
-            message: 'source polygon has zero pixel area - cannot rescale derived entry',
+            message: 'source polygon has invalid geometry or zero pixel area - cannot rescale derived entry',
           });
           continue;
         }
         newPlan = pxArea * s * s;
-      } else if (oldScale !== null) {
+      } else if (oldScale !== null && ei.value_basis !== 'pitched') {
         newPlan = ei.plan_value! * (s / oldScale) * (s / oldScale);
       } else {
         errors.push({
           recordId: m.id,
           code: 'MISSING_OLD_SCALE',
-          message: 'derived entry has no resolvable source polygon and no prior calibration - resolve or remove it before recalibrating',
+          message: 'derived entry has no resolvable source polygon or usable plan-only fallback - resolve or remove it before recalibrating',
         });
         continue;
       }
 
       const pitch = resolved?.pitch ?? 0;
+      if (ei.value_basis === 'pitched' && (resolved?.pitch == null || !Number.isFinite(pitch) || pitch<0 || pitch>=90)) { errors.push({recordId:m.id,code:'INVALID_RECORD',message:'pitched entry needs a valid source pitch'}); continue; }
       const newValue =
         ei.value_basis === 'pitched' ? newPlan * rafterPitchFactor(pitch) : newPlan;
 
@@ -305,7 +312,7 @@ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeRes
     }
 
     // Geometry-bearing records.
-    if (!hasGeometry(m)) {
+    if (!hasGeometry(m) || !validPoints(m.points!)) {
       errors.push({
         recordId: m.id,
         code: 'MISSING_GEOMETRY',
@@ -317,8 +324,8 @@ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeRes
     const pts = m.points!;
     switch (m.type) {
       case 'line': {
-        if (pts.length < 2) {
-          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'line needs 2 points' });
+        if (pts.length !== 2) {
+          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'line needs exactly 2 points' });
           continue;
         }
         const px = polylinePixelLength(pts.slice(0, 2));
@@ -342,7 +349,7 @@ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeRes
       case 'length_x_height_freestyle':
       case 'multi_lineal_lxh_freestyle': {
         const height = m.entryInputs?.height_m;
-        if (typeof height !== 'number' || !(height > 0)) {
+        if (typeof height !== 'number' || !Number.isFinite(height) || !(height > 0)) {
           errors.push({
             recordId: m.id,
             code: 'INVALID_RECORD',
@@ -364,7 +371,7 @@ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeRes
           continue;
         }
         const depth = m.entryInputs?.depth_m;
-        if (typeof depth !== 'number' || !(depth > 0)) {
+        if (typeof depth !== 'number' || !Number.isFinite(depth) || !(depth > 0)) {
           errors.push({
             recordId: m.id,
             code: 'INVALID_RECORD',
@@ -374,7 +381,7 @@ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeRes
         }
         const pxArea = polygonPixelArea(pts);
         if (!(pxArea > 0)) {
-          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'volume_3d polygon has zero pixel area - cannot rescale' });
+          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'volume_3d polygon has invalid geometry or zero pixel area - cannot rescale' });
           continue;
         }
         measurementUpdates.push({ id: m.id, type: m.type, value: pxArea * sMeters * sMeters * depth });
@@ -387,7 +394,7 @@ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeRes
         }
         const pxArea = polygonPixelArea(pts);
         if (!(pxArea > 0)) {
-          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'area polygon has zero pixel area - cannot rescale' });
+          errors.push({ recordId: m.id, code: 'MISSING_GEOMETRY', message: 'area polygon has invalid geometry or zero pixel area - cannot rescale' });
           continue;
         }
         measurementUpdates.push({ id: m.id, type: m.type, value: pxArea * s * s });
@@ -403,12 +410,16 @@ export function computeCalibrationRecompute(input: RecomputeInput): RecomputeRes
     }
   }
 
+  // A failed recalibration has no usable update payload, even when some rows
+  // were individually valid. Callers must resolve errors and retry.
+  for (const u of measurementUpdates) if (!Number.isFinite(u.value) || u.value<=0 || (u.planValue!==undefined && (!Number.isFinite(u.planValue)||u.planValue<=0))) errors.push({recordId:u.id,code:'INVALID_RECORD',message:'invalid recomputed quantity'});
+  for (const u of roofAreaUpdates) if (!Number.isFinite(u.area)||u.area<=0) errors.push({recordId:u.id,code:'INVALID_RECORD',message:'invalid recomputed roof area'});
   return {
     ok: errors.length === 0,
     errors,
-    measurementUpdates,
-    roofAreaUpdates,
-    provenance,
+    measurementUpdates: errors.length ? [] : measurementUpdates,
+    roofAreaUpdates: errors.length ? [] : roofAreaUpdates,
+    provenance: errors.length ? [] : provenance,
     skipped,
   };
 }

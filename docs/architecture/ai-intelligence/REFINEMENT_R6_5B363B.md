@@ -1,0 +1,3 @@
+# R6.5B3.6.3B — material calculation alternatives and naming readiness
+
+Read `proposals/R6_5B363B/INTEGRATION_HANDOVER.md`, `NAMING_GUIDE.md`, and prior B363A quantity architecture. Review-only after B363A. Native decimal waste, pack, density and spacing helpers plus B362 offcuts bridge. Exact physical/catalog/rule and scenario fingerprints; alternative selection without original quantity mutation. Naming audit is advisory, not live library matching. 18 new tests, complete cumulative runner exit 0, Lot7 conditional replay. No pricing calculation, real catalog adapter, mounted UI, persistent scenario history or live AI qualification. B363C authorized catalogue metadata, matching, substitution and overlap checks next. Keep all previous acceptance gates.

@@ -5,7 +5,8 @@ import { getSignedUrl } from '@/app/lib/storage/helpers';
 import { BUCKETS } from '@/app/lib/storage/buckets';
 import { TakeoffPage } from './TakeoffPage';
 import { loadTakeoffHydrationData } from './actions';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
+import { isReservedPilotQuote } from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
 import { loadCompanyEntitlements } from '@/app/lib/billing/entitlements';
 import { companyHasAiCalibration } from '@/app/lib/takeoff/calibrationFlag';
 import { companyHasTakeoffTouch } from '@/app/lib/takeoff/takeoffTouchFlag';
@@ -36,6 +37,8 @@ export default async function Page({
   if (quoteError || !quote) {
     notFound();
   }
+
+  if (isReservedPilotQuote(quoteId)) redirect(`/${workspaceSlug}/quotes/${quoteId}/intelligence-review`);
 
   const ent = await loadCompanyEntitlements(profile.company_id);
   const isOverStorage = ent.isOverStorage;

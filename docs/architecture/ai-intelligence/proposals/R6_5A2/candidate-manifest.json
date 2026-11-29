@@ -1,0 +1,169 @@
+{
+  "stage": "R6.5A2",
+  "status": "review-only; no protected source changes applied to cumulative repository",
+  "base": "R6.5A-review repository, native R6.4 baseline",
+  "base_archive_sha256": "41c6b3a3d6cbd38eaf731b528433642c965cfbf89d76ca8bef15a044093ed4b0",
+  "patch_sha256": "c517ca4f23b2c8fc9d1a2e0a7f3d130f9e60f7418a44e853cbf75a01f7a14418",
+  "changes": {
+    "app/(auth)/[workspaceSlug]/quotes/[id]/summary/page.tsx": {
+      "before": "b00e2d76b55a9161bddd94617791ae2c028c903fa2f73f688957370279d2cf16",
+      "after": "6b3a264f3d2e677829a9b0f33b995dcab2b034a79f7ee5f55c61a7ff47a9d5b2"
+    },
+    "app/(auth)/[workspaceSlug]/quotes/actions.ts": {
+      "before": "622651b13ee28d079e4ab906a912dd6a252716bb793539b8adc808c39d0a7c98",
+      "after": "31a248c9fc025666710364507167ff228d9ddf86fabf5654cfcec563881d19bb"
+    },
+    "app/lib/pricing/calcTracer.ts": {
+      "before": "bdde5a25488292a9b827abcf1c4e4b9a1eb3fd7994afee3b0a481ed6290f7b3a",
+      "after": "99707ae7d06c121c5a3bf7d84d31ccdf0054eb8f22582c787bb966ebc51ef70f"
+    },
+    "app/lib/pricing/commercial-summary.ts": {
+      "before": "ff59da771a812c41c8640210bd929c40a875ed7fa5fd52b6cf17052cbebf4015",
+      "after": "92f007751968fc6f459cfabc3e0853e6dbcd5f2ffcfbd695388a31990ea6e5ef"
+    },
+    "app/lib/pricing/decimal-quantity.ts": {
+      "before": null,
+      "after": "00bbea32d1213893bd6450b5359ed1a54653446c2d39849669ab0b19e4006c82"
+    },
+    "app/lib/pricing/engine.ts": {
+      "before": "abf055a023d01edb0cfcc458b8ca3e412155d926e28d97df19e4ab52e5e1e11f",
+      "after": "f5d21469b62a06d8ab69c34eac0d5b8125568f3063c1116b8141ad4f1478c9e0"
+    },
+    "app/lib/pricing/quantityCalculations.ts": {
+      "before": "12aed6aac3dacaa945b5dd96b8842d34ebc24b03c869110e3296890e8b37417e",
+      "after": "6cc84ffcd0da52ba4c38496ea74b0ad4f5618cb9c60a7597c3b407e11b28ba3d"
+    },
+    "app/lib/smart-assistant/intelligence/canonical-estimate.ts": {
+      "before": "0f815cd87d0bce2cb147b493d1091541893864a10af0822580956e778308d4c7",
+      "after": "8d270b99d95f03c1ff66ada7c8dfae7400d01941690eb35baa7636f012f6323a"
+    },
+    "app/lib/smart-assistant/speed/quote-totals.ts": {
+      "before": "486135bcea86c2a5598e5d2266a35603bcadb3a4570900ad5ed70ecad40d0119",
+      "after": "54c10855bd973cb76b6628b795898ac653f43951b0d8ad88195675d425c8e0cb"
+    },
+    "app/lib/smart-assistant/v2/component-plan.ts": {
+      "before": "e07d617659aa64f273fa2c9a75d83837e4bc2d98bd6c1abdfc2c679ae2422aec",
+      "after": "99de0748bb3ee30348ff9144afdee7b4fa3c7649de685b78fa26ebf4a410e003"
+    },
+    "app/lib/smart-assistant/v2/draft-plan.ts": {
+      "before": "77e7544ee2e8e805cc359be7f74774927a34385041f9af46155ed1e045d8147e",
+      "after": "6910ac8cf447ac9a54225a62ae3297c297241026a5011a39501d3f263dba3d64"
+    },
+    "app/lib/smart-assistant/v2/storage-number.ts": {
+      "before": "254258e91e68c1101f8cd580648513b3845f510682727f43f1fa85fe520ededc",
+      "after": "af926c8a287cf0c568cf9a5cc6c10c73637600d5ce725783ce4e1a4ab057c37e"
+    },
+    "app/lib/takeoff/offcuts/core/quantities.ts": {
+      "before": "30a3dbfe3162601a8a06364068a2995e567df275f561cd737254704f3b00df1d",
+      "after": "8f2163c6e16294b31c607da5caa23c177e1babc6c3e500a109001b3677b6b960"
+    },
+    "scripts/test-pricing-strategies.mjs": {
+      "before": "c76259f6b5194d3254fb26b96f1d3af0634ac23c03523a5771f7f2ee28a9b044",
+      "after": "d9e6098c9ebc774c38c2bcdfe6108a28cd70eb0bb8308ab8d5abc45dbd2e7268"
+    },
+    "tests/convergence/r63-canonical.test.ts": {
+      "before": "0b2758346f6b5001f4e801ca5878732c2c221629cd1296e9af285311992dc3fb",
+      "after": "93878d12e91778b01727f449c72a56832ed8c8eef8eecc353afd308d1490970a"
+    },
+    "tests/convergence/r65a-manual.test.ts": {
+      "before": null,
+      "after": "055cd41bd78cbbe1c9e4d5ed82fda4e0296a20c2bbedc364e5dc0e15e3aeea95"
+    },
+    "tests/convergence/r65a-pricing.test.ts": {
+      "before": null,
+      "after": "c6e86aaa4428ac5b55aaf5b1e4a011e5e62e96def0c30f6837bc76b3dbdb0331"
+    },
+    "tests/convergence/r65a-review.test.ts": {
+      "before": null,
+      "after": "a513567e3ca6bcaa3168014885253240925e42fbde7a0342a66b8088b320f44c"
+    },
+    "tests/intelligence/phase7.test.ts": {
+      "before": "2076d9cf9b4ad8f894710425b16fa01da4f9e60c01b679a4d65e6e06fdb2711a",
+      "after": "2e2d4dd30b7951904597cd24daf32d16d657f97068cb057e0a05a36492407ef7"
+    },
+    "tests/pricing-r65a/generate-manual-harness.cjs": {
+      "before": null,
+      "after": "c86154c8916528bdfaae5bda8be7c843ace3347e115983783e5680d4822d636d"
+    }
+  },
+  "review_delta": {
+    "patch_sha256": "adf204092f6b7db31bd48b80d195588c35fb2602a526f1136d460adfe3abbe38",
+    "changes": {
+      "app/(auth)/[workspaceSlug]/quotes/actions.ts": {
+        "before": "1c2f4fc87a57b31be8caae96590d2e8e6f291b082d8f77437a18096470108228",
+        "after": "31a248c9fc025666710364507167ff228d9ddf86fabf5654cfcec563881d19bb"
+      },
+      "app/lib/pricing/calcTracer.ts": {
+        "before": "bdde5a25488292a9b827abcf1c4e4b9a1eb3fd7994afee3b0a481ed6290f7b3a",
+        "after": "99707ae7d06c121c5a3bf7d84d31ccdf0054eb8f22582c787bb966ebc51ef70f"
+      },
+      "app/lib/pricing/decimal-quantity.ts": {
+        "before": "99d0d9c920ff3b4a9a060a859cc68f54ba5ed8b8a096fb86e4bb360c2e27f9bd",
+        "after": "00bbea32d1213893bd6450b5359ed1a54653446c2d39849669ab0b19e4006c82"
+      },
+      "app/lib/pricing/engine.ts": {
+        "before": "93d0e7417439087c22c15fb5cdd62a283360be67a4cd1d3d07cc2d22c752cd61",
+        "after": "f5d21469b62a06d8ab69c34eac0d5b8125568f3063c1116b8141ad4f1478c9e0"
+      },
+      "app/lib/pricing/quantityCalculations.ts": {
+        "before": "0d5e8de171fc57f0debc5751ba912dbf2bc07ce34ca56b088b2e0f8a764df98d",
+        "after": "6cc84ffcd0da52ba4c38496ea74b0ad4f5618cb9c60a7597c3b407e11b28ba3d"
+      },
+      "app/lib/smart-assistant/intelligence/canonical-estimate.ts": {
+        "before": "6e7ad81d6c3f6b1d6e4c0a9b7b36b8a674e8f2588ba9e2b9b1898bccafcde8cc",
+        "after": "8d270b99d95f03c1ff66ada7c8dfae7400d01941690eb35baa7636f012f6323a"
+      },
+      "app/lib/smart-assistant/v2/component-plan.ts": {
+        "before": "bad924bf2967fcb6918aa2050f7f7948c832d3b38df029e9cb6fd25d112669dd",
+        "after": "99de0748bb3ee30348ff9144afdee7b4fa3c7649de685b78fa26ebf4a410e003"
+      },
+      "app/lib/takeoff/offcuts/core/quantities.ts": {
+        "before": "30a3dbfe3162601a8a06364068a2995e567df275f561cd737254704f3b00df1d",
+        "after": "8f2163c6e16294b31c607da5caa23c177e1babc6c3e500a109001b3677b6b960"
+      },
+      "scripts/test-pricing-strategies.mjs": {
+        "before": "c76259f6b5194d3254fb26b96f1d3af0634ac23c03523a5771f7f2ee28a9b044",
+        "after": "d9e6098c9ebc774c38c2bcdfe6108a28cd70eb0bb8308ab8d5abc45dbd2e7268"
+      },
+      "tests/convergence/r65a-manual.test.ts": {
+        "before": "104990053689867190c0ed8173ad8fb9e7915b5834c122b249e026affebdb6dc",
+        "after": "055cd41bd78cbbe1c9e4d5ed82fda4e0296a20c2bbedc364e5dc0e15e3aeea95"
+      },
+      "tests/convergence/r65a-review.test.ts": {
+        "before": null,
+        "after": "a513567e3ca6bcaa3168014885253240925e42fbde7a0342a66b8088b320f44c"
+      },
+      "tests/intelligence/phase7.test.ts": {
+        "before": "2076d9cf9b4ad8f894710425b16fa01da4f9e60c01b679a4d65e6e06fdb2711a",
+        "after": "2e2d4dd30b7951904597cd24daf32d16d657f97068cb057e0a05a36492407ef7"
+      }
+    }
+  },
+  "baseline_overlay_verified": 120,
+  "baseline_files": 3893,
+  "candidate_tests": {
+    "prior_intelligence": 314,
+    "calibration": 22,
+    "convergence": 149,
+    "smart_assistant_domain": 109,
+    "total": 594,
+    "additional_vs_R6_5A": 13,
+    "fail": 0
+  },
+  "standalone_native_pricing_assertions": 22,
+  "benchmark": {
+    "additional_cover_cases": 10000,
+    "additional_allowance_cases": 10000,
+    "previous_R6_5A_cover_mismatches": 636,
+    "previous_R6_5A_allowance_mismatches": 641,
+    "candidate_mismatches": 0,
+    "scope": "synthetic boundary-heavy oracle; not real-job frequency"
+  },
+  "not_run": [
+    "full application build and real SDK typecheck",
+    "real database transactions/permissions/RLS/concurrency",
+    "browser/manual UX and live provider",
+    "commercial summary policy closure",
+    "full specialist stock/offcut integration and custom rule approval"
+  ]
+}

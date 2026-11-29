@@ -1,0 +1,845 @@
+--- a/app/(auth)/[workspaceSlug]/quotes/[id]/intelligence-review/page.tsx
++++ b/app/(auth)/[workspaceSlug]/quotes/[id]/intelligence-review/page.tsx
+@@ -21,8 +21,8 @@
+   try{return await requestNativeQuantityReview(workspaceSlug,id,choices);}catch{throw new Error('Review unavailable. Reopen the job review with current access and evidence.');}
+  }
+  async function mint(kind:'original'|'plan',name:string,size:number){'use server';return mintNativePilotFile(workspaceSlug,id,kind,name,size);}
+- async function finalize(kind:'original'|'plan',name:string,path:string,size:number){'use server';return finalizeNativePilotFile(workspaceSlug,id,kind,name,path,size);}
++ async function finalize(kind:'original'|'plan',name:string,path:string,size:number,sha256:string){'use server';return finalizeNativePilotFile(workspaceSlug,id,kind,name,path,size,sha256);}
+  async function openOriginal(fileId:string){'use server';return openNativePilotOriginal(workspaceSlug,id,fileId);}
+  const jobHref=`/${workspaceSlug}/quotes/${id}`;
+- return <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6" data-qc-ui="v2"><Link className="text-sm underline" href={`${jobHref}/summary`}>Back to job summary</Link><header><p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Isolated test job · review only</p><h1 className="text-2xl font-semibold">QuoteCore+ Intelligence</h1><p className="text-sm text-slate-600">Upload drawings, prepare the native plan, then review the measured evidence and material options. No commercial approval or pricing is performed here.</p></header><PilotJobIntake key={`${workspaceSlug}:${id}`} initial={intake} reviewReady={!!initial} mint={mint} finalize={finalize} openOriginal={openOriginal}/>{initial?<><p className="text-sm text-slate-600">Original job attachment bytes verified against the reviewed evidence. Saved takeoff equivalence, independent acquisition and absolute accuracy are separate checks.</p><UnifiedQuantityReview key={`${workspaceSlug}:${id}:${initial.view.context}`} initial={initial} request={request}/></>:<section className="rounded-xl border border-slate-200 p-4" aria-label="Measurement review status"><h2 className="font-semibold">Review measurements</h2><p className="text-sm text-slate-600">{intake.problem?'Resolve the document inventory hold before measuring.':intake.originals.length?pilotReviewMessage():'Upload the original drawing to begin. No measurements are available yet.'}</p></section>}</main>;
++ return <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6" data-qc-ui="v2"><Link className="text-sm underline" href={`${jobHref}/summary`}>Back to job summary</Link><header><p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Isolated test job · review only</p><h1 className="text-2xl font-semibold">QuoteCore+ Intelligence</h1><p className="text-sm text-slate-600">Upload drawings, prepare the native plan, then review the measured evidence and material options. No commercial approval or pricing is performed here.</p></header><PilotJobIntake key={`${workspaceSlug}:${id}`} initial={intake} reviewReady={!!initial} mint={mint} finalize={finalize} openOriginal={openOriginal}>{initial?<><p className="text-sm text-slate-600">Original job attachment bytes verified against the reviewed evidence. Saved takeoff equivalence, independent acquisition and absolute accuracy are separate checks.</p><UnifiedQuantityReview key={`${workspaceSlug}:${id}:${initial.view.context}`} initial={initial} request={request}/></>:<section className="rounded-xl border border-slate-200 p-4" aria-label="Measurement review status"><h2 className="font-semibold">Review measurements</h2><p className="text-sm text-slate-600">{intake.problem?'Resolve the document inventory hold before measuring.':intake.originals.length?pilotReviewMessage():'Upload the original drawing to begin. No measurements are available yet.'}</p></section>}</PilotJobIntake></main>;
+ }
+--- a/app/(auth)/[workspaceSlug]/quotes/[id]/takeoff/actions.ts
++++ b/app/(auth)/[workspaceSlug]/quotes/[id]/takeoff/actions.ts
+@@ -11,6 +11,7 @@
+ import { calculateQuantityBySpacing, calculateRequiredAreaUnits } from '@/app/lib/pricing/quantityCalculations';
+ import { convertLinearToMetric, convertAreaFt2ToMetric } from '@/app/lib/measurements/conversions';
+ import { isCornerValueBasis } from '@/app/lib/takeoff/cornerCount';
++import {isReservedPilotQuote,PILOT_TAKEOFF_HOLD} from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
+ import { recalcAllQuoteComponents } from '../../actions';
+ 
+ interface TakeoffMeasurement {
+@@ -79,6 +80,7 @@
+    *  stamped on the same row update. */
+   calibrationMetadata?: unknown,
+ ): Promise<{ success: true } | { success: false; error: string }> {
++  if (isReservedPilotQuote(quoteId)) return { success: false, error: PILOT_TAKEOFF_HOLD };
+   const demoContext = await assertDemoTakeoffQuote(quoteId, currentPageId);
+   if (demoContext && measurements.length > 300) return { success: false, error: 'This demo accepts up to 300 measurements on its prepared plan.' };
+   // Free Workspace: offcuts planner allowance (owner 2026-11-02) - 2 uses per
+@@ -1141,6 +1143,7 @@
+   quoteId: string,
+   initialImageStoragePath?: string | null,
+ ): Promise<{ ok: boolean; pageId?: string; error?: string }> {
++  if (isReservedPilotQuote(quoteId)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
+   try {
+     const { requireCompanyContext } = await import('@/app/lib/supabase/server');
+     const profile = await requireCompanyContext();
+@@ -1187,6 +1190,7 @@
+   areaName: string,
+   imagePath?: string | null,
+ ): Promise<{ ok: boolean; pageId?: string; roofAreaId?: string; error?: string }> {
++  if (isReservedPilotQuote(quoteId)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
+   try {
+     const { requireCompanyContext } = await import('@/app/lib/supabase/server');
+     const profile = await requireCompanyContext();
+@@ -1285,6 +1289,7 @@
+   quoteId: string,
+   pageName?: string,
+ ): Promise<{ ok: boolean; pageId?: string; error?: string }> {
++  if (isReservedPilotQuote(quoteId)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
+   try {
+     const { requireCompanyContext } = await import('@/app/lib/supabase/server');
+     const profile = await requireCompanyContext();
+@@ -1357,6 +1362,7 @@
+   quoteId: string,
+   label?: string,
+ ): Promise<{ ok: boolean; areaId?: string; label?: string; error?: string }> {
++  if (isReservedPilotQuote(quoteId)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
+   try {
+     const { requireCompanyContext } = await import('@/app/lib/supabase/server');
+     const profile = await requireCompanyContext();
+@@ -1449,6 +1455,7 @@
+       .eq('id', areaId)
+       .maybeSingle();
+     if (!area) return { ok: false, error: 'Area not found' };
++    if (isReservedPilotQuote(area.quote_id)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
+ 
+     const { data: quote } = await admin
+       .from('quotes')
+@@ -1491,6 +1498,7 @@
+       .eq('id', pageId)
+       .maybeSingle();
+     if (!page) return { ok: false, error: 'Page not found' };
++    if (isReservedPilotQuote(page.quote_id)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
+     const { data: quote } = await admin
+       .from('quotes')
+       .select('id')
+@@ -1534,6 +1542,7 @@
+       .eq('id', areaId)
+       .maybeSingle();
+     if (!area) return { ok: false, error: 'Area not found' };
++    if (isReservedPilotQuote(area.quote_id)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
+ 
+     const { data: quote } = await admin
+       .from('quotes')
+@@ -1582,6 +1591,7 @@
+   quoteId: string,
+   areas: { name: string; pitch: number }[],
+ ): Promise<{ ok: boolean; areaIds?: string[]; error?: string }> {
++  if (isReservedPilotQuote(quoteId)) return { ok: false, error: PILOT_TAKEOFF_HOLD };
+   try {
+     const { requireCompanyContext } = await import('@/app/lib/supabase/server');
+     const profile = await requireCompanyContext();
+@@ -1644,6 +1654,7 @@
+   calibrations: unknown,
+   calibrationMetadata?: unknown,
+ ): Promise<{ success: true; imageRevision: string | null } | { success: false; error: string }> {
++  if (isReservedPilotQuote(quoteId)) return { success: false, error: PILOT_TAKEOFF_HOLD };
+   await assertDemoTakeoffQuote(quoteId);
+   const supabase = await createSupabaseServerClient();
+ 
+@@ -1734,6 +1745,7 @@
+ export async function updateTakeoffAreaGeometry(
+   input: UpdateTakeoffAreaGeometryInput,
+ ): Promise<UpdateTakeoffAreaGeometryResult> {
++  if (isReservedPilotQuote(input.quoteId)) return { success: false, error: PILOT_TAKEOFF_HOLD };
+   const supabase = await createSupabaseServerClient();
+ 
+   // Ownership pre-check mirroring saveTakeoffMeasurements (clear error before
+--- a/app/(auth)/[workspaceSlug]/quotes/[id]/takeoff/page.tsx
++++ b/app/(auth)/[workspaceSlug]/quotes/[id]/takeoff/page.tsx
+@@ -5,7 +5,8 @@
+ import { BUCKETS } from '@/app/lib/storage/buckets';
+ import { TakeoffPage } from './TakeoffPage';
+ import { loadTakeoffHydrationData } from './actions';
+-import { notFound } from 'next/navigation';
++import { notFound, redirect } from 'next/navigation';
++import { isReservedPilotQuote } from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
+ import { loadCompanyEntitlements } from '@/app/lib/billing/entitlements';
+ import { companyHasAiCalibration } from '@/app/lib/takeoff/calibrationFlag';
+ import { companyHasTakeoffTouch } from '@/app/lib/takeoff/takeoffTouchFlag';
+@@ -36,6 +37,8 @@
+   if (quoteError || !quote) {
+     notFound();
+   }
++
++  if (isReservedPilotQuote(quoteId)) redirect(`/${workspaceSlug}/quotes/${quoteId}/intelligence-review`);
+ 
+   const ent = await loadCompanyEntitlements(profile.company_id);
+   const isOverStorage = ent.isOverStorage;
+--- a/app/api/takeoff/ai-scan-v3/route.ts
++++ b/app/api/takeoff/ai-scan-v3/route.ts
+@@ -1,3 +1,4 @@
++import {isReservedPilotQuote,PILOT_TAKEOFF_HOLD} from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
+ import { withPurchasedScan } from '@/app/lib/billing/custom/usage/scan-server';
+ import { resolveBillingType } from '@/app/lib/billing/company-type';
+ /**
+@@ -733,6 +734,7 @@
+     if (quoteError || !quote) {
+       return NextResponse.json({ success: false, error: 'Quote not found.' }, { status: 404 });
+     }
++    if (isReservedPilotQuote(quoteId)) return NextResponse.json({success:false,error:PILOT_TAKEOFF_HOLD},{status:409});
+     const { data: company } = await supabase.from('companies')
+       .select('default_trade').eq('id', profile.company_id).single();
+     if (company?.default_trade !== 'roofing') {
+@@ -1535,5 +1537,12 @@
+ 
+ /** P2 custom admission wraps the unchanged geometry/model pipeline. */
+ export async function POST(req: NextRequest) {
++  // Refuse before the purchased/legacy scan admission can reserve tokens.
++  // Only the explicitly isolated pilot is affected.
++  if (isReservedPilotQuote(process.env.QC_INTELLIGENCE_QUOTE??'')) {
++    if (Number(req.headers.get('content-length')??0)>26*1024*1024) return NextResponse.json({success:false,error:'Plan image too large.'},{status:413});
++    try {const body=await req.clone().json();if(isReservedPilotQuote(body?.quoteId))return NextResponse.json({success:false,error:PILOT_TAKEOFF_HOLD},{status:409});}
++    catch{return NextResponse.json({success:false,error:'Invalid scan request.'},{status:400});}
++  }
+   return withPurchasedScan(req, handleScanPost);
+ }
+--- a/app/api/takeoff/calibration/route.ts
++++ b/app/api/takeoff/calibration/route.ts
+@@ -1,3 +1,4 @@
++import {isReservedPilotQuote,PILOT_TAKEOFF_HOLD} from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
+ import { isCustomUsageCompany } from '@/app/lib/billing/custom/usage/store';
+ import { rejectUnapprovedDemoPaidRoute } from '@/app/lib/demo/paid-route.server';
+ // AI-assisted calibration search/refine endpoint (Phase P5 + Phase D hardening
+@@ -112,6 +113,8 @@
+       return errorResponse(400, 'BAD_REQUEST', 'Missing or invalid required fields: action, quoteId, pageId, requestId (8-128 chars).');
+     }
+ 
++    if (isReservedPilotQuote(quoteId)) return errorResponse(409,'PILOT_REVIEW_ONLY',PILOT_TAKEOFF_HOLD);
++
+     // 2) Ownership: quote belongs to the company, page belongs to the quote.
+     const { data: quote, error: quoteError } = await supabaseUser
+       .from('quotes')
+--- a/app/api/takeoff/scan-jobs/route.ts
++++ b/app/api/takeoff/scan-jobs/route.ts
+@@ -1,3 +1,4 @@
++import {isReservedPilotQuote,PILOT_TAKEOFF_HOLD} from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
+ import { isCustomUsageCompany } from '@/app/lib/billing/custom/usage/store';
+ import { rejectUnapprovedDemoPaidRoute } from '@/app/lib/demo/paid-route.server';
+ /**
+@@ -58,6 +59,8 @@
+       return NextResponse.json({ success: false, error: 'Quote not found.' }, { status: 404 });
+     }
+ 
++    if (isReservedPilotQuote(quoteId)) return NextResponse.json({success:false,error:PILOT_TAKEOFF_HOLD},{status:409});
++
+     // Verify roofing company
+     const { data: company } = await supabase.from('companies')
+       .select('default_trade').eq('id', profile.company_id).single();
+--- a/app/components/PdfPagePicker.tsx
++++ b/app/components/PdfPagePicker.tsx
+@@ -17,6 +17,8 @@
+ 
+ import React, { useCallback, useEffect, useRef, useState } from 'react';
+ import type { PDFDocumentProxy } from 'pdfjs-dist';
++import {roofPageHint,bestRoofPageHints,type PdfPageHint} from '@/app/lib/takeoff/pdfPageHints';
++import { PdfPickerSession, boundedPdfScale } from '@/app/lib/takeoff/pdfPickerSession';
+ import { captureSelectedPdfSource, type PdfSourceCapture } from '@/app/lib/takeoff/pdfPlanCapture';
+ 
+ const THUMB_WIDTH = 150;
+@@ -25,23 +27,9 @@
+ 
+ let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
+ async function getPdfjs() {
+-  if (!pdfjsPromise) {
+-    pdfjsPromise = (async () => {
+-      // Bundle the worker as a build asset via new URL(..., import.meta.url).
+-      // DO NOT serve it from public/ and point workerSrc at a root path:
+-      // www.quote-core.com redirects to the apex domain, which redirects to
+-      // app.quote-core.com, where auth middleware bounces the file to /login.
+-      // Workers must be same-origin, so that chain broke PDF loading on the
+-      // free tools. Build assets under /_next/static are same-origin everywhere.
+-      const worker = new Worker(
+-        new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url),
+-        { type: 'module' }
+-      );
+-      const lib = await import('pdfjs-dist');
+-      lib.GlobalWorkerOptions.workerPort = worker;
+-      return lib;
+-    })();
+-  }
++  // Cache the library, never the document worker: destroying a loading task
++  // destroys its PDFWorker. A later selection needs a fresh worker.
++  if (!pdfjsPromise) pdfjsPromise = import('pdfjs-dist').catch(error=>{pdfjsPromise=null;throw error;});
+   return pdfjsPromise;
+ }
+ 
+@@ -55,7 +43,7 @@
+ async function renderPageToBlob(doc: PDFDocumentProxy, pageNumber: number, capture = false) {
+   const page = await doc.getPage(pageNumber);
+   const base = page.getViewport({ scale: 1 });
+-  const scale = Math.min(MAX_RENDER_WIDTH / base.width, MAX_RENDER_SCALE);
++  const scale = boundedPdfScale(base.width,base.height,MAX_RENDER_WIDTH,MAX_RENDER_SCALE);
+   const viewport = page.getViewport({ scale });
+   const canvas = document.createElement('canvas');
+   canvas.width = Math.ceil(viewport.width);
+@@ -120,7 +108,7 @@
+         const page = await doc.getPage(pageNumber);
+         if (cancelled) return;
+         const base = page.getViewport({ scale: 1 });
+-        const scale = THUMB_WIDTH / base.width;
++        const scale = boundedPdfScale(base.width,base.height,THUMB_WIDTH,1,100_000);
+         const viewport = page.getViewport({ scale });
+         const canvas = canvasRef.current;
+         if (!canvas) return;
+@@ -164,72 +152,74 @@
+   );
+ }
+ 
+-export function usePdfPagePicker(options?: { onPdfSource?: (capture: PdfSourceCapture) => void; onPdfSourceUnavailable?: () => void }) {
++export function usePdfPagePicker(options?: { onPdfSource?: (capture: PdfSourceCapture) => void; onPdfSourceUnavailable?: () => void; suggestRoofPages?:boolean }) {
+   const [state, setState] = useState<PdfPagePickerState>({ kind: 'idle' });
+   const [selectedPage, setSelectedPage] = useState<number | null>(null);
+   const [converting, setConverting] = useState(false);
+-  const resolverRef = useRef<((f: File | null) => void) | null>(null);
++  const convertingRef=useRef(false);
++  const [hints,setHints]=useState<{checked:number;total:number;failed:number;pages:PdfPageHint[]}|null>(null);
++  const sessionRef = useRef<PdfPickerSession<File> | null>(null);
+   const docRef = useRef<PDFDocumentProxy | null>(null);
+   const originalRef = useRef<File | null>(null);
+   const sourceCallbacks = useRef(options);
+   sourceCallbacks.current = options;
+ 
+-  const cleanup = useCallback(() => {
+-    // pdfjs v6: destroy() lives on the loading task; the proxy exposes it
+-    // at runtime but not in every published d.ts revision.
+-    const doc = docRef.current as (PDFDocumentProxy & { destroy?: () => Promise<void> }) | null;
+-    if (doc?.destroy) doc.destroy().catch(() => undefined);
+-    else doc?.cleanup?.();
+-    docRef.current = null;
+-    originalRef.current = null;
+-    setSelectedPage(null);
+-    setConverting(false);
+-    setState({ kind: 'idle' });
++  const finish = useCallback((file: File | null) => {
++    const session=sessionRef.current;
++    sessionRef.current=null;
++    docRef.current=null;
++    originalRef.current=null;
++    session?.finish(file);
++    convertingRef.current=false;setSelectedPage(null);setConverting(false);setHints(null);setState({kind:'idle'});
+   }, []);
+-
+-  const finish = useCallback(
+-    (file: File | null) => {
+-      const resolve = resolverRef.current;
+-      resolverRef.current = null;
+-      cleanup();
+-      resolve?.(file);
+-    },
+-    [cleanup]
+-  );
+-
+-  /**
+-   * If the file is a PDF, show the page picker and resolve with a PNG File
+-   * of the chosen page. Otherwise resolve immediately with the same file.
+-   */
++  useEffect(()=>()=>{const session=sessionRef.current;sessionRef.current=null;docRef.current=null;originalRef.current=null;session?.finish(null);},[]);
++
+   const convertIfNeeded = useCallback(async (file: File): Promise<File | null> => {
+     if (!isPdf(file)) return file;
+-    originalRef.current = file;
+-    setState({ kind: 'loading' });
+-    try {
+-      const pdfjs = await getPdfjs();
+-      const data = await file.arrayBuffer();
+-      const doc = await pdfjs.getDocument({ data }).promise;
+-      docRef.current = doc;
+-      setSelectedPage(doc.numPages === 1 ? 1 : null);
+-      setState({ kind: 'picking', doc, fileName: file.name });
+-      return await new Promise<File | null>((resolve) => {
+-        resolverRef.current = resolve;
+-      });
+-    } catch (err) {
+-      const message = err instanceof Error && /password/i.test(err.message)
+-        ? 'This PDF is password protected. Please screenshot the plan page and upload it as an image instead.'
+-        : 'Could not read this PDF. Please screenshot the plan page and upload it as an image instead.';
+-      setState({ kind: 'error', message });
+-      return await new Promise<File | null>((resolve) => {
+-        resolverRef.current = resolve;
+-      });
+-    }
+-  }, []);
++    // Resolve the old caller before starting a new operation. Every awaited
++    // completion checks its own identity, so a canceled read cannot reopen UI.
++    finish(null);
++    const session=new PdfPickerSession<File>();sessionRef.current=session;
++    originalRef.current=file;setState({kind:'loading'});
++    const current=()=>session.current&&sessionRef.current===session;
++    const timeout=setTimeout(()=>{if(current()){finish(null);setState({kind:'error',message:'Opening this PDF timed out. Retry or choose a smaller PDF.'});}},120_000);
++    session.addDisposer(()=>clearTimeout(timeout));
++    void (async()=>{
++      try {
++        const lib=await getPdfjs();const data=await file.arrayBuffer();if(!current())return;
++        // Keep the existing bundled-worker mechanism. Scope workerPort only
++        // to the synchronous getDocument call; never reuse a terminated port.
++        const worker=new Worker(new URL('pdfjs-dist/build/pdf.worker.min.mjs',import.meta.url),{type:'module'});
++        session.addDisposer(()=>worker.terminate());
++        const prior=lib.GlobalWorkerOptions.workerPort;
++        const task=(()=>{lib.GlobalWorkerOptions.workerPort=worker;try{return lib.getDocument({data});}finally{lib.GlobalWorkerOptions.workerPort=prior;}})();
++        session.addDisposer(()=>{void task.destroy().catch(()=>undefined);});
++        const doc=await task.promise;if(!current())return;
++        clearTimeout(timeout);
++        if(!Number.isSafeInteger(doc.numPages)||doc.numPages<1||doc.numPages>500)throw Error('Unsupported PDF page count');
++        docRef.current=doc;setSelectedPage(doc.numPages===1?1:null);setState({kind:'picking',doc,fileName:file.name});
++        if(sourceCallbacks.current?.suggestRoofPages){
++          const total=Math.min(doc.numPages,80);let failed=0;const pages:PdfPageHint[]=[];
++          setHints({checked:0,total,failed,pages:[]});
++          // Sequential text reads avoid spawning 37 competing render jobs.
++          for(let page=1;page<=total&&current()&&!convertingRef.current;page++){
++            try{const pdfPage=await doc.getPage(page);if(!current())break;const content=await pdfPage.getTextContent();if(!current())break;const hint=roofPageHint(page,content.items);if(hint)pages.push(hint);}catch{failed++;}
++            if(current())setHints({checked:page,total,failed,pages:bestRoofPageHints(pages)});
++          }
++        }
++      } catch(err) {
++        if(!current())return;clearTimeout(timeout);
++        const message=err instanceof Error&&/password/i.test(err.message)?'This PDF is password protected. Open an unlocked copy and try again.':'Could not read this PDF. Check the file and try again.';
++        setState({kind:'error',message});
++      }
++    })();
++    return session.result;
++  }, [finish]);
+ 
+   const confirmPage = useCallback(async () => {
+-    const doc = docRef.current;
+-    if (!doc || selectedPage === null) return;
+-    setConverting(true);
++    const doc = docRef.current, session=sessionRef.current;
++    if (!doc || !session?.current || selectedPage === null || convertingRef.current) return;
++    convertingRef.current=true;setConverting(true);
+     try {
+       const original = originalRef.current;
+       const callbacks = sourceCallbacks.current;
+@@ -240,16 +230,17 @@
+         try {
+           const lib = await getPdfjs();
+           const evidence = await captureSelectedPdfSource(lib.version, page, viewport, original, pngFile);
+-          if (docRef.current === doc) callbacks?.onPdfSource?.(evidence);
++          if (sessionRef.current===session && session.current && docRef.current === doc) callbacks?.onPdfSource?.(evidence);
+         } catch {
+           // Extraction failure must not prevent a normal manual takeoff.
+-          try { callbacks?.onPdfSourceUnavailable?.(); } catch { /* optional observer */ }
++          try { if(sessionRef.current===session&&session.current)callbacks?.onPdfSourceUnavailable?.(); } catch { /* optional observer */ }
+         }
+       }
+-      if (docRef.current === doc) finish(pngFile);
++      if (sessionRef.current===session && session.current && docRef.current === doc) finish(pngFile);
+     } catch {
+-      setConverting(false);
+-      setState({ kind: 'error', message: 'Could not convert the selected page. Please screenshot it and upload as an image instead.' });
++      if(sessionRef.current!==session||!session.current)return;
++      convertingRef.current=false;setConverting(false);
++      setState({ kind: 'error', message: 'Could not convert the selected page. Try another page or an unlocked PDF.' });
+     }
+   }, [selectedPage, finish]);
+ 
+@@ -257,7 +248,7 @@
+     if (state.kind === 'idle') return null;
+ 
+     return (
+-      <QcHostedDialog label="Choose a PDF plan page" size="md" className="fixed inset-0 backdrop-blur-sm bg-black/40 flex items-center justify-center z-50">
++      <QcHostedDialog label="Choose a PDF plan page" size="md" onRequestClose={()=>finish(null)} className="fixed inset-0 backdrop-blur-sm bg-black/40 flex items-center justify-center z-50">
+         <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg border border-slate-200 mx-4 max-h-[90vh] flex flex-col">
+           {state.kind === 'loading' && (
+             <>
+@@ -265,7 +256,7 @@
+                 <h2 className="text-lg font-semibold text-slate-900">Reading PDF…</h2>
+               </div>
+               <div className="px-6 py-8 text-center">
+-                <p className="text-sm text-slate-500">Loading pages, this takes a moment.</p>
++                <p className="text-sm text-slate-500">Loading pages, this takes a moment.</p><QcHostedButton type="button" variant="secondary" onClick={()=>finish(null)}>Cancel</QcHostedButton>
+               </div>
+             </>
+           )}
+@@ -299,7 +290,6 @@
+                 <QcHostedButton variant="ghost"
+                   type="button"
+                   onClick={() => finish(null)}
+-                  disabled={converting}
+                   className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-600"
+                   aria-label="Close"
+                 >
+@@ -315,6 +305,11 @@
+                     <span className="font-medium text-slate-700">Tip:</span> for the best results, screenshot just the plan area with the scale or known measurements visible, then upload that image. Otherwise continue with your selected PDF page - you can calibrate the canvas afterwards.
+                   </p>
+                 </div>
++                {hints&&<div className="mb-4 space-y-2 rounded-lg border p-3 text-sm" aria-label="Suggested roof plan pages">
++                  <p className="font-semibold">Suggested roof plan pages</p><p className="text-xs text-slate-600">{hints.checked} of {hints.total} pages checked using original PDF text. {hints.failed>0?`${hints.failed} text reads unavailable. `:''}{state.doc.numPages>hints.total?'Remaining pages not screened. ':''}Suggestions only; inspect the drawing and choose the correct page.</p>
++                  <div className="flex flex-wrap gap-2">{hints.pages.map(h=><QcHostedButton key={h.page} variant="secondary" type="button" onClick={()=>setSelectedPage(h.page)} aria-pressed={selectedPage===h.page} aria-label={`Suggest page ${h.page}`}>Page {h.page} · {h.reason}</QcHostedButton>)}</div>
++                  {hints.checked===hints.total&&!hints.pages.length&&<p>No strong text cues found. All pages are still available below.</p>}
++                </div>}
+                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                   {Array.from({ length: state.doc.numPages }, (_, i) => (
+                     <PageThumb
+@@ -332,7 +327,6 @@
+                 <QcHostedButton variant="ghost"
+                   type="button"
+                   onClick={() => finish(null)}
+-                  disabled={converting}
+                 >
+                   Cancel
+                 </QcHostedButton>
+--- a/app/components/intelligence/PilotJobIntake.tsx
++++ b/app/components/intelligence/PilotJobIntake.tsx
+@@ -1,38 +1,60 @@
+ 'use client';
+-import {useRef,useState} from 'react';
++import {useEffect,useRef,useState,useTransition,type ReactNode} from 'react';
+ import {useRouter} from 'next/navigation';
+ import {FileUploader} from '../FileUploader';
+ import {usePdfPagePicker} from '../PdfPagePicker';
++import {QcHostedDialogScope} from '../ui/v2/QcHostedDialog';
++import {QcButton} from '../ui/v2/QcButton';
+ import {createClient} from '@/app/lib/supabase/client';
+ import type {MintUploadResult} from '@/app/lib/files/signed-upload-types';
+ import type {IntakeView} from '@/app/lib/intelligence/quantities/pilot-intake';
+ import {MAX_SOURCE_BYTES} from '@/app/lib/intelligence/contracts/evidence';
++import {parsePendingUpload,recoveryStorageKey,type UploadKind as Kind,type PendingUpload} from '@/app/lib/intelligence/quantities/pilot-recovery';
+ 
+-type Kind='original'|'plan';
+-type Pending={kind:Kind;name:string;path:string;size:number};
+-type Props={initial:IntakeView;reviewReady:boolean;mint:(kind:Kind,name:string,size:number)=>Promise<MintUploadResult>;finalize:(kind:Kind,name:string,path:string,size:number)=>Promise<{id:string;sha256:string}>;openOriginal:(id:string)=>Promise<{url:string;name:string;size:number;sha256:string}>};
+-/** All operations are explicit. Existing native upload and PDF picker only;
+- * no fabricated independent scan, provider dispatch, takeoff save or price write. */
+-export function PilotJobIntake({initial,reviewReady,mint,finalize,openOriginal}:Props){
+- const router=useRouter(),busyRef=useRef(false),pendingRef=useRef<Pending|null>(null);
++type Props={initial:IntakeView;reviewReady:boolean;mint:(kind:Kind,name:string,size:number)=>Promise<MintUploadResult>;finalize:(kind:Kind,name:string,path:string,size:number,sha256:string)=>Promise<{id:string;sha256:string}>;openOriginal:(id:string)=>Promise<{url:string;name:string;size:number;sha256:string}>;children?:ReactNode};
++const hashBytes=async(bytes:ArrayBuffer)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
++/** Native upload, recoverable registration and original-file verification only.
++ * No fabricated scan, provider dispatch, takeoff save or price write. */
++export function PilotJobIntake({initial,reviewReady,mint,finalize,openOriginal,children}:Props){
++ const router=useRouter(),busyRef=useRef(false),pendingRef=useRef<PendingUpload|null>(null);
+  const [busy,setBusy]=useState(false),[retry,setRetry]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[selected,setSelected]=useState<string|null>(null);
+- const picker=usePdfPagePicker();
+- const finish=async()=>{const p=pendingRef.current;if(!p)throw Error('No upload to finish.');const saved=await finalize(p.kind,p.name,p.path,p.size);pendingRef.current=null;setRetry(false);if(p.kind==='original')setSelected(saved.id);setNotice(p.kind==='original'?'Original PDF attached. Choose its roof plan page below.':'Plan image attached. Original PDF retained separately.');router.refresh();};
+- const upload=async(kind:Kind,file:File)=>{const result=await mint(kind,file.name,file.size);if(!result.ok)throw Error(result.message);const {error:e}=await createClient().storage.from(result.bucket).uploadToSignedUrl(result.storagePath,result.token,file,{contentType:kind==='original'?'application/pdf':'image/png'});if(e)throw Error('Upload did not finish. Check your connection and try again.');pendingRef.current={kind,name:file.name,path:result.storagePath,size:file.size};setRetry(true);await finish();};
+- const run=async(fn:()=>Promise<void>,message:string)=>{if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');setNotice('');try{await fn();}catch{setError(pendingRef.current?'The file was uploaded but registration is not confirmed. Retry registration or refresh to check the saved files.':message);}finally{busyRef.current=false;setBusy(false);}};
++ const [restored,setRestored]=useState(false),[refreshing,startRefresh]=useTransition();
++ const [confirmed,setConfirmed]=useState<{kind:Kind;id:string}|null>(null);
++ const [phase,setPhase]=useState(''),[holdReview,setHoldReview]=useState(false);
++ const storageKey=initial.recoveryScope?recoveryStorageKey(initial.recoveryScope):null;
++ const picker=usePdfPagePicker({suggestRoofPages:true});
++ const refresh=()=>startRefresh(()=>router.refresh());
++ const savePending=(p:PendingUpload|null)=>{pendingRef.current=p;setRetry(!!p);if(storageKey)try{if(p)sessionStorage.setItem(storageKey,JSON.stringify(p));else sessionStorage.removeItem(storageKey);}catch{/* storage-disabled browser still supports in-memory retry */}};
++ useEffect(()=>{let p:PendingUpload|null=null;if(storageKey)try{p=parsePendingUpload(sessionStorage.getItem(storageKey));if(!p)sessionStorage.removeItem(storageKey);}catch{/* in-memory only */}pendingRef.current=p;setRetry(!!p);if(p)setError('A previous upload was interrupted. Retry its registration before uploading another file.');setRestored(true);},[storageKey]);
++ const confirmedVisible=confirmed===null||(confirmed.kind==='plan'?initial.hasPlan:initial.originals.some(f=>f.id===confirmed.id));
++ const finish=async()=>{const p=pendingRef.current;if(!p)throw Error('No upload to finish.');setPhase('Verifying and registering file…');const saved=await finalize(p.kind,p.name,p.path,p.size,p.sha256);if(saved.sha256!==p.sha256)throw Error('Uploaded file identity changed');savePending(null);setConfirmed({kind:p.kind,id:saved.id});if(p.kind==='original')setSelected(saved.id);setNotice(p.kind==='original'?'Original PDF attached. Choose its roof plan page below.':'Plan image attached. Original PDF retained separately.');setHoldReview(false);refresh();};
++ const upload=async(kind:Kind,file:File)=>{
++  if(file.size<1||file.size>MAX_SOURCE_BYTES)throw Error('File size');
++  setPhase('Checking selected file…');const sha256=await hashBytes(await file.arrayBuffer());
++  const result=await mint(kind,file.name,file.size);if(!result.ok){setError(result.code==='storage_quota_exceeded'?'Storage allowance reached. Ask your test operator to check the allowance.':result.code==='attachment_limit_reached'?'Attachment limit reached. Check the saved files.':'Upload could not start. Check access and file size.');return;}
++  // Persist the retry identity BEFORE transfer: a lost response might mean
++  // the bytes did arrive. Retry registration, never mint another object blindly.
++  const p:PendingUpload={version:1,kind,name:file.name,path:result.storagePath,size:file.size,sha256,startedAt:Date.now()};
++  savePending(p);setHoldReview(true);setPhase('Uploading file…');
++  const {error:e}=await createClient().storage.from(result.bucket).uploadToSignedUrl(result.storagePath,result.token,file,{contentType:kind==='original'?'application/pdf':'image/png'});if(e)throw Error('Upload did not finish');await finish();
++ };
++ const run=async(fn:()=>Promise<void>,message:string)=>{if(busyRef.current||refreshing)return;busyRef.current=true;setBusy(true);setError('');setNotice('');try{await fn();}catch{setError(pendingRef.current?'Upload or registration is not confirmed. Retry registration first; if no file was saved, check the saved files and start over.':message);}finally{busyRef.current=false;setBusy(false);setPhase('');}};
+  const uploadOriginal=(file:File)=>run(async()=>{if(pendingRef.current)throw Error('Pending upload');if(!/\.pdf$/i.test(file.name)||file.size<=0||file.size>MAX_SOURCE_BYTES)throw Error('PDF required');await upload('original',file);},'Could not attach the PDF. Check file size, storage allowance and access, then try again.');
+- const choosePage=(fileId:string)=>run(async()=>{if(pendingRef.current)throw Error('Pending upload');const source=await openOriginal(fileId);const response=await fetch(source.url,{cache:'no-store'});if(!response.ok)throw Error('Original unavailable');const bytes=await response.arrayBuffer();const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');if(bytes.byteLength!==source.size||hash!==source.sha256)throw Error('Original changed');const page=await picker.convertIfNeeded(new File([bytes],source.name,{type:'application/pdf'}));if(!page){setNotice('Page selection cancelled. Your original PDF remains attached.');return;}await upload('plan',page);},'Could not prepare the plan page. The original PDF is still attached. Try another page or ask the pilot operator to check the document.');
++ const choosePage=(fileId:string)=>run(async()=>{if(pendingRef.current)throw Error('Pending upload');setPhase('Opening verified original…');const source=await openOriginal(fileId);const response=await fetch(source.url,{cache:'no-store',signal:AbortSignal.timeout(60_000)});if(!response.ok)throw Error('Original unavailable');const bytes=await response.arrayBuffer();if(bytes.byteLength!==source.size||await hashBytes(bytes)!==source.sha256)throw Error('Original changed');setPhase('Choose a plan page…');const page=await picker.convertIfNeeded(new File([bytes],source.name,{type:'application/pdf'}));if(!page){setNotice('Page selection cancelled. Your original PDF remains attached.');return;}await upload('plan',page);},'Could not prepare the plan page. The original PDF is still attached. Try another page or ask the pilot operator to check the document.');
+  const chosen=initial.originals.find(f=>f.id===selected)?.id??initial.originals[0]?.id??'';
+- return <section aria-label="Intelligence test job setup" className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
++ const locked=!restored||busy||retry||refreshing||!confirmedVisible;
++ const showReview=!locked&&!holdReview&&!initial.problem;
++ return <><section aria-label="Intelligence test job setup" className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5" aria-busy={busy||refreshing}>
+   <div><h2 className="text-lg font-semibold">Start with your drawings</h2><p className="text-sm text-slate-600">Your original PDF stays private and unchanged. Select the roof plan page for measurement preparation.</p></div>
+-  <ol className="grid gap-2 sm:grid-cols-3 text-sm" aria-label="Job progress"><li className="rounded-lg border p-3"><strong>1. Drawings</strong><p>{initial.originals.length?'Original attached':'Upload original PDF'}</p></li><li className="rounded-lg border p-3"><strong>2. Measure</strong><p>{initial.hasPlan?'Plan attached — measurements not confirmed':'Select a plan page'}</p></li><li className="rounded-lg border p-3"><strong>3. Verify & calculate</strong><p>{reviewReady?'Review available — acceptance required':'Waiting for reviewed scan evidence'}</p></li></ol>
++  <ol className="grid gap-2 sm:grid-cols-3 text-sm" aria-label="Job progress"><li className="rounded-lg border p-3"><strong>1. Drawings</strong><p>{initial.originals.length?'Original attached':'Upload original PDF'}</p></li><li className="rounded-lg border p-3"><strong>2. Measure</strong><p>{initial.hasPlan?'Plan attached — measurements not confirmed':'Select a plan page'}</p></li><li className="rounded-lg border p-3"><strong>3. Verify & calculate</strong><p>{reviewReady&&showReview?'Review available — acceptance required':'Waiting for current reviewed scan evidence'}</p></li></ol>
+   {initial.problem&&<p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">{initial.problem}</p>}
+-  {error&&<p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}{busy&&<p role="status" className="text-sm">Working on your document…</p>}
+-  {retry?<div className="flex flex-wrap gap-2"><button type="button" disabled={busy} className="qc-button" data-qc-variant="primary" onClick={()=>void run(finish,'Could not register the existing upload.')}>Retry file registration</button><button type="button" disabled={busy} className="qc-button" data-qc-variant="secondary" onClick={()=>{pendingRef.current=null;setRetry(false);setError('Registration not confirmed. Refreshing the saved files; nothing will be deleted.');router.refresh();}}>Check saved files and start over</button></div>:null}
+-  {!initial.problem&&!busy&&!retry&&<FileUploader appearance="v2" accept="application/pdf,.pdf" maxSize={MAX_SOURCE_BYTES} onUpload={uploadOriginal} label={initial.originals.length?'Add another original PDF':'Upload original PDF'} description="PDF, up to 50 MB per file"/>}
+-  {initial.originals.length>0&&<div className="space-y-2"><label htmlFor="pilot-original" className="block text-sm font-medium">Original document</label><select id="pilot-original" className="w-full rounded-lg border p-2" disabled={busy||retry} value={chosen} onChange={e=>setSelected(e.target.value)}>{initial.originals.map(f=><option key={f.id} value={f.id}>{f.name} ({(f.size/1048576).toFixed(1)} MB)</option>)}</select>{!initial.hasPlan&&<button type="button" disabled={busy||retry||!chosen} className="qc-button" data-qc-variant="primary" onClick={()=>void choosePage(chosen)}>Choose roof plan page</button>}</div>}
+-  {initial.hasPlan&&<div className="space-y-2"><p className="text-sm">A native plan already exists. It will not be overwritten here. Its equivalence to the original PDF still needs verification.</p><p className="rounded-lg bg-amber-50 p-3 text-sm">{reviewReady?"Reviewed evidence is available below.":"Plan prepared. Independent measurement acquisition is not enabled in this candidate. The integration operator must qualify the measurement-only bridge before the end-to-end trial."}</p></div>}
+-  <button type="button" disabled={busy||retry} className="qc-button" data-qc-variant="secondary" onClick={()=>router.refresh()}>Refresh job progress</button>
+-  {picker.modal}
+- </section>;
++  {error&&<p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}{(busy||refreshing)&&<p role="status" className="text-sm">{phase||'Checking saved job…'}</p>}
++  {!confirmedVisible&&!refreshing&&<p role="status" className="text-sm">Registration confirmed, but the saved file is not yet visible. Refresh job progress before continuing. <QcButton variant="secondary" onClick={()=>{setConfirmed(null);refresh();}}>Check current saved files</QcButton></p>}
++  {retry&&<div className="flex flex-wrap gap-2"><QcButton variant="primary" disabled={busy||refreshing} onClick={()=>void run(finish,'Could not register the existing upload.')}>Retry file registration</QcButton><QcButton variant="secondary" disabled={busy||refreshing} onClick={()=>{savePending(null);setHoldReview(false);setError('Registration not confirmed. Refreshing the saved files; nothing will be deleted.');refresh();}}>Check saved files and start over</QcButton></div>}
++  {!initial.problem&&!locked&&<FileUploader appearance="v2" accept="application/pdf,.pdf" maxSize={MAX_SOURCE_BYTES} onUpload={uploadOriginal} label={initial.originals.length?'Add another original PDF':'Upload original PDF'} description="PDF, up to 50 MB per file"/>}
++  {initial.originals.length>0&&<div className="space-y-2"><label htmlFor="pilot-original" className="block text-sm font-medium">Original document</label><select id="pilot-original" className="w-full rounded-lg border p-2" disabled={locked} value={chosen} onChange={e=>setSelected(e.target.value)}>{initial.originals.map(f=><option key={f.id} value={f.id}>{f.name} ({(f.size/1048576).toFixed(1)} MB)</option>)}</select>{!initial.hasPlan&&<QcButton variant="primary" disabled={locked||!chosen||!!initial.problem} onClick={()=>void choosePage(chosen)}>Choose roof plan page</QcButton>}</div>}
++  {initial.hasPlan&&<div className="space-y-2"><p className="text-sm">A native plan already exists. It will not be overwritten here. Its equivalence to the original PDF still needs verification.</p><p className="rounded-lg bg-amber-50 p-3 text-sm">{reviewReady&&showReview?'Reviewed evidence is available below.':'Plan prepared. Independent measurement acquisition is not enabled in this candidate. The integration operator must qualify the measurement-only bridge before the end-to-end trial.'}</p></div>}
++  <QcButton variant="secondary" disabled={busy||retry||refreshing} onClick={()=>{setHoldReview(false);refresh();}}>Refresh job progress</QcButton>
++  <QcHostedDialogScope enabled>{picker.modal}</QcHostedDialogScope>
++ </section>{showReview?children:<section aria-label="Measurement review held" className="rounded-xl border p-4 text-sm">Review details are held until document registration and current job checks finish.</section>}</>;
+ }
+--- a/app/lib/intelligence/quantities/pilot-intake.ts
++++ b/app/lib/intelligence/quantities/pilot-intake.ts
+@@ -9,7 +9,7 @@
+ export const PILOT_PACKET_LIMIT=150*1024*1024;
+ export type PilotFile={id:string;companyId:string;quoteId:string;kind:string;name:string;size:number;mime:string;path:string;uploadedAt:string};
+ export type IntakeFile={id:string;name:string;size:number;uploadedAt:string};
+-export type IntakeView={originals:IntakeFile[];hasPlan:boolean;problem?:string};
++export type IntakeView={originals:IntakeFile[];hasPlan:boolean;recoveryScope?:string;problem?:string};
+ export type VerifiedOriginal={id:string;sha256:string;revision:string;size:number};
+ export function checkPilotPath(scope:QuoteScope,path:string,kind:'original'|'plan'){
+  const prefix=`${scope.companyId}/${scope.quoteId}/`;
+@@ -36,11 +36,29 @@
+  return result;
+ }
+ /** Check EVERY source in retained reconstruction history and each declared scan receipt.
+- * Receipt revision labels and saved native takeoff equivalence still need operator verification. */
++ * Attachment revision is checked against the actual native row proof. Saved native takeoff equivalence still needs operator verification. */
+ export function assertReviewedAttachments(snapshot:ReviewedSnapshot,originals:VerifiedOriginal[]){
+  const sources=snapshot.inputs.ledger.revisions.flatMap(r=>r.binding.sources.map(s=>hash(s.documentHash,'source document hash')));
+  ensure(sources.length>0&&sources.every(h=>originals.some(o=>o.sha256===h)),'original job attachment missing or changed');
+- for(const scan of snapshot.rescanEvidence?.scans??[]){ensure(originals.some(o=>o.id===scan.attachmentId&&o.sha256===scan.attachmentSha256),'scan attachment missing or changed');}
++ for(const scan of snapshot.rescanEvidence?.scans??[]){ensure(originals.some(o=>o.id===scan.attachmentId&&o.sha256===scan.attachmentSha256&&o.revision===scan.attachmentRevision),'scan attachment missing or changed (including revision)');}
+  return digest([...originals].sort((a,b)=>a.id.localeCompare(b.id)));
+ }
+ export function pilotReviewMessage():string{return 'The reviewed measurements are not ready or have changed. Your original documents remain attached. Ask the pilot operator to prepare or refresh the measurement evidence, then reload this page. No quantities were approved.';}
++
++/** Confirm the same metadata inventory surrounds the byte reads. This is an
++ * optimistic change check, not a transactional storage snapshot. */
++export async function captureStableOriginals(scope:QuoteScope,load:()=>Promise<PilotFile[]>,read:(file:PilotFile)=>Promise<Uint8Array>){
++ const before=checkIntakeFiles(scope,await load());const stable=()=>digest([...before].sort((a,b)=>a.id.localeCompare(b.id)));const initial=stable();
++ const originals=await verifyOriginals(scope,before,read);const after=checkIntakeFiles(scope,await load());
++ ensure(initial===digest([...after].sort((a,b)=>a.id.localeCompare(b.id))),'source inventory changed during byte verification');return originals;
++}
++export function inspectExpectedUpload(bytes:Uint8Array,kind:'original'|'plan',size:number,expected:string){
++ const actual=inspectUpload(bytes,kind,size);ensure(actual===hash(expected,'expected uploaded hash'),'uploaded bytes differ from selected file');return actual;
++}
++
++/** The pilot admits exactly one native PNG plan, never ambiguous inventory. */
++export function checkPilotPlanFiles(scope:QuoteScope,files:PilotFile[]){
++ ensure(Array.isArray(files)&&files.length<=1,'pilot plan inventory is ambiguous');
++ for(const f of files){ensure(f.companyId===scope.companyId&&f.quoteId===scope.quoteId&&f.kind==='plan'&&f.mime==='image/png'&&/\.png$/i.test(f.name),'pilot plan scope/type');id(f.id,'plan ID');text(f.name,'plan name',512);ensure(Number.isFinite(Date.parse(f.uploadedAt)),'plan date');ensure(Number.isSafeInteger(f.size)&&f.size>0&&f.size<=MAX_SOURCE_BYTES,'plan size');checkPilotPath(scope,f.path,'plan');}
++ return files;
++}
+--- a/app/lib/intelligence/quantities/pilot-publication.ts
++++ b/app/lib/intelligence/quantities/pilot-publication.ts
+@@ -2,7 +2,7 @@
+  * A trusted pointer avoids restarting the app for each reviewed acquisition.
+  * Does not acquire scans, approve measurements, or persist canonical takeoffs. */
+ import {createHash,randomUUID} from 'node:crypto';
+-import {open,rename,unlink} from 'node:fs/promises';
++import {open,rename,unlink,link} from 'node:fs/promises';
+ import {constants} from 'node:fs';
+ import {isAbsolute,join} from 'node:path';
+ import {ensure,hash,id,record} from '../contracts/validation';
+@@ -28,7 +28,7 @@
+ }
+ export async function readPublishedSnapshot(root:string|undefined,binding:PilotBinding,expected:string){
+  const current=await readReviewPointer(root,binding);ensure(current.snapshotSha256===expected,'review publication changed');
+- const bytes=await readPrivateEvidenceArtifact(root,expected,2_000_000);ensure(sha(bytes)===expected,'published snapshot bytes changed');return bytes;
++ const bytes=await readPrivateEvidenceArtifact(root,expected,2_000_000);ensure(sha(bytes)===expected,'published snapshot bytes changed');ensure((await readReviewPointer(root,binding)).snapshotSha256===expected,'review publication changed');return bytes;
+ }
+ export type NativePreflight={scope:QuoteScope;quoteUpdatedAt:string;nativeFingerprint:string;native:NativeSnapshot;writeAuthorized:false};
+ /** Operator supplies independently reviewed source and native acquisition inputs.
+@@ -48,10 +48,18 @@
+ export async function publishReviewedSnapshot(root:string,binding:PilotBinding,prepared:ReturnType<typeof prepareReviewedPublication>){
+  ensure(isAbsolute(root),'private review publication directory');const pointer=parseReviewPointer(prepared.pointer,binding);
+  ensure(sha(prepared.bytes)===pointer.snapshotSha256,'publication bytes changed');decodeReviewedSnapshot(prepared.bytes,pointer.snapshotSha256);
+- const path=join(root,pointer.snapshotSha256);let f;
+- try{f=await open(path,'wx',0o600);}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;const existing=await readPrivateEvidenceArtifact(root,pointer.snapshotSha256,2_000_000);ensure(sha(existing)===pointer.snapshotSha256,'immutable publication conflict');}
+- if(f){try{await f.writeFile(prepared.bytes);await f.sync();}finally{await f.close();}}
+- const tmp=join(root,`.review-${randomUUID()}.tmp`);const handle=await open(tmp,'wx',0o600);try{await handle.writeFile(JSON.stringify(pointer)+'\n');await handle.sync();}finally{await handle.close();}
+- try{await rename(tmp,join(root,POINTER));const dir=await open(root,'r');try{await dir.sync();}finally{await dir.close();}}finally{await unlink(tmp).catch(()=>undefined);}
++ const path=join(root,pointer.snapshotSha256);
++ // Stage and fsync before making a hash-named entry visible. link() is
++ // exclusive: a concurrent publication cannot replace immutable content.
++ const contentTmp=join(root,`.content-${randomUUID()}.tmp`);
++ try{
++  const f=await open(contentTmp,'wx',0o600);try{await f.writeFile(prepared.bytes);await f.sync();}finally{await f.close();}
++  try{await link(contentTmp,path);}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;const existing=await readPrivateEvidenceArtifact(root,pointer.snapshotSha256,2_000_000);ensure(sha(existing)===pointer.snapshotSha256,'immutable publication conflict');}
++ }finally{await unlink(contentTmp).catch(()=>undefined);}
++ const tmp=join(root,`.review-${randomUUID()}.tmp`);
++ try{
++  const handle=await open(tmp,'wx',0o600);try{await handle.writeFile(JSON.stringify(pointer)+'\n');await handle.sync();}finally{await handle.close();}
++  await rename(tmp,join(root,POINTER));const dir=await open(root,'r');try{await dir.sync();}finally{await dir.close();}
++ }finally{await unlink(tmp).catch(()=>undefined);}
+  return pointer;
+ }
+--- /dev/null
++++ b/app/lib/intelligence/quantities/pilot-recovery.ts
+@@ -0,0 +1,14 @@
++/** Browser-tab retry metadata only. No document bytes, signed URL or token.
++ * The server must authenticate and verify bytes on EVERY registration attempt. */
++import {MAX_SOURCE_BYTES} from '../contracts/evidence';
++export type UploadKind='original'|'plan';
++export type PendingUpload={version:1;kind:UploadKind;name:string;path:string;size:number;sha256:string;startedAt:number};
++const UUID='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
++export const RETRY_MAX_AGE_MS=24*60*60*1000;
++export function parsePendingUpload(raw:string|null,now=Date.now()):PendingUpload|null{
++ if(!raw||raw.length>2500)return null;
++ try{const p=JSON.parse(raw) as PendingUpload;if(!p||p.version!==1||!['original','plan'].includes(p.kind)||typeof p.name!=='string'||!p.name.trim()||p.name.length>512||typeof p.path!=='string'||!Number.isSafeInteger(p.size)||p.size<1||p.size>MAX_SOURCE_BYTES||typeof p.sha256!=='string'||!/^[a-f0-9]{64}$/.test(p.sha256)||!Number.isSafeInteger(p.startedAt)||p.startedAt>now||now-p.startedAt>RETRY_MAX_AGE_MS)return null;
++ const ext=p.kind==='original'?'pdf':'png';if(!new RegExp(`^${UUID}/${UUID}/${UUID}\\.${ext}$`,'i').test(p.path)||!new RegExp(`\\.${ext}$`,'i').test(p.name))return null;
++ return {version:1,kind:p.kind,name:p.name,path:p.path,size:p.size,sha256:p.sha256,startedAt:p.startedAt};}catch{return null;}
++}
++export function recoveryStorageKey(scopeKey:string){if(!/^[a-f0-9]{64}$/.test(scopeKey))throw Error('Invalid pilot recovery scope');return `qc-intelligence-pending-v1:${scopeKey}`;}
+--- /dev/null
++++ b/app/lib/intelligence/quantities/pilot-takeoff-guard.ts
+@@ -0,0 +1,9 @@
++/** Reserve the isolated test quote from the ordinary commercial takeoff path.
++ * This is an application guard, NOT a DB policy or global quote-write lock.
++ * Deliberately independent of snapshot validity: misconfigured review must not
++ * accidentally reopen the ordinary save workflow for the reserved quote. */
++export const PILOT_TAKEOFF_HOLD='This isolated Intelligence test job uses review-only measurements. Ordinary takeoff saves are disabled.';
++export function isReservedPilotQuote(quoteId:string,env:Record<string,string|undefined>=process.env){
++ const reserved=env.QC_INTELLIGENCE_QUOTE;
++ return env.QC_INTELLIGENCE_NATIVE_REVIEW==='true'&&env.QC_INTELLIGENCE_ENVIRONMENT==='isolated'&&env.VERCEL_ENV!=='production'&&typeof reserved==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reserved)&&typeof quoteId==='string'&&quoteId.toLowerCase()===reserved.toLowerCase();
++}
+--- a/app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts
++++ b/app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts
+@@ -17,7 +17,7 @@
+ import {mintQuoteDocumentUploadUrl} from '../../files/signed-upload';
+ import {saveFileMetadata} from '../../files/storage-actions';
+ import {MAX_SOURCE_BYTES} from '../../intelligence/contracts/evidence';
+-import {assertReviewedAttachments,checkIntakeFiles,checkPilotPath,inspectUpload,verifyOriginals,PILOT_FILE_LIMIT,PILOT_PACKET_LIMIT,type PilotFile,type IntakeView} from '../../intelligence/quantities/pilot-intake';
++import {assertReviewedAttachments,checkIntakeFiles,checkPilotPlanFiles,checkPilotPath,inspectUpload,inspectExpectedUpload,captureStableOriginals,PILOT_FILE_LIMIT,PILOT_PACKET_LIMIT,type PilotFile,type IntakeView} from '../../intelligence/quantities/pilot-intake';
+ import {digest} from '../../intelligence/policy/approval';
+ import {parsePilotBinding,runAuthenticatedNativeReview,captureAuthorizedNativeState,type NativeSnapshot,type InventoryRow,type PilotJob,type PilotPorts,type QuoteScope,assertPilotActor,assertPilotJob} from '../../intelligence/quantities/native-mount';
+ /** Explicit server-only file mount. Immutable by hash, bounded, regular file,
+@@ -60,7 +60,7 @@
+   authorize,
+   readJob:async s=>{const {data,error}=await client.from('quotes').select('id,company_id,status,updated_at,measurement_system').eq('id',s.quoteId).eq('company_id',s.companyId).maybeSingle();ensure(!error&&data,'authorized quote required');return {id:data.id,companyId:data.company_id,status:data.status,updatedAt:data.updated_at,measurementSystem:data.measurement_system} satisfies PilotJob;},
+   readSnapshot:readPrivateSnapshot,
+-  verifyOriginalAttachments:async(s,snapshot)=>assertReviewedAttachments(snapshot,await verifyOriginals(s,await readOriginalRows(db,s),f=>downloadBytes(db,f.path,f.size))),
++  verifyOriginalAttachments:async(s,snapshot)=>assertReviewedAttachments(snapshot,await captureStableOriginals(s,()=>readOriginalRows(db,s),f=>downloadBytes(db,f.path,f.size))),
+   ...(process.env.QC_INTELLIGENCE_SETTINGS_SHA256||process.env.QC_INTELLIGENCE_SETTINGS_DIR?{readSettings:async()=>{
+    const expected=process.env.QC_INTELLIGENCE_SETTINGS_SHA256;ensure(expected&&/^[a-f0-9]{64}$/.test(expected),'settings identity');
+    const bytes=await readPrivateEvidenceArtifact(process.env.QC_INTELLIGENCE_SETTINGS_DIR,expected,65536);
+@@ -93,7 +93,7 @@
+  const {binding,ports,db}=await pilotContext(workspaceSlug,quoteId);
+  const actor=await ports.authorize();const scope=assertPilotActor(binding,actor,workspaceSlug,quoteId);
+  const check=async()=>{const fresh=await ports.authorize();assertPilotActor(binding,fresh,workspaceSlug,quoteId);ensure(fresh.permissionRevision===actor.permissionRevision,'permissions changed');assertPilotJob(scope,await ports.readJob(scope));};
+- await check();return {db,scope,check};
++ await check();return {db,scope,check,recoveryScope:digest({scope,user:actor.userId})};
+ }
+ async function readOriginalRows(db:SupabaseClient,scope:QuoteScope):Promise<PilotFile[]>{
+  const {data,error,count}=await db.from('quote_files').select('id,company_id,quote_id,file_type,file_name,file_size,mime_type,storage_path,uploaded_at',{count:'exact'}).eq('company_id',scope.companyId).eq('quote_id',scope.quoteId).eq('file_type','supporting').eq('mime_type','application/pdf').order('id').limit(PILOT_FILE_LIMIT+1);
+@@ -101,8 +101,9 @@
+  return checkIntakeFiles(scope,data.map(r=>({id:r.id,companyId:r.company_id,quoteId:r.quote_id,kind:r.file_type,name:r.file_name,size:r.file_size,mime:r.mime_type,path:r.storage_path,uploadedAt:r.uploaded_at})));
+ }
+ async function readPlanPaths(db:SupabaseClient,scope:QuoteScope){
+- const {data,error}=await db.from('quote_files').select('storage_path').eq('company_id',scope.companyId).eq('quote_id',scope.quoteId).eq('file_type','plan').limit(2);
+- ensure(!error&&Array.isArray(data),'plan attachment inventory');return data.map(r=>r.storage_path as string);
++ const {data,error,count}=await db.from('quote_files').select('id,company_id,quote_id,file_type,file_name,file_size,mime_type,storage_path,uploaded_at',{count:'exact'}).eq('company_id',scope.companyId).eq('quote_id',scope.quoteId).eq('file_type','plan').limit(2);
++ ensure(!error&&Array.isArray(data)&&typeof count==='number'&&count===data.length,'complete plan attachment inventory');
++ return checkPilotPlanFiles(scope,data.map(r=>({id:r.id,companyId:r.company_id,quoteId:r.quote_id,kind:r.file_type,name:r.file_name,size:r.file_size,mime:r.mime_type,path:r.storage_path,uploadedAt:r.uploaded_at}))).map(f=>f.path);
+ }
+ async function downloadBytes(db:SupabaseClient,path:string,size:number){
+  ensure(Number.isSafeInteger(size)&&size>0&&size<=MAX_SOURCE_BYTES,'source size');
+@@ -110,10 +111,10 @@
+  ensure(!error&&data&&data.size===size,'private attachment unavailable or changed');return new Uint8Array(await data.arrayBuffer());
+ }
+ export async function getNativePilotIntake(workspaceSlug:string,quoteId:string):Promise<IntakeView>{
+- const {db,scope,check}=await authorizedIntake(workspaceSlug,quoteId);
++ const {db,scope,check,recoveryScope}=await authorizedIntake(workspaceSlug,quoteId);
+  try{const [originals,plans]=await Promise.all([readOriginalRows(db,scope),readPlanPaths(db,scope)]);await check();
+- return {originals:originals.map(({id,name,size,uploadedAt})=>({id,name,size,uploadedAt})),hasPlan:plans.length>0};}
+- catch{await check();return {originals:[],hasPlan:false,problem:'Could not verify the document inventory. Refresh, or ask the pilot operator to check the job attachments and limits.'};}
++ return {originals:originals.map(({id,name,size,uploadedAt})=>({id,name,size,uploadedAt})),hasPlan:plans.length>0,recoveryScope};}
++ catch{await check();return {originals:[],hasPlan:false,recoveryScope,problem:'Could not verify the document inventory. Refresh, or ask the pilot operator to check the job attachments and limits.'};}
+ }
+ /** Mint only the original PDF or initial raster for this exact test job. Native
+  * storage billing and finalization remain authoritative. No provider call. */
+@@ -125,14 +126,14 @@
+  else {const files=await readOriginalRows(db,scope);ensure(files.length<PILOT_FILE_LIMIT&&files.reduce((n,f)=>n+f.size,0)+size<=PILOT_PACKET_LIMIT,'original packet limit');}
+  await check();return mintQuoteDocumentUploadUrl({scope:{kind:'quote',quoteId:scope.quoteId},filename:kind==='original'?'original.pdf':'plan.png',contentType:kind==='original'?'application/pdf':'image/png',claimedSize:size});
+ }
+-export async function finalizeNativePilotFile(workspaceSlug:string,quoteId:string,kind:'original'|'plan',name:string,path:string,size:number){
++export async function finalizeNativePilotFile(workspaceSlug:string,quoteId:string,kind:'original'|'plan',name:string,path:string,size:number,expectedSha256:string){
+  const {db,scope,check}=await authorizedIntake(workspaceSlug,quoteId);
+  ensure(kind==='original'||kind==='plan','upload kind');text(name,'upload name',512);ensure(kind==='original'?/\.pdf$/i.test(name):/\.png$/i.test(name),'upload name extension');checkPilotPath(scope,path,kind);
+  const {data:existing,error}=await db.from('quote_files').select('id,company_id,quote_id,file_type,file_size,mime_type').eq('storage_path',path).maybeSingle();ensure(!error,'file registration check');
+  if(existing)ensure(existing.company_id===scope.companyId&&existing.quote_id===scope.quoteId&&existing.file_type===(kind==='original'?'supporting':'plan')&&existing.file_size===size&&existing.mime_type===(kind==='original'?'application/pdf':'image/png'),'existing file identity');
+  if(kind==='plan'){ensure((await readOriginalRows(db,scope)).length>0,'original PDF required');ensure((await readPlanPaths(db,scope)).every(p=>p===path),'plan already attached');}
+  else {const files=await readOriginalRows(db,scope);ensure(existing||files.length<PILOT_FILE_LIMIT&&files.reduce((n,f)=>n+f.size,0)+size<=PILOT_PACKET_LIMIT,'original packet limit');}
+- const sha256=inspectUpload(await downloadBytes(db,path,size),kind,size);await check();
++ const sha256=inspectExpectedUpload(await downloadBytes(db,path,size),kind,size,expectedSha256);await check();
+  const saved=existing?{id:existing.id}:await saveFileMetadata({companyId:scope.companyId,quoteId:scope.quoteId,fileType:kind==='original'?'supporting':'plan',fileName:name,storagePath:path,fileSize:size,mimeType:kind==='original'?'application/pdf':'image/png'});
+  const registered=kind==='original'?(await readOriginalRows(db,scope)).some(f=>f.id===saved.id&&f.path===path&&f.size===size):(await readPlanPaths(db,scope)).includes(path);ensure(registered,'file registration not confirmed');await check();return {id:saved.id,sha256};
+ }
+@@ -141,13 +142,14 @@
+ export async function openNativePilotOriginal(workspaceSlug:string,quoteId:string,fileId:string){
+  const {db,scope,check}=await authorizedIntake(workspaceSlug,quoteId);id(fileId,'attachment id');
+  const file=(await readOriginalRows(db,scope)).find(f=>f.id===fileId);ensure(file,'original attachment missing');
++ const sameFile=async()=>ensure(digest((await readOriginalRows(db,scope)).find(f=>f.id===fileId)??null)===digest(file),'original attachment changed');
+  const sha256=inspectUpload(await downloadBytes(db,file.path,file.size),'original',file.size);
+- await check();const url=await getSignedUrl(BUCKETS.QUOTE_DOCUMENTS,file.path,120);await check();
++ await sameFile();await check();const url=await getSignedUrl(BUCKETS.QUOTE_DOCUMENTS,file.path,120);await sameFile();await check();
+  return {url,name:file.name,size:file.size,sha256};
+ }
+ 
+ /** Authorized operator-only capture for publication input. No browser action. */
+ export async function captureNativePilotSources(workspaceSlug:string,quoteId:string){
+  const {db,scope,check}=await authorizedIntake(workspaceSlug,quoteId);
+- const read=()=>readOriginalRows(db,scope);const before=await read();const sources=await verifyOriginals(scope,before,f=>downloadBytes(db,f.path,f.size));ensure(digest(before)===digest(await read()),'source inventory changed');await check();return sources;
++ const sources=await captureStableOriginals(scope,()=>readOriginalRows(db,scope),f=>downloadBytes(db,f.path,f.size));await check();return sources;
+ }
+--- /dev/null
++++ b/app/lib/takeoff/pdfPageHints.ts
+@@ -0,0 +1,18 @@
++/** Native PDF text triage. Recommendations only: every page remains selectable;
++ * no model dispatch, automatic exclusion, measured geometry or approval. */
++export type PdfPageHint={page:number;score:number;reason:string};
++export function roofPageHint(page:number,raw:readonly unknown[]):PdfPageHint|null{
++ if(!Number.isSafeInteger(page)||page<1||!Array.isArray(raw))return null;
++ const parts:string[]=[];let size=0;
++ for(const item of raw){const str=typeof item==='string'?item:item&&typeof item==='object'&&'str'in item&&typeof item.str==='string'?item.str:'';if(!str)continue;size+=str.length;if(size>100_000)break;parts.push(str);}
++ const text=parts.join(' ').replace(/\s+/g,' ').toLowerCase();
++ const plan=/\b(?:roof(?:ing)?\s+(?:plan|layout)|roof\s+(?:drainage|catchment)\s+plan)\b/.test(text);
++ const details=/\broof\s+details?\b/.test(text),index=/\b(?:drawing\s+(?:index|schedule|list)|sheet\s+(?:index|list)|contents)\b/.test(text);
++ const drainage=/\b(?:catchment|downpipe|down pipe|spouting|gutter|stormwater)\b/.test(text);
++ const geometry=/\b(?:ridge|valley|hip|barge|roof\s+pitch|roof\s+outline|roof\s+framing)\b/.test(text);
++ const spec=/\b(?:roofing|roof\s+pitch|roof\s+framing|roof\s+details?)\b/.test(text);
++ const score=(plan?12:0)+(drainage?3:0)+(geometry?3:0)+(spec?1:0)-(index?9:0)-(details&&!plan?2:0);
++ if(score<4)return null;
++ return {page,score,reason:plan&&!index?'Roof plan text found':drainage&&geometry?'Roof geometry and drainage text found':'Roof-related text found'};
++}
++export function bestRoofPageHints(hints:readonly PdfPageHint[],limit=5){return [...hints].sort((a,b)=>b.score-a.score||a.page-b.page).slice(0,limit);}
+--- /dev/null
++++ b/app/lib/takeoff/pdfPickerSession.ts
+@@ -0,0 +1,19 @@
++/** Small lifecycle primitive for native PDF selection. Resolve exactly once,
++ * cancel obsolete requests and dispose resources acquired after cancellation. */
++export class PdfPickerSession<T> {
++ readonly result:Promise<T|null>;
++ private resolve!:(value:T|null)=>void;
++ private active=true;
++ private disposers:(()=>void)[]=[];
++ constructor(){this.result=new Promise(resolve=>{this.resolve=resolve;});}
++ get current(){return this.active;}
++ addDisposer(dispose:()=>void){if(!this.active){try{dispose();}catch{/* cleanup only */}}else this.disposers.push(dispose);}
++ finish(value:T|null){if(!this.active)return;this.active=false;for(const dispose of this.disposers.reverse()){try{dispose();}catch{/* cleanup only */}}this.disposers=[];this.resolve(value);}
++}
++/** Bound both axes and pixel count before allocating a canvas. */
++export function boundedPdfScale(width:number,height:number,maxWidth:number,maxScale:number,maxPixels=16_000_000){
++ if(![width,height,maxWidth,maxScale,maxPixels].every(n=>Number.isFinite(n)&&n>0))throw Error('Invalid PDF page dimensions');
++ const scale=Math.min(maxWidth/width,2*maxWidth/height,maxScale,Math.sqrt(maxPixels/(width*height)));
++ if(!Number.isFinite(scale)||scale<=0||Math.ceil(width*scale)*Math.ceil(height*scale)>maxPixels+3*maxWidth+1)throw Error('PDF page exceeds rendering bounds');
++ return scale;
++}
+--- a/tests/convergence/r65b375-intake.test.ts
++++ b/tests/convergence/r65b375-intake.test.ts
+@@ -28,7 +28,7 @@
+ test('exact retained source bytes produce stable proof, not quantity approval',async()=>{const first=await verifyOriginals(scope,[file],async()=>bytes);const second=await verifyOriginals(scope,[file],async()=>bytes);assert.deepEqual(first,second);assert.equal(first[0].sha256,sha(bytes));assert.equal(first[0].id,file.id);const changed=await verifyOriginals(scope,[{...file,uploadedAt:'2026-11-29T11:00:00Z'}],async()=>bytes);assert.notEqual(first[0].revision,changed[0].revision);});
+ test('read error and mismatched byte length are not treated as empty source',async()=>{await assert.rejects(verifyOriginals(scope,[file],async()=>{throw Error('network');}),/network/);await assert.rejects(verifyOriginals(scope,[file],async()=>bytes.subarray(0,6)),/size/);});
+ test('every reviewed source is required, not merely same filename',()=>{const f=mount(),p=proofs(f.snapshot);assertReviewedAttachments(f.snapshot,p);assert.throws(()=>assertReviewedAttachments(f.snapshot,p.slice(1)),/attachment missing or changed/);assert.throws(()=>assertReviewedAttachments(f.snapshot,p.map(x=>({...x,sha256:'f'.repeat(64)}))),/attachment missing or changed/);});
+-test('receipt exact row ID and hash checked',()=>{const f=mount(),p=proofs(f.snapshot);f.snapshot.rescanEvidence={version:1,scans:[{scanId:'scan',head:'a'.repeat(64),captureSha256:'a'.repeat(64),attachmentId:p[0].id,attachmentRevision:'r1',attachmentSha256:p[0].sha256,takeoffId:'t',takeoffRevision:'r1',takeoffSha256:'a'.repeat(64)}]};assertReviewedAttachments(f.snapshot,p);assert.throws(()=>assertReviewedAttachments(f.snapshot,p.map(x=>({...x,id:'other-'+x.id}))),/scan attachment/);});
++test('receipt exact row ID and hash checked',()=>{const f=mount(),p=proofs(f.snapshot);f.snapshot.rescanEvidence={version:1,scans:[{scanId:'scan',head:'a'.repeat(64),captureSha256:'a'.repeat(64),attachmentId:p[0].id,attachmentRevision:p[0].revision,attachmentSha256:p[0].sha256,takeoffId:'t',takeoffRevision:'r1',takeoffSha256:'a'.repeat(64)}]};assertReviewedAttachments(f.snapshot,p);assert.throws(()=>assertReviewedAttachments(f.snapshot,p.map(x=>({...x,id:'other-'+x.id}))),/scan attachment/);});
+ test('attachment proof order stable, changed metadata invalidates stamp',()=>{const f=mount(),p=proofs(f.snapshot);assert.equal(assertReviewedAttachments(f.snapshot,p),assertReviewedAttachments(f.snapshot,[...p].reverse()));assert.notEqual(assertReviewedAttachments(f.snapshot,p),assertReviewedAttachments(f.snapshot,p.map(x=>({...x,revision:'e'.repeat(64)}))));});
+ test('native review checks source before native inventory and rejects absent source',async()=>{const f=mount();f.ports.verifyOriginalAttachments=async()=>{throw Error('original job attachment missing');};await assert.rejects(f.run(),/original job attachment missing/);assert.equal(f.reads(),0);});
+ test('verified source rechecked after computation, change holds result',async()=>{const f=mount();let n=0;f.ports.verifyOriginalAttachments=async()=>digest(++n);await assert.rejects(f.run(),/review changed during operation/);assert.equal(n,2);});
+--- /dev/null
++++ b/tests/convergence/r65b376-hardening.test.ts
+@@ -0,0 +1,52 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {createHash} from 'node:crypto';
++import {mkdtemp,rm,readdir,readFile,writeFile} from 'node:fs/promises';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++import {PdfPickerSession,boundedPdfScale} from '../../app/lib/takeoff/pdfPickerSession';
++import {roofPageHint,bestRoofPageHints} from '../../app/lib/takeoff/pdfPageHints';
++import {parsePendingUpload,recoveryStorageKey,RETRY_MAX_AGE_MS,type PendingUpload} from '../../app/lib/intelligence/quantities/pilot-recovery';
++import {isReservedPilotQuote} from '../../app/lib/intelligence/quantities/pilot-takeoff-guard';
++import {inspectExpectedUpload,checkPilotPlanFiles,captureStableOriginals,assertReviewedAttachments,type PilotFile} from '../../app/lib/intelligence/quantities/pilot-intake';
++import {publishReviewedSnapshot,readPublishedSnapshot,parseReviewPointer} from '../../app/lib/intelligence/quantities/pilot-publication';
++import type {ReviewedSnapshot,PilotBinding} from '../../app/lib/intelligence/quantities/native-mount';
++const sha=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex');
++const a='11111111-1111-1111-1111-111111111111',b='22222222-2222-2222-2222-222222222222',c='33333333-3333-3333-3333-333333333333';
++const scope={kind:'quote',companyId:a,quoteId:b} as const;
++const pdf=Buffer.from('%PDF-1.7\nexample\n%%EOF'),file:PilotFile={id:a,companyId:a,quoteId:b,kind:'supporting',name:'Drawing.pdf',size:pdf.length,mime:'application/pdf',path:`${a}/${b}/${c}.pdf`,uploadedAt:'2026-11-29T10:00:00Z'};
++const now=1_000_000_000;
++const pending:PendingUpload={version:1,kind:'original',name:file.name,path:file.path,size:file.size,sha256:sha(pdf),startedAt:now};
++const env={QC_INTELLIGENCE_NATIVE_REVIEW:'true',QC_INTELLIGENCE_ENVIRONMENT:'isolated',QC_INTELLIGENCE_QUOTE:b};
++test('cancel resolves a pending PDF session exactly once',async()=>{const s=new PdfPickerSession<string>();s.finish(null);s.finish('late');assert.equal(await s.result,null);assert.equal(s.current,false);});
++test('success resolves selected file exactly once',async()=>{const s=new PdfPickerSession<string>();s.finish('page');s.finish(null);assert.equal(await s.result,'page');});
++test('cleanup disposes in reverse order exactly once',async()=>{const s=new PdfPickerSession<string>();const calls:number[]=[];s.addDisposer(()=>calls.push(1));s.addDisposer(()=>calls.push(2));s.finish(null);s.finish(null);assert.deepEqual(calls,[2,1]);});
++test('late acquisition disposes immediately after cancellation',()=>{const s=new PdfPickerSession<string>();s.finish(null);let closed=false;s.addDisposer(()=>{closed=true;});assert.equal(closed,true);});
++test('cleanup failure cannot prevent promise resolution',async()=>{const s=new PdfPickerSession<string>();s.addDisposer(()=>{throw Error('cleanup');});s.finish(null);assert.equal(await s.result,null);});
++test('separate PDF operations cannot overwrite each other',async()=>{const old=new PdfPickerSession<string>(),fresh=new PdfPickerSession<string>();old.finish(null);fresh.finish('new');old.finish('old');assert.deepEqual(await Promise.all([old.result,fresh.result]),[null,'new']);});
++test('PDF portrait and landscape axes and pixel allocation bounded',()=>{for(const [w,h] of [[500,2000],[2000,500],[1,100000],[3000,3000]]){const scale=boundedPdfScale(w,h,3000,4);assert.ok(Math.ceil(w*scale)<=3001);assert.ok(Math.ceil(h*scale)<=6001);assert.ok(Math.ceil(w*scale)*Math.ceil(h*scale)<=16_009_001);}});
++test('invalid PDF dimensions fail closed',()=>{for(const w of [0,-1,NaN,Infinity])assert.throws(()=>boundedPdfScale(w,50,3000,4));});
++test('page suggestions prefer plan geometry over title index or specs',()=>{const hints=[roofPageHint(1,['Drawing index','Roof Plan','Roof details']),roofPageHint(14,['Roof Plan','roof pitch','ridge','catchment']),roofPageHint(23,['Roof Details','roofing']),roofPageHint(6,['Foundation Plan'])].filter((h):h is NonNullable<typeof h>=>!!h);assert.equal(bestRoofPageHints(hints)[0].page,14);assert.equal(roofPageHint(6,['Foundation Plan']),null);});
++test('page suggestions handle split PDF text tokens and missing text',()=>{assert.equal(roofPageHint(3,[{str:'Roof'},{str:'Plan'},{str:'Downpipe'}])?.reason,'Roof plan text found');assert.equal(roofPageHint(5,[null,{type:'markedContent'}]),null);});
++test('bounded hints sorted deterministically, no automatic exclusion',()=>{const hints=Array.from({length:20},(_,i)=>roofPageHint(i+1,['Roof Plan'])!);assert.deepEqual(bestRoofPageHints(hints).map(h=>h.page),[1,2,3,4,5]);assert.equal(hints.length,20);});
++test('interrupted upload restores exact retry identity',()=>{assert.deepEqual(parsePendingUpload(JSON.stringify(pending),now+100),pending);});
++test('retry record drops extra credential-like fields',()=>{assert.deepEqual(parsePendingUpload(JSON.stringify({...pending,token:'secret',url:'secret',bytes:[1]}),now),pending);});
++test('expired, future and malformed retry records rejected',()=>{for(const value of [null,'{',JSON.stringify({...pending,startedAt:now-RETRY_MAX_AGE_MS-1}),JSON.stringify({...pending,startedAt:now+1}),JSON.stringify({...pending,size:0}),JSON.stringify({...pending,sha256:'x'}),JSON.stringify({...pending,path:'../x'}),JSON.stringify({...pending,kind:'plan'})])assert.equal(parsePendingUpload(value,now),null);});
++test('retry state scoped by authenticated server-derived key',()=>{assert.notEqual(recoveryStorageKey('a'.repeat(64)),recoveryStorageKey('b'.repeat(64)));assert.throws(()=>recoveryStorageKey('other'));});
++test('same-length different bytes cannot register selected file',()=>{assert.equal(inspectExpectedUpload(pdf,'original',pdf.length,sha(pdf)),sha(pdf));const changed=Buffer.from(pdf);changed[10]^=1;assert.throws(()=>inspectExpectedUpload(changed,'original',pdf.length,sha(pdf)),/differ/);});
++test('source inventory change during download is held',async()=>{let n=0;await assert.rejects(captureStableOriginals(scope,async()=>++n===1?[file]:[{...file,uploadedAt:'2026-11-29T11:00:00Z'}],async()=>pdf),/inventory changed/);});
++test('stable verified original matches byte proof',async()=>{const result=await captureStableOriginals(scope,async()=>[file],async()=>pdf);assert.equal(result[0].sha256,sha(pdf));assert.equal(result[0].id,file.id);});
++test('source deleted during verification is held',async()=>{let n=0;await assert.rejects(captureStableOriginals(scope,async()=>++n===1?[file]:[],async()=>pdf),/inventory changed/);});
++test('receipt requires exact native metadata revision, not only same bytes',async()=>{const p=await captureStableOriginals(scope,async()=>[file],async()=>pdf);const snapshot={inputs:{ledger:{revisions:[{binding:{sources:[{documentHash:sha(pdf)}]}}]}},rescanEvidence:{scans:[{attachmentId:file.id,attachmentSha256:sha(pdf),attachmentRevision:p[0].revision}]}} as unknown as ReviewedSnapshot;assertReviewedAttachments(snapshot,p);assert.throws(()=>assertReviewedAttachments(snapshot,[{...p[0],revision:'a'.repeat(64)}]),/revision/);});
++test('pilot reservation blocks only exact isolated quote, case insensitive UUID',()=>{const q='abcdefab-1111-1111-1111-111111111111';assert.equal(isReservedPilotQuote(q.toUpperCase(),{...env,QC_INTELLIGENCE_QUOTE:q}),true);assert.equal(isReservedPilotQuote(b,env),true);assert.equal(isReservedPilotQuote(c,env),false);});
++test('ordinary production or disabled flag unaffected',()=>{for(const e of [{},{...env,VERCEL_ENV:'production'},{...env,QC_INTELLIGENCE_ENVIRONMENT:'production'},{...env,QC_INTELLIGENCE_NATIVE_REVIEW:'false'},{...env,QC_INTELLIGENCE_QUOTE:'bad'}])assert.equal(isReservedPilotQuote(b,e),false);});
++test('invalid review snapshot does not reopen reserved commercial takeoff',()=>{assert.equal(isReservedPilotQuote(b,{...env,QC_INTELLIGENCE_SNAPSHOT_SHA256:'invalid'}),true);});
++const binding:PilotBinding={workspaceSlug:'test',companyId:a,quoteId:b,userId:c,fileSha256:'0'.repeat(64)};
++// Minimal decoded envelope for testing immutable publication mechanics only.
++const prepared=()=>{const bytes=Buffer.from(JSON.stringify({version:1,quoteUpdatedAt:'2026-11-29T10:00:00Z',nativeFingerprint:'0'.repeat(64),inputs:{}}));return {bytes,pointer:parseReviewPointer({version:1,scope,userId:c,snapshotSha256:sha(bytes)},binding)};};
++test('concurrent identical publication leaves complete hash entry and pointer',async()=>{const root=await mkdtemp(join(tmpdir(),'qc-376-'));try{const p=prepared();await Promise.all(Array.from({length:8},()=>publishReviewedSnapshot(root,binding,p)));assert.deepEqual(await readPublishedSnapshot(root,binding,p.pointer.snapshotSha256),p.bytes);assert.deepEqual((await readdir(root)).sort(),[p.pointer.snapshotSha256,'review-current.json'].sort());}finally{await rm(root,{recursive:true,force:true});}});
++test('corrupt immutable entry is not replaced and staging files cleaned',async()=>{const root=await mkdtemp(join(tmpdir(),'qc-376-'));try{const p=prepared();await writeFile(join(root,p.pointer.snapshotSha256),'partial');await assert.rejects(publishReviewedSnapshot(root,binding,p),/conflict/);assert.equal(await readFile(join(root,p.pointer.snapshotSha256),'utf8'),'partial');assert.deepEqual(await readdir(root),[p.pointer.snapshotSha256]);}finally{await rm(root,{recursive:true,force:true});}});
++
++test('ordinary portrait page retains full target width',()=>assert.equal(boundedPdfScale(1000,1414,3000,4),3));
++
++test('only one well-scoped native PNG plan admitted',()=>{const plan={...file,kind:'plan',mime:'image/png',name:'Page.png',path:file.path.replace('.pdf','.png')};assert.deepEqual(checkPilotPlanFiles(scope,[plan]),[plan]);assert.throws(()=>checkPilotPlanFiles(scope,[plan,plan]),/ambiguous/);assert.throws(()=>checkPilotPlanFiles(scope,[{...plan,companyId:c}]),/scope/);assert.throws(()=>checkPilotPlanFiles(scope,[file]),/type/);});

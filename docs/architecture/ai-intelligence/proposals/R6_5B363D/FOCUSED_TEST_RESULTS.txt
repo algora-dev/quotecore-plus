@@ -1,0 +1,124 @@
+TAP version 13
+# Subtest: initial review keeps unmapped setup inventory distinct from matching rows; no auto selections
+ok 1 - initial review keeps unmapped setup inventory distinct from matching rows; no auto selections
+  ---
+  duration_ms: 25.44602
+  type: 'test'
+  ...
+# Subtest: explicit cross-library choices and method selection preserve physical ledger
+ok 2 - explicit cross-library choices and method selection preserve physical ledger
+  ---
+  duration_ms: 30.096035
+  type: 'test'
+  ...
+# Subtest: incomplete selection stays incomplete
+ok 3 - incomplete selection stays incomplete
+  ---
+  duration_ms: 21.084611
+  type: 'test'
+  ...
+# Subtest: no implicit method selection
+ok 4 - no implicit method selection
+  ---
+  duration_ms: 12.074579
+  type: 'test'
+  ...
+# Subtest: setup inventory must be complete and tenant-bound
+ok 5 - setup inventory must be complete and tenant-bound
+  ---
+  duration_ms: 3.560957
+  type: 'test'
+  ...
+# Subtest: denied before read
+ok 6 - denied before read
+  ---
+  duration_ms: 1.731119
+  type: 'test'
+  ...
+# Subtest: revoked after read rejects response
+ok 7 - revoked after read rejects response
+  ---
+  duration_ms: 9.636581
+  type: 'test'
+  ...
+# Subtest: changed stamp during read rejects response
+ok 8 - changed stamp during read rejects response
+  ---
+  duration_ms: 5.752403
+  type: 'test'
+  ...
+# Subtest: old library choice after setup edit held even if item same
+ok 9 - old library choice after setup edit held even if item same
+  ---
+  duration_ms: 16.0739
+  type: 'test'
+  ...
+# Subtest: old library choice after permission revision held
+ok 10 - old library choice after permission revision held
+  ---
+  duration_ms: 18.766503
+  type: 'test'
+  ...
+# Subtest: native rename and metadata drift invalidates choices
+ok 11 - native rename and metadata drift invalidates choices
+  ---
+  duration_ms: 15.997885
+  type: 'test'
+  ...
+# Subtest: wrong item rule, even valid calculation, rejected
+ok 12 - wrong item rule, even valid calculation, rejected
+  ---
+  duration_ms: 4.675493
+  type: 'test'
+  ...
+# Subtest: missing rule prevents method candidate
+ok 13 - missing rule prevents method candidate
+  ---
+  duration_ms: 12.056772
+  type: 'test'
+  ...
+# Subtest: measurement revision invalidates library choice
+ok 14 - measurement revision invalidates library choice
+  ---
+  duration_ms: 20.560938
+  type: 'test'
+  ...
+# Subtest: method fingerprint cannot be reused after library choice changes
+ok 15 - method fingerprint cannot be reused after library choice changes
+  ---
+  duration_ms: 19.971576
+  type: 'test'
+  ...
+# Subtest: method decision cannot arrive without library decision
+ok 16 - method decision cannot arrive without library decision
+  ---
+  duration_ms: 4.810819
+  type: 'test'
+  ...
+# Subtest: unknown method rejected
+ok 17 - unknown method rejected
+  ---
+  duration_ms: 20.961255
+  type: 'test'
+  ...
+# Subtest: bundled installation cannot bypass ranked review
+ok 18 - bundled installation cannot bypass ranked review
+  ---
+  duration_ms: 10.101724
+  type: 'test'
+  ...
+# Subtest: returned DTO detached from inputs
+ok 19 - returned DTO detached from inputs
+  ---
+  duration_ms: 4.981087
+  type: 'test'
+  ...
+1..19
+# tests 19
+# suites 0
+# pass 19
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 347.495273

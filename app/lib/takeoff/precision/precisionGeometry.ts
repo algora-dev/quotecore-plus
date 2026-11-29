@@ -57,16 +57,24 @@ export function verticesDistinct(vertices: readonly Vertex[]): boolean {
   return true;
 }
 
-/** |signed| area via the shoelace sum (always >= 0). */
-export function polygonArea(vertices: readonly Vertex[]): number {
-  const n = vertices.length;
-  let twice = 0;
-  for (let i = 0; i < n; i++) {
-    const a = vertices[i].point;
-    const b = vertices[(i + 1) % n].point;
-    twice += a.x * b.y - b.x * a.y;
+/** Translate to a local origin before the shoelace sum to avoid cancellation
+ * when the same small polygon is far from the coordinate origin. */
+function signedTwiceArea(vertices: readonly Vertex[]): number {
+  if (!vertices.length) return 0;
+  const origin = vertices[0].point;
+  let sum = 0, correction = 0;
+  for (let i = 1; i + 1 < vertices.length; i++) {
+    const a = vertices[i].point, b = vertices[i + 1].point;
+    const term = (a.x-origin.x)*(b.y-origin.y)-(a.y-origin.y)*(b.x-origin.x);
+    const y = term - correction, next = sum + y;
+    correction = (next - sum) - y;
+    sum = next;
   }
-  return Math.abs(twice) / 2;
+  return sum;
+}
+
+export function polygonArea(vertices: readonly Vertex[]): number {
+  return Math.abs(signedTwiceArea(vertices)) / 2;
 }
 
 export function polygonPerimeter(vertices: readonly Vertex[], closed: boolean): number {
@@ -83,60 +91,45 @@ export function polygonPerimeter(vertices: readonly Vertex[], closed: boolean): 
 
 /** Sign of the polygon winding (+1 CCW in standard axes, -1 CW); 0 when degenerate. */
 export function windingSign(vertices: readonly Vertex[]): number {
-  const n = vertices.length;
-  let twice = 0;
-  for (let i = 0; i < n; i++) {
-    const a = vertices[i].point;
-    const b = vertices[(i + 1) % n].point;
-    twice += a.x * b.y - b.x * a.y;
-  }
-  return Math.sign(twice);
+  return Math.sign(signedTwiceArea(vertices));
 }
 
 // ─── Self-intersection (simple polygon check) ────────────────────────────
 
-function segmentsIntersect(
-  p1: Point, p2: Point, p3: Point, p4: Point,
-  tolerance: number,
-): boolean {
-  const d1x = p2.x - p1.x, d1y = p2.y - p1.y;
-  const d2x = p4.x - p3.x, d2y = p4.y - p3.y;
-  const denom = d1x * d2y - d1y * d2x;
-  if (Math.abs(denom) > SELF_INTERSECTION_TOLERANCE) {
-    const t = ((p3.x - p1.x) * d2y - (p3.y - p1.y) * d2x) / denom;
-    const u = ((p3.x - p1.x) * d1y - (p3.y - p1.y) * d1x) / denom;
-    // Strictly interior crossings count; shared endpoints (t/u at 0/1 within
-    // tolerance) are the polygon's own joints and do not count.
-    const eps = tolerance;
-    return t > eps && t < 1 - eps && u > eps && u < 1 - eps;
-  }
-  // Parallel/collinear: treat as intersecting only when overlapping over a
-  // measurable length (overlapping edges invalidate the boundary per §8.4).
-  const cross = (p3.x - p1.x) * d1y - (p3.y - p1.y) * d1x;
-  if (Math.abs(cross) > GEOMETRY_TOLERANCE * (1 + Math.hypot(d1x, d1y))) return false;
-  // Collinear: project p3/p4 onto segment p1..p2 and test overlap.
-  const len2 = d1x * d1x + d1y * d1y;
-  if (len2 <= GEOMETRY_TOLERANCE * GEOMETRY_TOLERANCE) return false;
-  const t3 = ((p3.x - p1.x) * d1x + (p3.y - p1.y) * d1y) / len2;
-  const t4 = ((p4.x - p1.x) * d1x + (p4.y - p1.y) * d1y) / len2;
-  const lo = Math.max(0, Math.min(t3, t4));
-  const hi = Math.min(1, Math.max(t3, t4));
-  return hi - lo > GEOMETRY_TOLERANCE;
+function segmentsIntersect(p1: Point, p2: Point, p3: Point, p4: Point, tolerance: number): boolean {
+  // Disjoint bounding boxes cannot intersect; avoid expensive predicates
+  // for most pairs of edges on a normal outline.
+  if (Math.max(p1.x,p2.x)+tolerance<Math.min(p3.x,p4.x) || Math.max(p3.x,p4.x)+tolerance<Math.min(p1.x,p2.x) || Math.max(p1.y,p2.y)+tolerance<Math.min(p3.y,p4.y) || Math.max(p3.y,p4.y)+tolerance<Math.min(p1.y,p2.y)) return false;
+  // Distance-to-line tolerance is in scene units, not dimensionless t/u.
+  const side = (a: Point, b: Point, p: Point) => {
+    const dx=b.x-a.x, dy=b.y-a.y;
+    const d=(dx*(p.y-a.y)-dy*(p.x-a.x))/Math.hypot(dx,dy);
+    return d > tolerance ? 1 : d < -tolerance ? -1 : 0;
+  };
+  const on = (a: Point,b: Point,p: Point) => p.x>=Math.min(a.x,b.x)-tolerance && p.x<=Math.max(a.x,b.x)+tolerance && p.y>=Math.min(a.y,b.y)-tolerance && p.y<=Math.max(a.y,b.y)+tolerance;
+  const a=side(p1,p2,p3), b=side(p1,p2,p4), c=side(p3,p4,p1), d=side(p3,p4,p2);
+  return (a*b<0 && c*d<0) || (a===0&&on(p1,p2,p3)) || (b===0&&on(p1,p2,p4)) || (c===0&&on(p3,p4,p1)) || (d===0&&on(p3,p4,p2));
 }
 
 /**
  * Self-intersection test for a CLOSED outline. Adjacent edges (sharing a
  * vertex) never count. Returns the first offending pair of vertex indices,
  * or null when the boundary is simple. Tolerance policy (spec §8.4): proper
- * crossings and overlapping collinear edges invalidate; exact vertex-sharing
- * at joints does not.
+ * crossings, non-adjacent touches and overlapping edges invalidate; normal
+ * adjacent joints do not.
  */
 export function findSelfIntersection(
   vertices: readonly Vertex[],
   tolerance: number = GEOMETRY_TOLERANCE,
 ): readonly [number, number] | null {
   const n = vertices.length;
-  if (n < 4) return null; // triangle cannot self-intersect
+  if (n < 3) return null;
+  // Adjacent edges may share their joint, but may not retrace one another.
+  for (let i=0;i<n;i++) {
+    const a=vertices[(i+n-1)%n].point,b=vertices[i].point,c=vertices[(i+1)%n].point;
+    const ux=a.x-b.x,uy=a.y-b.y,vx=c.x-b.x,vy=c.y-b.y;
+    if (ux*vx+uy*vy>0 && Math.abs(ux*vy-uy*vx)<=tolerance*Math.min(Math.hypot(ux,uy),Math.hypot(vx,vy))) return [(i+n-1)%n,i];
+  }
   for (let i = 0; i < n; i++) {
     const j = (i + 1) % n;
     for (let k = i + 1; k < n; k++) {
@@ -217,7 +210,7 @@ export function validateOutline(
     }
     if (verticesDistinct(vertices) && vertices.length >= MIN_CLOSED_OUTLINE_VERTICES) {
       const area = polygonArea(vertices);
-      if (area <= GEOMETRY_TOLERANCE) {
+      if (!Number.isFinite(area) || area <= GEOMETRY_TOLERANCE) {
         issues.push({
           code: 'degenerate-area',
           severity: 'blocking',

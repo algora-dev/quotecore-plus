@@ -1,8 +1,9 @@
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
+import {parsePilotBinding} from '@/app/lib/intelligence/quantities/native-mount';
 import { loadQuote, loadQuoteRoofAreas, loadQuoteComponents, loadAllEntriesForQuote } from '../../actions';
 import {  } from '../../../components/actions';
-import { computeQuoteTotals } from '@/app/lib/pricing/engine';
+import { computeBuilderSummary } from '@/app/lib/pricing/commercial-summary';
 import {  } from '@/app/lib/types';
 import { formatArea, formatLinear, getUnitLabel } from '@/app/lib/measurements/displayHelpers';
 import {
@@ -34,7 +35,6 @@ import { QuoteExpiryEditor } from './QuoteExpiryEditor';
 import { QuoteNotesPanel, type QuoteNote } from './QuoteNotesPanel';
 import { loadCompanyEntitlements } from '@/app/lib/billing/entitlements';
 import { loadQuoteTaxes } from '@/app/lib/taxes/actions';
-import { computeTaxLines } from '@/app/lib/taxes/types';
 import { getSignedUrls } from '@/app/lib/storage/helpers';
 import { BUCKETS } from '@/app/lib/storage/buckets';
 import { ScrollIndicator } from '@/app/components/ui/ScrollIndicator';
@@ -85,6 +85,12 @@ export default async function QuoteSummaryPage({
     .select('send_test_tip_seen_at')
     .eq('id', _profile.id)
     .maybeSingle();
+  // Only the explicitly bound isolated pilot actor sees the new entry. Route reauthorizes.
+  let showIntelligencePilot = false;
+  try {
+    const pilot = parsePilotBinding(process.env);
+    showIntelligencePilot = !!pilot && pilot.workspaceSlug === workspaceSlug && pilot.quoteId === id && pilot.companyId === quote.company_id && pilot.userId === _profile.id && quote.status === "draft" && quote.measurement_system === "metric";
+  } catch { /* invalid pilot configuration: keep normal job summary unchanged */ }
   const sendTestTipSeen = !!(_stt as { send_test_tip_seen_at?: string | null } | null)?.send_test_tip_seen_at;
 
   // Load notes for this quote (newest first), joining author name for M-01
@@ -277,15 +283,10 @@ export default async function QuoteSummaryPage({
     materialCost: c.material_cost, labourCost: c.labour_cost, isRateOverridden: c.is_rate_overridden, isQuantityOverridden: c.is_quantity_overridden,
     isWasteOverridden: c.is_waste_overridden, isPitchOverridden: c.is_pitch_overridden, isCustomerVisible: c.is_customer_visible, pricingUnit: c.pricing_unit ?? undefined,
   }));
-  const totals = computeQuoteTotals(engineComps, { materialMarginPct: quote.material_margin_percent ?? 0, labourMarginPct: quote.labor_margin_percent ?? 0, taxRate: quote.tax_rate });
-
-  // Calculate custom lines total
   const customLinesTotal = (customLines || []).reduce((sum, line) => sum + (line.custom_amount || 0), 0);
-
-  // Adjust totals to include custom lines
-  const adjustedSubtotal = totals.subtotalWithMargins + customLinesTotal;
-  const { lines: summaryTaxLines, total: adjustedTax } = computeTaxLines(quoteTaxes, adjustedSubtotal, 'quote');
-  const adjustedGrandTotal = adjustedSubtotal + adjustedTax;
+  const { totals, adjustedSubtotal, taxLines: summaryTaxLines, adjustedTax, adjustedGrandTotal } = computeBuilderSummary(
+    engineComps, { materialMarginPct: quote.material_margin_percent ?? 0, labourMarginPct: quote.labor_margin_percent ?? 0, taxRate: quote.tax_rate }, customLinesTotal, quoteTaxes
+  );
 
   // ── Original Summary Snapshot ─────────────────────────────────────────────
   // Load or lazily create the "original" snapshot. This is captured the FIRST
@@ -447,6 +448,7 @@ export default async function QuoteSummaryPage({
                 />
         ) : null}
       />
+      {showIntelligencePilot && <div className="mx-3 mb-3 rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-3"><div><strong>QuoteCore+ Intelligence test job</strong><p className="text-sm">Upload drawings and review candidate measurements without commercial approval.</p></div><Link className="qc-button" data-qc-variant="primary" href={`/${workspaceSlug}/quotes/${id}/intelligence-review`}>Open Intelligence</Link></div>}
       <SummaryTabs key={id}
         workspaceSlug={workspaceSlug}
         quoteId={id}

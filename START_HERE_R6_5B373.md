@@ -1,0 +1,2 @@
+# START HERE — R6.5B3.7.3
+Read AGENTS.md and `docs/architecture/ai-intelligence/proposals/R6_5B373/INTEGRATION_HANDOFF.md` and acceptance register. New editable rescan policy defaults to 1%; prior fixed rule superseded. Current session only; no durable preferences. Native core source-linked investigation tasks, expanded original-reference checks and exact variable tolerance. Staged review patch only. No live app qualification, automatic correction, production or pricing. Private source evidence remains separate. Use R6_5B373/RUN_CANDIDATE.sh in untouched review repository.

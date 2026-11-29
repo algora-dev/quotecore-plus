@@ -23,10 +23,11 @@ import {
   rafterPitchFactor,
   hipValleyPitchFactor,
   applyWaste,
-  computeMaterialCostByStrategy,
-  computePackCount,
+  computeMaterialPurchase,
+  type CoverPurchasingBasis,
   type PricingStrategy,
 } from './engine';
+import { decimalProduct } from './decimal-quantity';
 import type {
   MeasurementType,
   WasteType,
@@ -134,6 +135,26 @@ export interface CalcAudit {
   overrides: CalcAuditOverride[];
   /** Whether this audit was from digital takeoff or manual entry. */
   source: 'takeoff' | 'manual' | 'recalc';
+  /** Area entries and effective width for lineal-cover purchasing. */
+  coverBasis?: CoverPurchasingBasis;
+}
+
+/** A normal quantity/rate edit is not an explicit commercial refresh.
+ * Complete saved audits bind the strategy and pack configuration. Legacy rows
+ * with no recorded strategy still need the separate migration/review policy.
+ * Never coerce missing pack prices to an approved zero. */
+export function savedPurchaseConflict(prior: unknown, next: {pricingStrategy: string; packPrice: unknown; packSize: unknown; packCoverageM2: unknown}): boolean {
+  if (!prior || typeof prior !== 'object' || Array.isArray(prior)) return false;
+  const p = prior as Record<string, unknown>;
+  if (typeof p.pricingStrategy !== 'string') return false;
+  const same = (a: unknown, b: unknown) => {
+    if (a == null || b == null) return a == null && b == null;
+    const valid = (v: unknown) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v));
+    return valid(a) && valid(b) && Number(a) === Number(b);
+  };
+  return p.pricingStrategy !== next.pricingStrategy || (next.pricingStrategy !== 'per_unit' &&
+    (!same(p.packPrice, next.packPrice) || !same(p.packSize, next.packSize) ||
+      (next.pricingStrategy === 'per_pack_coverage' && !same(p.packCoverageM2, next.packCoverageM2))));
 }
 
 // ─── Core Trace Function ────────────────────────────
@@ -165,6 +186,7 @@ export interface TraceComponentParams {
   pitchDegrees: number;
   source: 'takeoff' | 'manual' | 'recalc';
   existingOverrides?: CalcAuditOverride[];
+  coverBasis?: CoverPurchasingBasis;
 }
 
 /**
@@ -190,27 +212,24 @@ export function traceComponentCalc(params: TraceComponentParams): CalcAudit {
     pitchDegrees,
     source,
     existingOverrides = [],
+    coverBasis,
   } = params;
 
   // Re-run the material cost calculation to capture pack details.
-  const costResult = computeMaterialCostByStrategy({
+  const costResult = computeMaterialPurchase({
     strategy: pricingStrategy,
     totalQuantity,
     materialRate,
     packPrice,
     packSize,
     packCoverageM2,
+    coverBasis,
   });
 
-  const packCount = computePackCount({
-    strategy: pricingStrategy,
-    totalQuantity,
-    packSize,
-    packCoverageM2,
-  });
+  const packCount = costResult.packCount;
 
   const materialCost = costResult.cost;
-  const labourCost = totalQuantity * labourRate;
+  const labourCost = decimalProduct(totalQuantity, labourRate);
 
   // Build per-entry audit steps.
   const auditEntries: CalcAuditEntry[] = entries.map((e) => {
@@ -262,6 +281,7 @@ export function traceComponentCalc(params: TraceComponentParams): CalcAudit {
     hasOverrides: existingOverrides.length > 0,
     overrides: existingOverrides,
     source,
+    ...(coverBasis ? { coverBasis } : {}),
   };
 }
 

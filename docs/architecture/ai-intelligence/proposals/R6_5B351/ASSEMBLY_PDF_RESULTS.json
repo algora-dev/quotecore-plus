@@ -1,0 +1,15 @@
+{
+  "actualPdfPages": 128,
+  "valid": 32,
+  "held": 32,
+  "quantityChecks": 192,
+  "endpointChecks": 320,
+  "maxQuantityError": 2.842170943040401e-14,
+  "maxEndpointError": 3.979039320256561e-13,
+  "reasons": {
+    "physical_constraint_conflict_or_incomplete": 8,
+    "missing_endpoint_marks": 8,
+    "ambiguous_endpoint_marks": 8,
+    "dimension_label_inventory_mismatch": 8
+  }
+}

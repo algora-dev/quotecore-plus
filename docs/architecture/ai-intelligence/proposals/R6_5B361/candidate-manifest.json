@@ -1,0 +1,34 @@
+{
+  "stage": "R6.5B3.6.1",
+  "patch_sha256": "f36f88ec2250e734c2cf38815d9f2c13fe0103e778b16953c27f78a92170adb7",
+  "changes": {
+    "app/lib/intelligence/pilot/measurement-pilot.ts": {
+      "before": null,
+      "after": "bac5eca580888b6b8dafdc0d294d7f923705224d0f57dabbe332c0710296debc"
+    },
+    "tests/convergence/r65b361-pilot.test.ts": {
+      "before": null,
+      "after": "a6bd065ef8f28f9263b9fc628f8c6459aa59daca2842e15bc21b47137b00b192"
+    },
+    "scripts/intelligence-pilot/prepare_sources.py": {
+      "before": null,
+      "after": "1796f04e50e4208b07906b0bafe9ac2ecd3aa0cd3483a98e73ce696cbed1279f"
+    },
+    "scripts/intelligence-pilot/run-pilot.ts": {
+      "before": null,
+      "after": "fe96eee9a7ecfb7fb0cd7a3a82b603810b1ab3d74ea6240b4098e1a6a711f651"
+    },
+    "scripts/intelligence-pilot/test_prepare_sources.py": {
+      "before": null,
+      "after": "223ab4ba50cfb424a4f3060af36dbfc90ad8f07846855b276054fe1b55b4c69a"
+    },
+    "scripts/intelligence-pilot/build_review.py": {
+      "before": null,
+      "after": "23e40c18f6bb08ea9a942f9b309bcf5c882b6e018b5f6479d97a110015c895df"
+    },
+    "scripts/intelligence-pilot/test_review.py": {
+      "before": null,
+      "after": "2b374503d1f19c15dc68715ac01a4f19c63ca4e3989f181bc9b1ef75bcf0acd5"
+    }
+  }
+}

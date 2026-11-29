@@ -1,0 +1,18 @@
+{
+  "stage": "R6.5B3.7",
+  "patch_sha256": "dcfd36aaf70a0e0f1d1dc2d58f16a92128548df22ac5aa58c9a9280e9b5af895",
+  "changes": {
+    "app/lib/intelligence/quantities/workstation-boundary.ts": {
+      "before": null,
+      "after": "38318d969de2185618f49f7b101ff2b2392d84785e8fce2c89e29ef9ae6f979a"
+    },
+    "tests/convergence/r65b37-fixture.ts": {
+      "before": null,
+      "after": "1e7e352a6b8a6a96ade1c959cf40dd6fc1bad108ebd57e6f33d933e0652e921f"
+    },
+    "tests/convergence/r65b37-workstation.test.ts": {
+      "before": null,
+      "after": "32c67e763547dac4cd7c5c4d84d1ef0879a2c5cfcd18f8e4fa450197fb76efc2"
+    }
+  }
+}

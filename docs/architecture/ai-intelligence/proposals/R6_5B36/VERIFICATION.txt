@@ -1,0 +1,3 @@
+3944 previous repository files verified byte-for-byte.
+171 previous continuation overlay identities verified.
+7 exact patch targets; cumulative runner exit 0.

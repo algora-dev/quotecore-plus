@@ -1,0 +1,23 @@
+// Private manually associated geometry, illustrative catalog and rules, no pricing.
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const [dir,fixture,out]=process.argv.slice(2),root=path.resolve(dir);
+const {startPhysicalLedger:start}=require(path.join(root,'app/lib/intelligence/quantities/physical-ledger.js'));
+const {reviewLibraryBindings:bindings}=require(path.join(root,'app/lib/intelligence/quantities/multi-library-review.js'));
+const {reviewMaterialScenarios:review,selectMaterialMethods:select}=require(path.join(root,'app/lib/intelligence/quantities/material-scenarios.js'));
+const {digest}=require(path.join(root,'app/lib/intelligence/policy/approval.js'));
+const {DEFAULT_PROFILE,DEFAULT_SETTINGS}=require(path.join(root,'app/lib/takeoff/offcuts/core/types.js'));
+const c=JSON.parse(fs.readFileSync(fixture,'utf8')),scope={companyId:'research-only',kind:'intake',intakeId:'lot7'};
+const l=start(scope,c.roof_conditional.binding,c.roof_conditional.input),before=JSON.stringify(l),close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
+const profile={...DEFAULT_PROFILE,id:'illustrative-750-cover',coverMm:750,allowEndForEnd:true,rulesConfirmed:false};
+const scenario=(id,stockMode)=>({id,geometryBasis:'conditional-gross-no-openings',profile,settings:{...DEFAULT_SETTINGS,stockMode,maxTrials:8,maxMilliseconds:3000,globalBankSearch:false,provisionalReuse:false},assumptions:'750 mm inferred cover, default cut rules, not confirmed product.'});
+const reqs=[],items=[],rules=[];
+function add(id,kind,concept,system,quantityId,libraryId,methods){const p=l.revisions[0].rows.find(x=>x.id===quantityId);const rule={version:'v1',methods,note:'hypothetical rules; not customer settings'};reqs.push({id,kind,concept,system,quantityId,sourceEvidence:[c.roof_conditional.input.scope.cite]});items.push({libraryId,libraryRevision:'v1',itemId:id,itemRevision:'v1',active:true,kind,concept,system,basis:p.basis,unit:p.unit,ruleHash:digest(rule)});rules.push({requirementId:id,rule});}
+add('cover','product','cover','longrun','roof:gross','metal-roofing',[{id:'allowance',kind:'area-allowance',wastePercent:10,packCapacity:null},...['per-lane','bank-first'].map(id=>({id,kind:'native-offcuts',scenario:scenario(id,id)}))]);
+add('ridge','product','ridge','longrun','edges:ridge:physical','flashings',[{id:'stock',kind:'length-allowance',wastePercent:10,packCapacity:3}]);
+add('labour','labour','install','longrun','roof:gross','installation',[{id:'direct',kind:'physical-direct'}]);
+add('fixings','product','screws','longrun','roof:gross','fixings',[{id:'density',kind:'area-density',unitsPerM2:7.5,wastePercent:10,packCapacity:100}]);
+const catalog={scope,epoch:'fixture',items},p=bindings(scope,l,l.head,catalog,reqs),sel={measurementHead:l.head,catalogHash:p.catalogHash,requirementsHash:p.requirementsHash,choices:p.rows.map(x=>({requirementId:x.requirement.id,libraryId:x.options[0].libraryId,libraryRevision:'v1',itemId:x.options[0].itemId,itemRevision:'v1'}))};
+const r=review(scope,l,l.head,catalog,reqs,sel,rules),choices=[{requirementId:'cover',methodId:'bank-first'},{requirementId:'ridge',methodId:'stock'},{requirementId:'labour',methodId:'direct'},{requirementId:'fixings',methodId:'density'}];
+const result=select(r,r.fingerprint,choices);assert.ok(result.allSelected);assert.equal(new Set(result.selected.map(x=>x.libraryId)).size,4);assert.equal(JSON.stringify(l),before);assert.equal(r.quantityApproved,false);const a=r.rows[0].alternatives;for(const m of a){assert.equal(m.state,'conditional',m.reason??'');close(m.physicalValue,c.reference.roof_gross);}close(a[0].purchase,c.reference.roof_gross*1.1);for(const m of a.slice(1))close(m.purchase,m.native.purchasedLinealM*.75);close(r.rows[2].alternatives[0].purchase,c.reference.roof_gross);
+const summary={fixture:'Lot7 conditional prior manually associated geometry; rules hypothetical',measurementHead:l.head,physicalM2:c.reference.roof_gross,net:l.revisions[0].geometry.totals.netM2,alternatives:a.map(x=>({method:x.methodId,physical:x.physicalValue,required:x.required,purchase:x.purchase,linealM:x.native?.purchasedLinealM??null})),selected:result.selected.map(x=>({requirement:x.requirementId,library:x.libraryId,method:x.method.methodId,physical:x.method.physicalValue,required:x.method.required,purchase:x.method.purchase,unit:x.method.purchaseUnit,packCount:x.method.packCount})),advisory:r.rows[0].advisory,measurementUnchanged:true,quantityApproved:false,pricingAuthorized:false};
+fs.writeFileSync(out,JSON.stringify(summary,null,2)+'\n');console.log(JSON.stringify(summary,null,2));

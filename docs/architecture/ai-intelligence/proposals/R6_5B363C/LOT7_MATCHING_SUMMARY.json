@@ -1,0 +1,104 @@
+{
+  "fixture": "Lot7 prior manually associated geometry; illustrative native rows, manually transcribed requirements and hypothetical rules; access scope illustrative only",
+  "physicalArea": 186.03966821393047,
+  "net": null,
+  "requirements": [
+    {
+      "id": "cover",
+      "quantity": 186.03966821393047,
+      "unit": "m2",
+      "state": "unique-compatible",
+      "recommended": "trap",
+      "candidates": [
+        {
+          "id": "trap",
+          "eligible": true,
+          "issues": []
+        },
+        {
+          "id": "corr",
+          "eligible": false,
+          "issues": [
+            "attribute:profile"
+          ]
+        }
+      ],
+      "draft": null
+    },
+    {
+      "id": "ridge",
+      "quantity": 21.84,
+      "unit": "m",
+      "state": "unique-compatible",
+      "recommended": "ridge",
+      "candidates": [
+        {
+          "id": "ridge",
+          "eligible": true,
+          "issues": []
+        }
+      ],
+      "draft": null
+    },
+    {
+      "id": "fit",
+      "quantity": 186.03966821393047,
+      "unit": "m2",
+      "state": "unique-compatible",
+      "recommended": "fit",
+      "candidates": [
+        {
+          "id": "fit",
+          "eligible": true,
+          "issues": []
+        }
+      ],
+      "draft": null
+    },
+    {
+      "id": "access",
+      "quantity": 186.03966821393047,
+      "unit": "m2",
+      "state": "unique-compatible",
+      "recommended": "access",
+      "candidates": [
+        {
+          "id": "access",
+          "eligible": true,
+          "issues": []
+        }
+      ],
+      "draft": null
+    },
+    {
+      "id": "valley",
+      "quantity": 16.05407405892242,
+      "unit": "m",
+      "state": "no-verified-match",
+      "recommended": null,
+      "candidates": [],
+      "draft": "Valley flashing 0.55 mm BMT — longrun — product — m"
+    }
+  ],
+  "selectedLibraries": [
+    "flashings",
+    "labour",
+    "metal-roofing",
+    "services"
+  ],
+  "allSelected": false,
+  "readiness": [
+    {
+      "id": "roof",
+      "state": "covered",
+      "suggestion": null
+    },
+    {
+      "id": "valley",
+      "state": "conditional-gap",
+      "suggestion": "Roofing — longrun — Valley flashing — 0.55 mm BMT — product — m"
+    }
+  ],
+  "measurementUnchanged": true,
+  "pricingAuthorized": false
+}

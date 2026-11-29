@@ -1,0 +1,4 @@
+B363A review only. Full cumulative runner exit 0, fresh B362 baseline runner exit 0.
+25/25 new focused tests; cumulative convergence 415/415, earlier isolated suites 314/314, 22/22, 109/109; 101/101 additional native tests. Earlier targeted suites repeated by runner; 22 unchanged pricing strategy assertions passed.
+Lot7: 27 geometry scalar checks, 115 rows, 4 illustrative library bindings, original physical ledger unchanged; full-run JSON exactly matches focused replay. B362 optional Lot7 material replay also run. No paid API requests.
+Baseline ZIP: 3987 existing files byte-identical; prior continuation: 213 overlay SHA256 identities verified; 3 new staged patch targets. No production or app mounting.

@@ -1,0 +1,12 @@
+{
+  "pilotId": "REPLACE_WITH_APPROVED_PILOT_ID",
+  "enabled": false,
+  "consentRef": "REPLACE_WITH_APPROVED_CONSENT_REFERENCE",
+  "expiresAt": "2000-01-01T00:00:00Z",
+  "budgetMicros": 0,
+  "maxAttempts": 1,
+  "timeoutMs": 180000,
+  "profiles": [],
+  "allowedProjects": [],
+  "allowedSources": []
+}

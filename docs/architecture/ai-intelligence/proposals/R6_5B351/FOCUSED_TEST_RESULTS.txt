@@ -1,0 +1,387 @@
+TAP version 13
+# AUDIT {"name":"omitted known section","state":"held","findings":["missing_registered_drawing_review"]}
+# AUDIT {"name":"unreviewed contrary dimension","state":"held","findings":["unreviewed_numeric_label"]}
+# AUDIT {"name":"alternative conflicting unit note","state":"held","findings":["unit_note_conflict_or_missing"]}
+# AUDIT {"name":"same station c at 120 and 220","state":"held","findings":["inconsistent_view_station_registration","unreviewed_numeric_label"]}
+# AUDIT {"name":"long extension line","state":"reconstructed","geometry":"plan_candidate","plan":30,"findings":[],"geometryFindings":["inconsistent_proportions","face_scope_incomplete"]}
+# AUDIT {"name":"arrowhead two legs","state":"held","findings":["ambiguous_endpoint_marks"]}
+# AUDIT {"name":"ordinary annotation outside zone","state":"reconstructed","geometry":"plan_candidate","plan":30,"findings":[],"geometryFindings":["inconsistent_proportions","face_scope_incomplete"]}
+# AUDIT {"name":"ordinary annotation inside zone","state":"held","findings":["dimension_label_inventory_mismatch","unreviewed_numeric_label","unreviewed_numeric_label"]}
+# AUDIT {"name":"sheet number false hold","state":"held","findings":["unreviewed_numeric_label"]}
+# AUDIT {"name":"alternative valid unit note","state":"reconstructed","geometry":"plan_candidate","plan":30,"findings":[],"geometryFindings":["inconsistent_proportions","face_scope_incomplete"]}
+# AUDIT {"name":"compatible same-view registration","state":"reconstructed","geometry":"plan_candidate","plan":30,"findings":[],"geometryFindings":["inconsistent_proportions","face_scope_incomplete"]}
+# Subtest: nonuniform plan chain and reversed independent section reconstruct 30m² with original unit note and evidence
+ok 1 - nonuniform plan chain and reversed independent section reconstruct 30m² with original unit note and evidence
+  ---
+  duration_ms: 8.409116
+  type: 'test'
+  ...
+# Subtest: cross-view contradictory dimensions retained and held
+ok 2 - cross-view contradictory dimensions retained and held
+  ---
+  duration_ms: 2.448567
+  type: 'test'
+  ...
+# Subtest: wrong original PDF hash
+ok 3 - wrong original PDF hash
+  ---
+  duration_ms: 0.42669
+  type: 'test'
+  ...
+# Subtest: wrong raster hash
+ok 4 - wrong raster hash
+  ---
+  duration_ms: 0.440592
+  type: 'test'
+  ...
+# Subtest: same dimensions but changed viewport transform
+ok 5 - same dimensions but changed viewport transform
+  ---
+  duration_ms: 0.364968
+  type: 'test'
+  ...
+# Subtest: stale registered source revision
+ok 6 - stale registered source revision
+  ---
+  duration_ms: 0.311668
+  type: 'test'
+  ...
+# Subtest: no missing registered source
+ok 7 - no missing registered source
+  ---
+  duration_ms: 0.142354
+  type: 'test'
+  ...
+# Subtest: no silent omission of redundant label
+ok 8 - no silent omission of redundant label
+  ---
+  duration_ms: 0.381553
+  type: 'test'
+  ...
+# Subtest: unexpected extra label in reviewed zone is held
+ok 9 - unexpected extra label in reviewed zone is held
+  ---
+  duration_ms: 0.568363
+  type: 'test'
+  ...
+# Subtest: edited raw text not in reviewed inventory is held
+ok 10 - edited raw text not in reviewed inventory is held
+  ---
+  duration_ms: 0.524257
+  type: 'test'
+  ...
+# Subtest: bare dimension without selected unit note is held
+ok 11 - bare dimension without selected unit note is held
+  ---
+  duration_ms: 0.438028
+  type: 'test'
+  ...
+# Subtest: conflicting unit notes hold
+ok 12 - conflicting unit notes hold
+  ---
+  duration_ms: 0.234292
+  type: 'test'
+  ...
+# Subtest: missing witness holds
+ok 13 - missing witness holds
+  ---
+  duration_ms: 0.356735
+  type: 'test'
+  ...
+# Subtest: ambiguous witness holds instead of selecting arbitrary mark
+ok 14 - ambiguous witness holds instead of selecting arbitrary mark
+  ---
+  duration_ms: 0.497186
+  type: 'test'
+  ...
+# Subtest: ambiguous parallel span holds
+ok 15 - ambiguous parallel span holds
+  ---
+  duration_ms: 0.332509
+  type: 'test'
+  ...
+# Subtest: station not registered at dimension endpoint holds
+ok 16 - station not registered at dimension endpoint holds
+  ---
+  duration_ms: 0.406791
+  type: 'test'
+  ...
+# Subtest: ambiguous local stations hold even with valid canonical station IDs
+ok 17 - ambiguous local stations hold even with valid canonical station IDs
+  ---
+  duration_ms: 0.401703
+  type: 'test'
+  ...
+# Subtest: nonmonotonic cross-view registration holds
+ok 18 - nonmonotonic cross-view registration holds
+  ---
+  duration_ms: 0.683686
+  type: 'test'
+  ...
+# Subtest: plan station registration must match original reviewed station
+ok 19 - plan station registration must match original reviewed station
+  ---
+  duration_ms: 0.27292
+  type: 'test'
+  ...
+# Subtest: overlapping zones cannot duplicate labels
+ok 20 - overlapping zones cannot duplicate labels
+  ---
+  duration_ms: 0.337006
+  type: 'test'
+  ...
+# Subtest: unsupported parser evidence holds
+ok 21 - unsupported parser evidence holds
+  ---
+  duration_ms: 0.295354
+  type: 'test'
+  ...
+# Subtest: unresolved split label cannot be silently discarded
+ok 22 - unresolved split label cannot be silently discarded
+  ---
+  duration_ms: 0.302104
+  type: 'test'
+  ...
+# Subtest: cannot insert dimensions into trusted topology template
+ok 23 - cannot insert dimensions into trusted topology template
+  ---
+  duration_ms: 0.154132
+  type: 'test'
+  ...
+# Subtest: conflicting chain flags all affected physical-axis rows rather than blaming one dimension
+ok 24 - conflicting chain flags all affected physical-axis rows rather than blaming one dimension
+  ---
+  duration_ms: 0.557487
+  type: 'test'
+  ...
+# Subtest: audit omit section in registry and captures but not geometry source list
+ok 25 - audit omit section in registry and captures but not geometry source list
+  ---
+  duration_ms: 0.728024
+  type: 'test'
+  ...
+# Subtest: audit omit width zone with contrary label
+ok 26 - audit omit width zone with contrary label
+  ---
+  duration_ms: 0.673001
+  type: 'test'
+  ...
+# Subtest: audit unrecognized conflicting note
+ok 27 - audit unrecognized conflicting note
+  ---
+  duration_ms: 0.395814
+  type: 'test'
+  ...
+# Subtest: audit conflicting registration across zones in same view
+ok 28 - audit conflicting registration across zones in same view
+  ---
+  duration_ms: 0.568814
+  type: 'test'
+  ...
+# Subtest: audit common long extension marks
+ok 29 - audit common long extension marks
+  ---
+  duration_ms: 0.993912
+  type: 'test'
+  ...
+# Subtest: audit two strokes on a witness (arrowhead)
+ok 30 - audit two strokes on a witness (arrowhead)
+  ---
+  duration_ms: 0.605549
+  type: 'test'
+  ...
+# Subtest: audit redundant unrelated annotation outside reviewed zone
+ok 31 - audit redundant unrelated annotation outside reviewed zone
+  ---
+  duration_ms: 1.313682
+  type: 'test'
+  ...
+# Subtest: audit ordinary annotation inside zone
+ok 32 - audit ordinary annotation inside zone
+  ---
+  duration_ms: 1.064328
+  type: 'test'
+  ...
+# Subtest: audit bare numeric sheet reference is conservatively held pending classification
+ok 33 - audit bare numeric sheet reference is conservatively held pending classification
+  ---
+  duration_ms: 0.678168
+  type: 'test'
+  ...
+# Subtest: audit ordinary alternative wording of applicable note is recognized
+ok 34 - audit ordinary alternative wording of applicable note is recognized
+  ---
+  duration_ms: 0.68627
+  type: 'test'
+  ...
+# Subtest: audit compatible repeated station mapping across different zones is allowed
+ok 35 - audit compatible repeated station mapping across different zones is allowed
+  ---
+  duration_ms: 0.607092
+  type: 'test'
+  ...
+# Subtest: explicit reviewed sheet number disposition releases false hold and remains visible
+ok 36 - explicit reviewed sheet number disposition releases false hold and remains visible
+  ---
+  duration_ms: 0.951118
+  type: 'test'
+  ...
+# Subtest: stale reviewed non-dimension text holds
+ok 37 - stale reviewed non-dimension text holds
+  ---
+  duration_ms: 0.250617
+  type: 'test'
+  ...
+# Subtest: cannot disposition an explicit measurement as non-dimension
+ok 38 - cannot disposition an explicit measurement as non-dimension
+  ---
+  duration_ms: 0.206911
+  type: 'test'
+  ...
+# Subtest: cannot disposition a registered dimension
+ok 39 - cannot disposition a registered dimension
+  ---
+  duration_ms: 0.187843
+  type: 'test'
+  ...
+# Subtest: explicitly reviewed ordinary annotation inside zone does not block dimensions
+ok 40 - explicitly reviewed ordinary annotation inside zone does not block dimensions
+  ---
+  duration_ms: 0.448704
+  type: 'test'
+  ...
+# Subtest: conflict gives investigation task and no quantities
+ok 41 - conflict gives investigation task and no quantities
+  ---
+  duration_ms: 0.422905
+  type: 'test'
+  ...
+# Subtest: bounded long extension crossing endpoint is recovered with original segment identity
+ok 42 - bounded long extension crossing endpoint is recovered with original segment identity
+  ---
+  duration_ms: 0.408133
+  type: 'test'
+  ...
+# Subtest: two symmetric arrow legs with common tip are retained as one witness assembly
+ok 43 - two symmetric arrow legs with common tip are retained as one witness assembly
+  ---
+  duration_ms: 0.490506
+  type: 'test'
+  ...
+# Subtest: reviewed bare number with actual dimension assembly cannot be dismissed
+ok 44 - reviewed bare number with actual dimension assembly cannot be dismissed
+  ---
+  duration_ms: 0.811568
+  type: 'test'
+  ...
+# Subtest: routine inventory selects cheapest qualified profile
+ok 45 - routine inventory selects cheapest qualified profile
+  ---
+  duration_ms: 2.382327
+  type: 'test'
+  ...
+# Subtest: interpretation requires at least high effort
+ok 46 - interpretation requires at least high effort
+  ---
+  duration_ms: 0.184737
+  type: 'test'
+  ...
+# Subtest: quality first chooses stronger measured configuration
+ok 47 - quality first chooses stronger measured configuration
+  ---
+  duration_ms: 0.11981
+  type: 'test'
+  ...
+# Subtest: investigation prefers measured quality and excludes attempted profiles
+ok 48 - investigation prefers measured quality and excludes attempted profiles
+  ---
+  duration_ms: 0.27966
+  type: 'test'
+  ...
+# Subtest: resolved investigation uses native path
+ok 49 - resolved investigation uses native path
+  ---
+  duration_ms: 0.130907
+  type: 'test'
+  ...
+# Subtest: independent review requires distinct canonical model
+ok 50 - independent review requires distinct canonical model
+  ---
+  duration_ms: 0.116555
+  type: 'test'
+  ...
+# Subtest: independent review cannot run without primary model identity
+ok 51 - independent review cannot run without primary model identity
+  ---
+  duration_ms: 0.161593
+  type: 'test'
+  ...
+# Subtest: independent review cannot substitute a new alias of same model
+ok 52 - independent review cannot substitute a new alias of same model
+  ---
+  duration_ms: 0.089935
+  type: 'test'
+  ...
+# Subtest: job budget cannot downgrade below quality floor
+ok 53 - job budget cannot downgrade below quality floor
+  ---
+  duration_ms: 0.323306
+  type: 'test'
+  ...
+# Subtest: company reservations are included
+ok 54 - company reservations are included
+  ---
+  duration_ms: 0.301853
+  type: 'test'
+  ...
+# Subtest: reserve includes upper bound output reasoning tokens
+ok 55 - reserve includes upper bound output reasoning tokens
+  ---
+  duration_ms: 0.154021
+  type: 'test'
+  ...
+# Subtest: disabled or unqualified configuration not selected
+ok 56 - disabled or unqualified configuration not selected
+  ---
+  duration_ms: 0.096875
+  type: 'test'
+  ...
+# Subtest: vision capability enforced
+ok 57 - vision capability enforced
+  ---
+  duration_ms: 0.112028
+  type: 'test'
+  ...
+# Subtest: manual and disabled action prohibit calls
+ok 58 - manual and disabled action prohibit calls
+  ---
+  duration_ms: 0.077957
+  type: 'test'
+  ...
+# Subtest: attempt and elapsed caps enforced
+ok 59 - attempt and elapsed caps enforced
+  ---
+  duration_ms: 0.107101
+  type: 'test'
+  ...
+# Subtest: invalid budget and duplicate config fail closed
+ok 60 - invalid budget and duplicate config fail closed
+  ---
+  duration_ms: 0.144687
+  type: 'test'
+  ...
+# Subtest: no context overflow or nonfinite token budget
+ok 61 - no context overflow or nonfinite token budget
+  ---
+  duration_ms: 0.090416
+  type: 'test'
+  ...
+1..61
+# tests 61
+# suites 0
+# pass 61
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 144.853002

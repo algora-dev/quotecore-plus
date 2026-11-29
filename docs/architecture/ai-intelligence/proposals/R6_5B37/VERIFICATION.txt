@@ -1,0 +1,3 @@
+4038 baseline repository files verified unchanged; 264 previous continuation overlay identities verified.
+
+Cumulative runner exit 0; 13 new unique tests also rerun separately. Browser tests passed with injected test transport; not direct browser navigation.

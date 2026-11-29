@@ -1,0 +1,130 @@
+TAP version 13
+# Subtest: persist reservation before provider, bill total output incl reasoning, no approval
+ok 1 - persist reservation before provider, bill total output incl reasoning, no approval
+  ---
+  duration_ms: 26.837524
+  type: 'test'
+  ...
+# Subtest: default off or missing explicit authorization, expired grant, foreign project, mutated config deny
+ok 2 - default off or missing explicit authorization, expired grant, foreign project, mutated config deny
+  ---
+  duration_ms: 3.637063
+  type: 'test'
+  ...
+# Subtest: image integrity and every evidence item required; prevent unknown input properties
+ok 3 - image integrity and every evidence item required; prevent unknown input properties
+  ---
+  duration_ms: 2.974185
+  type: 'test'
+  ...
+# Subtest: same attempt cannot replay or reinitialize ledger
+ok 4 - same attempt cannot replay or reinitialize ledger
+  ---
+  duration_ms: 5.724892
+  type: 'test'
+  ...
+# Subtest: independent review receives same evidence but no primary findings or answer
+ok 5 - independent review receives same evidence but no primary findings or answer
+  ---
+  duration_ms: 7.834165
+  type: 'test'
+  ...
+# Subtest: independent review cannot change the source or revision
+ok 6 - independent review cannot change the source or revision
+  ---
+  duration_ms: 4.436885
+  type: 'test'
+  ...
+# Subtest: invalid model JSON cannot claim approval or fabricate evidence, still billed
+ok 7 - invalid model JSON cannot claim approval or fabricate evidence, still billed
+  ---
+  duration_ms: 3.547717
+  type: 'test'
+  ...
+# Subtest: unknown usage holds even after provider output and prevents followup
+ok 8 - unknown usage holds even after provider output and prevents followup
+  ---
+  duration_ms: 4.282553
+  type: 'test'
+  ...
+# Subtest: mismatched model ID never settles at wrong rates
+ok 9 - mismatched model ID never settles at wrong rates
+  ---
+  duration_ms: 4.002711
+  type: 'test'
+  ...
+# Subtest: incomplete response retains known usage; no suggestion
+ok 10 - incomplete response retains known usage; no suggestion
+  ---
+  duration_ms: 5.252832
+  type: 'test'
+  ...
+# Subtest: refusal or tool call cannot become a suggestion
+ok 11 - refusal or tool call cannot become a suggestion
+  ---
+  duration_ms: 4.064304
+  type: 'test'
+  ...
+# Subtest: actual overage recorded, no follow-up dispatch
+ok 12 - actual overage recorded, no follow-up dispatch
+  ---
+  duration_ms: 4.250814
+  type: 'test'
+  ...
+# Subtest: budget and attempt count enforced before call
+ok 13 - budget and attempt count enforced before call
+  ---
+  duration_ms: 5.735799
+  type: 'test'
+  ...
+# Subtest: concurrent attempts fail closed while pending
+ok 14 - concurrent attempts fail closed while pending
+  ---
+  duration_ms: 3.64921
+  type: 'test'
+  ...
+# Subtest: deadline even if transport ignores abort, unknown cost retained
+ok 15 - deadline even if transport ignores abort, unknown cost retained
+  ---
+  duration_ms: 105.192918
+  type: 'test'
+  ...
+# Subtest: non-success HTTP, malformed or oversized body fails closed with unknown cost
+ok 16 - non-success HTTP, malformed or oversized body fails closed with unknown cost
+  ---
+  duration_ms: 12.832706
+  type: 'test'
+  ...
+# Subtest: fixed OpenAI endpoint, no redirect or retry, configured bearer only
+ok 17 - fixed OpenAI endpoint, no redirect or retry, configured bearer only
+  ---
+  duration_ms: 0.329035
+  type: 'test'
+  ...
+# Subtest: full document census is bound to consent, including uncropped sheets
+ok 18 - full document census is bound to consent, including uncropped sheets
+  ---
+  duration_ms: 8.824987
+  type: 'test'
+  ...
+# Subtest: token limit violation holds even if total cost fits reservation
+ok 19 - token limit violation holds even if total cost fits reservation
+  ---
+  duration_ms: 4.04119
+  type: 'test'
+  ...
+# Subtest: unexpected service tier leaves usage unresolved
+ok 20 - unexpected service tier leaves usage unresolved
+  ---
+  duration_ms: 3.14363
+  type: 'test'
+  ...
+1..20
+# tests 20
+# suites 0
+# pass 20
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 279.849203

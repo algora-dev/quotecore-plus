@@ -1,0 +1,75 @@
+{
+  "fixture": "Lot7 conditional prior manually associated geometry; rules hypothetical",
+  "measurementHead": "21e3a035e7e281e002b1d5b349ee46975ccb279d5bdda1a31b393d74434b50e8",
+  "physicalM2": 186.03966821393055,
+  "net": null,
+  "alternatives": [
+    {
+      "method": "allowance",
+      "physical": 186.03966821393047,
+      "required": 204.6436350353235,
+      "purchase": 204.6436350353235,
+      "linealM": null
+    },
+    {
+      "method": "per-lane",
+      "physical": 186.03966821393047,
+      "required": 186.03966821393047,
+      "purchase": 207.06599999999995,
+      "linealM": 276.08799999999997
+    },
+    {
+      "method": "bank-first",
+      "physical": 186.03966821393047,
+      "required": 186.03966821393047,
+      "purchase": 203.5905,
+      "linealM": 271.45399999999995
+    }
+  ],
+  "selected": [
+    {
+      "requirement": "cover",
+      "library": "metal-roofing",
+      "method": "bank-first",
+      "physical": 186.03966821393047,
+      "required": 186.03966821393047,
+      "purchase": 203.5905,
+      "unit": "m2",
+      "packCount": null
+    },
+    {
+      "requirement": "ridge",
+      "library": "flashings",
+      "method": "stock",
+      "physical": 21.84,
+      "required": 24.024,
+      "purchase": 27,
+      "unit": "m",
+      "packCount": 9
+    },
+    {
+      "requirement": "labour",
+      "library": "installation",
+      "method": "direct",
+      "physical": 186.03966821393047,
+      "required": 186.03966821393047,
+      "purchase": 186.03966821393047,
+      "unit": "m2",
+      "packCount": null
+    },
+    {
+      "requirement": "fixings",
+      "library": "fixings",
+      "method": "density",
+      "physical": 186.03966821393047,
+      "required": 1534.8272627649264,
+      "purchase": 1600,
+      "unit": "each",
+      "packCount": 16
+    }
+  ],
+  "advisory": "Compare native offcuts against the allowance method; roof has multiple faces or hips/valleys. Not a selection.",
+  "measurementUnchanged": true,
+  "quantityApproved": false,
+  "pricingAuthorized": false
+}

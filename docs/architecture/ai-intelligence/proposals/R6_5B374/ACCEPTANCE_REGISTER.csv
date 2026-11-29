@@ -1,0 +1,14 @@
+capability,status,qualification
+Settings precedence,offline passed,23 focused tests include scoped settings and targeted reread
+Settings revisions and stale contexts,offline passed,Native simulated ports
+Native UI settings control,syntax checked,Actual React mount outstanding
+Private settings storage,implemented read-only,Native runtime and persistent edits outstanding
+Registered PDF dimension and pitch text reread,offline executed,7 actual generated PDF cases and private Lot 7 source notes
+Automatic source registration / full scan dispatch,not implemented,Native source acquisition and worker integration required
+Exact patch staging,passed,22 staged patches verified and new directory script tested
+Cumulative regression,passed,1051 established + 101 additional native + 22 pricing assertions
+Full application build,blocked,Offline locked dependency zwitch unavailable
+Live auth and tenant RLS,not qualified,Isolated Gavin environment required
+Independent full native real-job scans,not qualified,Two genuine comparable acquisitions required
+Absolute accuracy / complete components,not qualified,Independently reviewed ground truth and scope census required
+Pricing / orders / production,blocked,Separate explicit commercial gates

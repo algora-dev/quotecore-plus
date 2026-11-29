@@ -1,0 +1,2 @@
+{"scenario":"per-lane","physicalM2":186.03966821393047,"supplyLM":276.08799999999997,"supplyM2":207.06599999999995,"newRoots":96,"reused":7,"search":{"completedTrials":8,"elapsedMs":81.315588,"budgetReached":false,"provenOptimal":false}}
+{"scenario":"bank-first","physicalM2":186.0396682139305,"supplyLM":271.45399999999995,"supplyM2":203.5905,"newRoots":72,"reused":32,"search":{"completedTrials":8,"elapsedMs":683.0570590000002,"budgetReached":false,"provenOptimal":false}}

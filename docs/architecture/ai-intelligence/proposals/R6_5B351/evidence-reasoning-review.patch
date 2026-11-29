@@ -1,0 +1,315 @@
+--- a/app/lib/takeoff/planEvidence.ts
++++ b/app/lib/takeoff/planEvidence.ts
+@@ -10,7 +10,7 @@
+ export type PlanSegment={id:string;p1:Point;p2:Point};
+ export type PlanSource={identity:PlanIdentity;sourceWidth:number;sourceHeight:number;view:Box};
+ export type PlanEvidence=PlanSource&{labels:PlanLabel[];segments:PlanSegment[];complete:boolean};
+-export type ReferenceProposal={id:string;labelId:string;segmentId:string;label:string;sceneP1:Point;sceneP2:Point;confirmedDistance:number;confirmedUnit:DistanceUnit;sourceLabelCenter?:Point;endpointWitnessIds?:readonly [string,string];segmentIds?:readonly string[]};
++export type ReferenceProposal={id:string;labelId:string;segmentId:string;label:string;sceneP1:Point;sceneP2:Point;confirmedDistance:number;confirmedUnit:DistanceUnit;sourceLabelCenter?:Point;endpointWitnessIds?:readonly [string,string];segmentIds?:readonly string[];assemblyWitnessIds?:readonly string[]};
+ export type PlanExtraction={state:'candidate';identity:PlanIdentity;scene:CalibrationImageDescriptor;references:ReferenceProposal[];diagnostics:string[];writeAuthorized:false}|{state:'held';reason:string;writeAuthorized:false};
+ const hold=(reason:string):PlanExtraction=>({state:'held',reason,writeAuthorized:false});
+ const validId=(x:unknown):x is string=>typeof x==='string'&&x.length>0&&x.length<=256;
+@@ -35,7 +35,7 @@
+ /** Conservative candidate association: centered, parallel label near exactly
+  * one straight span. Not a dimension-symbol detector. Ambiguity is preserved.
+  * Only explicit units; no country/unit inference or use of printed scale ratio. */
+-export function extractPlanReferences(expected:PlanSource,input:PlanEvidence,unitByLabel?:ReadonlyMap<string,DistanceUnit>,strictWitnesses=false):PlanExtraction {
++export function extractPlanReferences(expected:PlanSource,input:PlanEvidence,unitByLabel?:ReadonlyMap<string,DistanceUnit>,strictWitnesses=false,assemblyWitnesses=false):PlanExtraction {
+  if(!expected||!input||!sameIdentity(expected.identity,input.identity))return hold('stale_or_wrong_source');
+  if(input.complete!==true)return hold('incomplete_parser_evidence');
+  const {sourceWidth:w,sourceHeight:h,view,labels,segments}=input;
+@@ -76,10 +76,23 @@
+   const s=matches[0];
+   // A bare line next to text can be a wall or annotation. Require transverse
+   // endpoint marks, and retain the association as a proposal even then.
+-  const witnesses=(p:Point)=>segments.filter(t=>{witnessChecks++;if(s.segmentIds.includes(t.id)||!inside(t.p1,view)||!inside(t.p2,view))return false;const len=distance(t.p1,t.p2);if(len*scale<2||len*scale>32)return false;const tx=t.p2.x-t.p1.x,ty=t.p2.y-t.p1.y;const cross=Math.abs((s.p2.x-s.p1.x)*ty-(s.p2.y-s.p1.y)*tx)/(len*s.length);const u=((p.x-t.p1.x)*tx+(p.y-t.p1.y)*ty)/(len*len);const closest={x:t.p1.x+Math.max(0,Math.min(1,u))*tx,y:t.p1.y+Math.max(0,Math.min(1,u))*ty};return cross>=0.5&&distance(closest,p)*scale<=2;});
++  const witnesses=(p:Point)=>segments.filter(t=>{witnessChecks++;if(s.segmentIds.includes(t.id)||!inside(t.p1,view)||!inside(t.p2,view))return false;const len=distance(t.p1,t.p2);if(len*scale<2||len*scale>(assemblyWitnesses?160:32))return false;const tx=t.p2.x-t.p1.x,ty=t.p2.y-t.p1.y;const cross=Math.abs((s.p2.x-s.p1.x)*ty-(s.p2.y-s.p1.y)*tx)/(len*s.length);const u=((p.x-t.p1.x)*tx+(p.y-t.p1.y)*ty)/(len*len);const closest={x:t.p1.x+Math.max(0,Math.min(1,u))*tx,y:t.p1.y+Math.max(0,Math.min(1,u))*ty};return cross>=0.5&&distance(closest,p)*scale<=2&&(len*scale<=32||(assemblyWitnesses&&cross>=0.98&&Math.min(distance(p,t.p1),distance(p,t.p2))*scale<=12));});
+   if(witnessChecks+2*segments.length>500_000)return hold('extraction_budget_exceeded');
+-  const byId=(a:PlanSegment,b:PlanSegment)=>a.id<b.id?-1:a.id>b.id?1:0;const first=witnesses(s.p1).sort(byId),second=witnesses(s.p2).sort(byId);if(strictWitnesses&&(first.length!==1||second.length!==1)){diagnostics.push(`${l.id}:${first.length&&second.length?'ambiguous_endpoint_marks':'missing_endpoint_marks'}`);continue;}const a=first.find(a=>second.length>1||second.length===1&&a.id!==second[0].id);const b=a&&second.find(b=>b.id!==a.id);if(!a||!b){diagnostics.push(`${l.id}:missing_endpoint_marks`);continue;}
+-  references.push({id:`${l.id.length}:${l.id}:${s.id}`,labelId:l.id,segmentId:s.id,label:l.text,sceneP1:applyAffine(mapped.transform,s.p1),sceneP2:applyAffine(mapped.transform,s.p2),confirmedDistance:parsed.distance,confirmedUnit:parsed.unit,sourceLabelCenter:{...l.center},endpointWitnessIds:[a.id,b.id],segmentIds:s.segmentIds});
++  const byId=(a:PlanSegment,b:PlanSegment)=>a.id<b.id?-1:a.id>b.id?1:0;const first=witnesses(s.p1).sort(byId),second=witnesses(s.p2).sort(byId);// Only recover an unambiguous two-leg arrow: both legs start at the
++  // same tip, point inward along the span, and bracket its axis. A duplicate
++  // tick, extra arbitrary stroke, or competing symbol still holds.
++  const grouped=(marks:PlanSegment[],tip:Point,other:Point)=>{
++   if(marks.length===1)return marks;
++   if(!assemblyWitnesses||marks.length!==2)return [];
++   const ux=(other.x-tip.x)/s.length,uy=(other.y-tip.y)/s.length;
++   const legs=marks.map(m=>{const [near,far]=distance(m.p1,tip)<=distance(m.p2,tip)?[m.p1,m.p2]:[m.p2,m.p1];const dx=far.x-tip.x,dy=far.y-tip.y;return {tip:distance(near,tip)*scale,along:(dx*ux+dy*uy)*scale,normal:(-dx*uy+dy*ux)*scale,length:distance(near,far)*scale};});
++   const [u,v]=legs;
++   return legs.every(l=>l.tip<=1&&l.along>=2&&l.length<=24&&Math.abs(l.normal)>=2)&&u.normal*v.normal<0&&Math.abs(u.along-v.along)<=2&&Math.abs(Math.abs(u.normal)-Math.abs(v.normal))<=2?marks:[];
++  };
++  const ga=grouped(first,s.p1,s.p2),gb=grouped(second,s.p2,s.p1);
++  if(strictWitnesses&&(!ga.length||!gb.length||ga.some(a=>gb.some(b=>a.id===b.id)))){diagnostics.push(`${l.id}:${first.length&&second.length?'ambiguous_endpoint_marks':'missing_endpoint_marks'}`);continue;}
++  const a=strictWitnesses?ga[0]:first.find(a=>second.length>1||second.length===1&&a.id!==second[0].id);const b=strictWitnesses?gb[0]:a&&second.find(b=>b.id!==a.id);if(!a||!b){diagnostics.push(`${l.id}:missing_endpoint_marks`);continue;}
++  references.push({id:`${l.id.length}:${l.id}:${s.id}`,labelId:l.id,segmentId:s.id,label:l.text,sceneP1:applyAffine(mapped.transform,s.p1),sceneP2:applyAffine(mapped.transform,s.p2),confirmedDistance:parsed.distance,confirmedUnit:parsed.unit,sourceLabelCenter:{...l.center},endpointWitnessIds:[a.id,b.id],segmentIds:s.segmentIds,...(assemblyWitnesses?{assemblyWitnessIds:[...ga,...gb].map(m=>m.id)}:{})});
+  }
+  const counts=new Map<string,number>();for(const r of references)for(const id of r.segmentIds??[r.segmentId])counts.set(id,(counts.get(id)??0)+1);
+  const unique=references.filter(r=>{if((r.segmentIds??[r.segmentId]).some(id=>counts.get(id)!>1)){diagnostics.push(`${r.labelId}:shared_span`);return false;}return true;});
+--- a/app/lib/takeoff/dimensionSourceAssociation.ts
++++ b/app/lib/takeoff/dimensionSourceAssociation.ts
+@@ -10,19 +10,19 @@
+ type Axis='x'|'y';
+ export type Registration={localAxis:Axis;physicalAxis:Axis;stations:{id:string;pixel:number}[]};
+ export type Zone={id:string;box:Box;registration:Registration[];labels:{id:string;raw:string}[]};
+-export type SourceRegistration={sourceId:string;sourceRevision:string;source:PlanSource;rasterSha256:string;viewport:PdfViewport;zones:Zone[];unitNoteLabelId?:string};
++export type SourceRegistration={sourceId:string;sourceRevision:string;source:PlanSource;rasterSha256:string;viewport:PdfViewport;zones:Zone[];unitNoteLabelId?:string; nonDimensionLabels?:{id:string;raw:string;reason:string;reviewRef:string}[]};
+ export type AssociationBinding={geometry:Binding;topology:Omit<ReconstructionInput,'dimensions'>;registrations:SourceRegistration[]};
+ export type AssociationInput={captures:{sourceId:string;capture:PdfCapture}[]};
+-export type AssociationRow={sourceId:string;zoneId:string;labelId:string;raw:string;center:Point;status:'associated'|'held'|'conflicting';reason?:string;dimension?:Dimension;endpoints?:[Point,Point];segmentIds?:readonly string[];witnessIds?:readonly [string,string]};
++export type AssociationRow={sourceId:string;zoneId:string;labelId:string;raw:string;center:Point;status:'associated'|'held'|'conflicting';reason?:string;dimension?:Dimension;endpoints?:[Point,Point];segmentIds?:readonly string[];witnessIds?:readonly [string,string];assemblyWitnessIds?:readonly string[]};
+ export type AssociationSource={sourceId:string;sourceRevision:string;documentHash:string;pageIndex:number;viewId:string;pageId:string;imageRevision:string;rasterSha256:string;sourceWidth:number;sourceHeight:number};
+-export type AssociationResult={planId:string;sources:AssociationSource[];state:'held'|'reconstructed';revision:string;rows:AssociationRow[];findings:{code:string;sourceId?:string;zoneId?:string;labelId?:string}[];geometry:Result|null;writeAuthorized:false;quantityApproved:false};
++export type AssociationResult={planId:string;sources:AssociationSource[];state:'held'|'reconstructed';revision:string;rows:AssociationRow[];findings:{code:string;sourceId?:string;zoneId?:string;labelId?:string}[];geometry:Result|null;dispositions?:{sourceId:string;id:string;raw:string;reason:string;reviewRef:string}[];writeAuthorized:false;quantityApproved:false};
+ const id=(s:unknown):s is string=>typeof s==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(s)&&!['constructor','prototype'].includes(s);
+ const axes:Axis[]=['x','y'];
+ const finite=(x:unknown):x is number=>typeof x==='number'&&Number.isFinite(x);
+ const inside=(p:Point,b:Box)=>p.x>=b.x&&p.x<=b.x+b.width&&p.y>=b.y&&p.y<=b.y+b.height;
+ const boxValid=(b:Box,w:number,h:number)=>b&&[b.x,b.y,b.width,b.height].every(finite)&&b.x>=0&&b.y>=0&&b.width>0&&b.height>0&&b.x+b.width<=w&&b.y+b.height<=h;
+ const sameViewport=(a:PdfViewport,b:PdfViewport)=>a&&b&&a.width===b.width&&a.height===b.height&&a.transform?.length===6&&b.transform?.length===6&&a.transform.every((n,i)=>finite(n)&&n===b.transform[i]);
+-const noteUnit=(s:string):DistanceUnit|null=>{const m=s.trim().match(/^all dimensions (?:are )?in (mm|cm|m|millimetres|millimeters|centimetres|centimeters|metres|meters|feet|inches|ft|in)\.?$/i);return m?normaliseUnitWord(m[1]):null;};
++const noteUnit=(s:string):DistanceUnit|null=>{const m=s.trim().match(/^(?:all\s+)?dimensions\s+(?:are\s+)?in\s+(mm|cm|m|millimetres|millimeters|centimetres|centimeters|metres|meters|feet|inches|ft|in)(?:\s+unless\s+(?:otherwise\s+)?(?:noted|stated|specified))?\.?$/i);return m?normaliseUnitWord(m[1]):null;};
+ const cite=(sourceId:string,labelId:string,raw:string):Citation=>({sourceId,locator:`pdf-label:${labelId}`,raw});
+ export function associatePhysicalDimensions(expected:AssociationBinding,input:AssociationInput):AssociationResult{
+  const out:AssociationResult={planId:expected?.geometry?.planId??'',sources:[],state:'held',revision:expected?.geometry?.revision??'',rows:[],findings:[],geometry:null,writeAuthorized:false,quantityApproved:false};
+@@ -30,6 +30,10 @@
+  try{
+  const g=expected.geometry,template=expected.topology,regs=expected.registrations;
+  if(!g||!template||!Array.isArray(regs)||!Array.isArray(input.captures)||regs.length<1||regs.length>16||input.captures.length!==regs.length||new Set(regs.map(r=>r.sourceId)).size!==regs.length||new Set(input.captures.map(c=>c.sourceId)).size!==regs.length||!regs.some(r=>r.sourceId===g.planId)||Object.prototype.hasOwnProperty.call(template,'dimensions')){issue('invalid_association_scope');return out;}
++ // Every registered drawing view must have a dimension review; a spec may be
++ // supplied as typed topology evidence. Pitch-only drawing views need a future
++ // explicit no-dimension disposition rather than silent exclusion.
++ if(g.sources.some(s=>s.kind!=='specification'&&!regs.some(r=>r.sourceId===s.id))){issue('missing_registered_drawing_review');return out;}
+  // No dimension constraints from unreviewed sources and no silent revision selection.
+  if(g.revision!==template.revision||g.planId!==template.planId||g.rasterSha256!==template.rasterSha256||g.sourceWidth!==template.sourceWidth||g.sourceHeight!==template.sourceHeight||JSON.stringify(g.sources)!==JSON.stringify(template.sources)){issue('stale_geometry_binding');return out;}
+  const dimensions:Dimension[]=[];let zoneCount=0;
+@@ -46,7 +50,20 @@
+   const notes=labels.filter(l=>inside(l.center,p.view)&&noteUnit(l.text));
+   const unitLabel=notes.find(l=>l.id===reg.unitNoteLabelId),unit=unitLabel?noteUnit(unitLabel.text):null;
+   if((reg.unitNoteLabelId&&!unitLabel)||new Set(notes.map(l=>noteUnit(l.text))).size>1){issue('unit_note_conflict_or_missing',sid);continue;}
++  // Explicit non-dimension dispositions are trusted loader input, not AI output.
++  const dispositions=reg.nonDimensionLabels??[];
++  if(!Array.isArray(dispositions)||dispositions.length>500||new Set(dispositions.map(d=>d.id)).size!==dispositions.length||dispositions.some(d=>!id(d.id)||!id(d.reviewRef)||typeof d.reason!=='string'||!d.reason.trim()||d.reason.length>256||!labels.some(l=>l.id===d.id&&l.text===d.raw&&inside(l.center,p.view))||notes.some(n=>n.id===d.id)||!!parseDistanceSuggestion(d.raw,null)||reg.zones.some(z=>z.labels.some(l=>l.id===d.id)))){issue('invalid_non_dimension_disposition',sid);continue;}
++  // A bare number with native dimension-like geometry cannot be dismissed
++  // even by a reviewed non-dimension disposition without separate resolution.
++  const numericExcluded=labels.filter(l=>dispositions.some(d=>d.id===l.id)&&!!parseDistanceSuggestion(l.text,unit??'mm'));
++  if(numericExcluded.length){
++   const check=extractPlanReferences(p,{...ev,labels:numericExcluded},new Map(numericExcluded.map(l=>[l.id,unit??'mm'])),true,true);
++   if(check.state==='held'||check.references.length||check.diagnostics.some(d=>!d.endsWith(':no_span'))){issue('non_dimension_disposition_requires_investigation',sid);continue;}
++  }
++  const excluded=new Set(dispositions.map(d=>d.id));
++  (out.dispositions??=[]).push(...dispositions.map(d=>({...d,sourceId:sid})));
+   const consumedLabels=new Set<string>(),consumedSegments=new Set<string>();
++  const localMappings=new Map<Axis,{physicalAxis:Axis;stations:Map<string,number>}>();
+   for(const z of reg.zones){
+    if(!id(z.id)||!boxValid(z.box,p.sourceWidth,p.sourceHeight)||!inside({x:z.box.x,y:z.box.y},p.view)||!inside({x:z.box.x+z.box.width,y:z.box.y+z.box.height},p.view)||!Array.isArray(z.labels)||!z.labels.length||z.labels.length>500||!z.labels.every(l=>id(l.id)&&typeof l.raw==='string'&&l.raw.length<=128)||new Set(z.labels.map(l=>l.id)).size!==z.labels.length||!Array.isArray(z.registration)||z.registration.length<1||z.registration.length>2||new Set(z.registration.map(r=>r.localAxis)).size!==z.registration.length||new Set(z.registration.map(r=>r.physicalAxis)).size!==z.registration.length){issue('invalid_dimension_zone',sid,z.id);continue;}
+    const validRegistration=z.registration.every(r=>axes.includes(r.localAxis)&&axes.includes(r.physicalAxis)&&Array.isArray(r.stations)&&r.stations.length>=2&&r.stations.length<=64&&new Set(r.stations.map(s=>s.id)).size===r.stations.length&&new Set(r.stations.map(s=>s.pixel)).size===r.stations.length&&r.stations.every(s=>id(s.id)&&finite(s.pixel)&&s.pixel>=0&&s.pixel<=(r.localAxis==='x'?p.sourceWidth:p.sourceHeight)&&template.stations[r.physicalAxis].some(t=>t.id===s.id&&(sid!==g.planId||r.localAxis===r.physicalAxis&&t.pixel===s.pixel))));
+@@ -54,14 +71,28 @@
+     const sorted=[...r.stations].sort((a,b)=>a.pixel-b.pixel).map(s=>template.stations[r.physicalAxis].find(t=>t.id===s.id)!.pixel);
+     return !sorted.every((p,i)=>i===0||p>sorted[i-1])&&!sorted.every((p,i)=>i===0||p<sorted[i-1]);
+    })){issue('invalid_station_registration',sid,z.id);continue;}
+-   const selected=labels.filter(l=>inside(l.center,z.box));if(!selected.length){issue('empty_dimension_zone',sid,z.id);continue;}
++   // Registration is a property of the whole named view, not a separate
++   // coordinate system per dimension region. Do not merge separate drawings
++   // under one view ID; even individually monotonic zones can disagree.
++   let registrationConflict=false;
++   for(const r of z.registration){
++    const previous=localMappings.get(r.localAxis);
++    if(previous&&(previous.physicalAxis!==r.physicalAxis||r.stations.some(s=>previous.stations.has(s.id)&&Math.abs(previous.stations.get(s.id)!-s.pixel)>1e-7))||[...localMappings].some(([axis,m])=>axis!==r.localAxis&&m.physicalAxis===r.physicalAxis)){registrationConflict=true;break;}
++    const merged=new Map(previous?.stations??[]);for(const s of r.stations)merged.set(s.id,s.pixel);
++    const sorted=[...merged].sort((a,b)=>a[1]-b[1]);
++    const canonical=sorted.map(([id])=>template.stations[r.physicalAxis].find(t=>t.id===id)!.pixel);
++    if(sorted.some((s,i)=>i>0&&s[1]<=sorted[i-1][1])||(!canonical.every((v,i)=>i===0||v>canonical[i-1])&&!canonical.every((v,i)=>i===0||v<canonical[i-1]))){registrationConflict=true;break;}
++    localMappings.set(r.localAxis,{physicalAxis:r.physicalAxis,stations:merged});
++   }
++   if(registrationConflict){issue('inconsistent_view_station_registration',sid,z.id);continue;}
++   const selected=labels.filter(l=>inside(l.center,z.box)&&!excluded.has(l.id));if(!selected.length){issue('empty_dimension_zone',sid,z.id);continue;}
+    if(selected.length!==z.labels.length||selected.some(l=>!z.labels.some(e=>e.id===l.id&&e.raw===l.text))){issue('dimension_label_inventory_mismatch',sid,z.id);continue;}
+    if(selected.some(l=>consumedLabels.has(l.id))){issue('overlapping_label_zones',sid,z.id);continue;}selected.forEach(l=>consumedLabels.add(l.id));
+    const units=new Map<string,DistanceUnit>();
+    for(const l of selected)if(!parseDistanceSuggestion(l.text,null)&&unit&&parseDistanceSuggestion(l.text,unit))units.set(l.id,unit);
+    // Existing native span and endpoint-mark recognition; full segment set is
+    // validated but only geometry entirely inside the dimension zone is eligible.
+-   const zoneSource={...p,view:z.box};const extraction=extractPlanReferences(zoneSource,{...ev,view:z.box,labels:selected},units,true);
++   const zoneSource={...p,view:z.box};const extraction=extractPlanReferences(zoneSource,{...ev,view:z.box,labels:selected},units,true,true);
+    if(extraction.state==='held'){issue(extraction.reason,sid,z.id);continue;}
+    const scale=extraction.scene.sourceToScene[0];
+    const point=(p:Point)=>({x:p.x/scale,y:p.y/scale});
+@@ -78,12 +109,22 @@
+     const row:AssociationRow={sourceId:sid,zoneId:z.id,labelId:l.id,raw:l.text,center:l.center,status:'held'};out.rows.push(row);
+     const fail=(reason:string)=>{row.reason=reason;issue(reason,sid,z.id,l.id);};
+     const refs=extraction.references.filter(r=>r.labelId===l.id);if(refs.length!==1){fail(extraction.diagnostics.find(d=>d.startsWith(l.id+':'))?.slice(l.id.length+1)??'unreadable_or_missing_dimension');continue;}
+-    const ref=refs[0];row.endpoints=[point(ref.sceneP1),point(ref.sceneP2)];row.segmentIds=ref.segmentIds;row.witnessIds=ref.endpointWitnessIds;
++    const ref=refs[0];row.endpoints=[point(ref.sceneP1),point(ref.sceneP2)];row.segmentIds=ref.segmentIds;row.witnessIds=ref.endpointWitnessIds;row.assemblyWitnessIds=ref.assemblyWitnessIds;
+     if(!ref.segmentIds?.length||!ref.endpointWitnessIds||ref.segmentIds.some(s=>consumedSegments.has(s))){fail('shared_or_missing_span_evidence');continue;}
+     const m=match(ref);if(!m){fail('ambiguous_or_unregistered_station');continue;}
+     const d:Dimension={id:`d${dimensions.length}`,axis:m.reg.physicalAxis,from:m.from,to:m.to,text:l.text,cite:cite(sid,l.id,l.text)};
+     if(units.has(l.id)&&unitLabel&&unit){d.unitNote=unit;d.unitEvidence=cite(sid,unitLabel.id,unitLabel.text);}
+     ref.segmentIds.forEach(s=>consumedSegments.add(s));dimensions.push(d);row.dimension=d;row.status='associated';
++   }
++  }
++  // Review the residual label inventory even outside dimension zones. This
++  // conservative pilot holds parseable numeric labels, not just confirmed
++  // dimensions. A trusted explicit classification ledger is needed to release
++  // benign sheet/grid numbers without silently losing possible dimensions.
++  for(const l of labels.filter(l=>inside(l.center,p.view)&&!consumedLabels.has(l.id)&&!excluded.has(l.id))){
++   if(parseDistanceSuggestion(l.text,null)||parseDistanceSuggestion(l.text,unit??'mm')){
++    out.rows.push({sourceId:sid,zoneId:'unreviewed',labelId:l.id,raw:l.text,center:l.center,status:'held',reason:'unreviewed_numeric_label'});
++    issue('unreviewed_numeric_label',sid,undefined,l.id);
+    }
+   }
+  }
+--- /dev/null
++++ b/app/lib/takeoff/measurementInvestigation.ts
+@@ -0,0 +1,18 @@
++/** Read-only evidence ledger and targeted investigation plan. No AI output can
++ * authorize a source disposition, modify geometry, or approve a measurement. */
++import type {AssociationBinding,AssociationInput,AssociationResult} from './dimensionSourceAssociation';
++import {associatePhysicalDimensions} from './dimensionSourceAssociation';
++export type Quantity={key:string;value:number|null;unit:string;state:'candidate'|'unestablished'|'held';reason:string};
++export function investigateMeasurement(binding:AssociationBinding,input:AssociationInput){
++ const result=associatePhysicalDimensions(binding,input);
++ return describeMeasurementInvestigation(result);
++}
++export function describeMeasurementInvestigation(result:AssociationResult){
++ const totals=result.state==='reconstructed'?result.geometry?.totals:null;
++ const quantity=(key:string,value:number|null|undefined,unit:string):Quantity=>({key,value:value??null,unit,state:value!=null?'candidate':result.state==='held'?'held':'unestablished',reason:value!=null?'conditional native reconstruction; independent scope acceptance pending':result.state==='held'?'association unresolved':'physical evidence or scope incomplete'});
++ const quantities=[quantity('projected_footprint',totals?.planM2,'m²'),quantity('gross_surface',totals?.grossM2,'m²'),quantity('opening_area',totals?.openingM2,'m²'),quantity('net_surface',totals?.netM2,'m²'),quantity('opening_count',totals?.openingCount,'count'),quantity('opening_perimeter',totals?.openingPerimeterM,'m')];
++ for(const kind of ['perimeter','ridge','hip','valley','coplanar','unclassified'] as const)quantities.push(quantity(kind,totals?.edgeM?.[kind],'m'));
++ const actions=result.findings.map(f=>({ ...f,task:f.code.includes('scope')||f.code.includes('registered_drawing')?'inventory':f.code.includes('conflict')||f.code.includes('registration')?'investigate':'interpret',question:f.code.includes('conflict')?'Compare original constraints and independent views without discarding conflicting evidence.':f.code.includes('numeric_label')?'Inspect original label and surrounding marks; classify or recover a dimension.':'Re-read source evidence and verify the affected scope or association.'}));
++ const dispositions=(result.dispositions??[]).map(d=>({...d,disposition:'reviewed_non_dimension' as const}));
++ return {result,quantities,actions,dispositions,writeAuthorized:false as const,quantityApproved:false as const};
++}
+--- /dev/null
++++ b/app/lib/intelligence/policy/measurement-reasoning.ts
+@@ -0,0 +1,37 @@
++/** R6.5B3.5.1: pure routing proposal. No dispatch, authority or billing mutation.
++ * Registry entries must be qualified on blind measurement evaluations, not vendor claims.
++ * Reuse native policy and reservation arithmetic. Rates include all reasoning output. */
++import {canReserve,type Spend} from './admission';
++import type {AgentPolicy} from '../contracts/policy';
++import type {ModelCandidate} from './model-routing';
++export type Stage='inventory'|'interpret'|'investigate'|'independent_review';
++export type Effort='low'|'medium'|'high'|'xhigh'|'max';
++export type Profile={registry:ModelCandidate;providerModel:string;effort:Effort;qualifiedStages:readonly Stage[];qualityRank:number;configVersion:string};
++export type Request={stage:Stage;unresolved:boolean;needsVision:boolean;inputTokens:number;outputTokens:number;attempts:number;elapsedMs:number;priorProfileIds:readonly string[];priorProviderModels:readonly string[];mode:'balanced'|'quality_first'};
++export type Decision={state:'route';profile:Profile;reserveMicros:number;approval:false}|{state:'hold';reason:string;approval:false}|{state:'native';approval:false};
++const effortRank:Record<Effort,number>={low:1,medium:2,high:3,xhigh:4,max:5};
++const safe=(n:number,min=0,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
++const hold=(reason:string):Decision=>({state:'hold',reason,approval:false});
++export function chooseMeasurementReasoning(policy:AgentPolicy,profiles:readonly Profile[],r:Request,job:Spend,company:Spend):Decision{
++ try{
++ if(policy.mode==='manual'||!policy.enabledActions.includes('prepare_measurements'))return hold('policy');
++ if(!safe(r.inputTokens,1,10000000)||!safe(r.outputTokens,1,10000000)||!safe(r.attempts)||!safe(r.elapsedMs)||!['balanced','quality_first'].includes(r.mode)||!['inventory','interpret','investigate','independent_review'].includes(r.stage)||typeof r.unresolved!=='boolean'||typeof r.needsVision!=='boolean'||!Array.isArray(r.priorProfileIds)||!Array.isArray(r.priorProviderModels))return hold('invalid_request');
++ if(!r.unresolved&&r.stage==='investigate')return {state:'native',approval:false};
++ if(r.attempts>=policy.maxAttempts||r.elapsedMs>=policy.maxTaskMs)return hold('attempt_or_time_limit');
++ if(new Set(profiles.map(p=>p.registry.id)).size!==profiles.length)return hold('duplicate_profile');
++ const min=r.stage==='inventory'?1:r.stage==='interpret'?3:r.stage==='investigate'?3:3;
++ const candidates:{profile:Profile;reserveMicros:number}[]=[];
++ for(const p of profiles){const m=p.registry;
++  if(m.enabled!==true||m.exceptional!==false||m.structuredOutput!==true||!policy.modelIds.includes(m.id)||!p.qualifiedStages.includes(r.stage)||!m.validatedTasks.includes(r.stage==='inventory'?'classify':r.stage==='interpret'?'interpret_drawing':'reconcile')||(r.needsVision&&m.vision!==true)||r.priorProfileIds.includes(m.id)||!p.configVersion||!m.rateVersion||!m.evalVersion||!p.providerModel||!safe(p.qualityRank,1,100)||!Object.hasOwn(effortRank,p.effort)||effortRank[p.effort]<min)continue;
++  // Independent review needs a different underlying model, not just another alias/effort. Server registry binds canonical provider model IDs.
++  if(r.stage==='independent_review'&&(!r.priorProviderModels.length||r.priorProviderModels.includes(p.providerModel)))continue;
++  if(!safe(m.maxInputTokens,1)||!safe(m.maxOutputTokens,1)||r.inputTokens>m.maxInputTokens||r.outputTokens>m.maxOutputTokens||!safe(m.inputMicrosPerMillion,1,1000000000)||!safe(m.outputMicrosPerMillion,1,1000000000))continue;
++  const a=m.inputMicrosPerMillion*r.inputTokens,b=m.outputMicrosPerMillion*r.outputTokens;if(!safe(a)||!safe(b))continue;
++  const reserveMicros=Math.ceil(a/1e6)+Math.ceil(b/1e6);if(canReserve(policy,job,company,reserveMicros))candidates.push({profile:p,reserveMicros});
++ }
++ // Quality-first and investigation prefer measured rank, then price. Balanced uses least cost above the task floor.
++ const quality=r.mode==='quality_first'||r.stage==='investigate'||r.stage==='independent_review';
++ candidates.sort((a,b)=>(quality?b.profile.qualityRank-a.profile.qualityRank:0)||a.reserveMicros-b.reserveMicros||a.profile.registry.id.localeCompare(b.profile.registry.id));
++ const best=candidates[0];return best?{state:'route',...best,approval:false}:hold('no_qualified_affordable_profile');
++ }catch{return hold('invalid_registry_or_budget');}
++}
+--- a/app/components/takeoff/DimensionSourceReview.tsx
++++ b/app/components/takeoff/DimensionSourceReview.tsx
+@@ -3,6 +3,7 @@
+ import type {AssociationResult,AssociationRow} from '../../lib/takeoff/dimensionSourceAssociation';
+ import type {ReviewDocument} from '../../lib/takeoff/measurementReviewDisplay';
+ import {reviewReason} from '../../lib/takeoff/measurementReviewDisplay';
++import {describeMeasurementInvestigation} from '../../lib/takeoff/measurementInvestigation';
+ const actions:Record<string,string>={
+  dimension_label_inventory_mismatch:'Compare the reviewed label inventory against the original drawing; recover missing text or inspect unexpected text.',
+  unreadable_or_missing_dimension:'Inspect the raw dimension text and units; recover fragments from the original PDF or an independently verified crop.',
+@@ -25,7 +26,8 @@
+  * an independently authorized and raster-verified secondary view is loaded. */
+ export function DimensionSourceReview({result,review,expectedRevision,sourceUrl}:{result:AssociationResult;review:ReviewDocument;expectedRevision:string;sourceUrl:string|null}){
+  const [selected,setSelected]=useState<string|null>(null);
+- if(!associationMatchesReview(result,review,expectedRevision))return <p role="status">Dimension association source or revision could not be matched. Reload the exact original review source.</p>;
++ if(!associationMatchesReview(result,review,expectedRevision))return <section role="status"><p>Dimension association source or revision could not be matched. Reload the exact original review source. No measurement or overlay is displayed.</p>{result.revision===expectedRevision&&result.state==='held'&&<ul>{result.findings.map((f,i)=><li key={i}>{reviewReason(f.code)}</li>)}</ul>}</section>;
++ const investigation=describeMeasurementInvestigation(result);
+  const {sourceWidth:w,sourceHeight:h}=review.frame.scene;
+  const planRows=result.rows.filter(r=>r.sourceId===result.planId),active=planRows.find(r=>rowKey(r)===selected);
+  const points=active?[active.center,...(active.endpoints??[])]:[];
+@@ -37,7 +39,10 @@
+   <p>Original PDF labels, endpoint marks and independently registered physical stations. No quantity approval or calibration change. Roof scope and topology still require independent review.</p>
+   <button type="button" className="rounded border px-3 py-1" onClick={()=>setSelected(null)}>Fit original drawing</button>
+   {sourceUrl?<svg viewBox={view} className="block w-full" style={{maxHeight:420}} role="img" aria-label="Original plan with dimension source evidence"><image href={sourceUrl} width={w} height={h}/>{(active?[active]:planRows).map(r=>{const color=r.status==='associated'?'#0e7490':'#b91c1c';return <g key={rowKey(r)}>{r.endpoints&&<line x1={r.endpoints[0].x} y1={r.endpoints[0].y} x2={r.endpoints[1].x} y2={r.endpoints[1].y} stroke={color} strokeWidth={3} vectorEffect="non-scaling-stroke"/>}<circle cx={r.center.x} cy={r.center.y} r={Math.max(w,h)*.007} fill="none" stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke"/></g>;})}</svg>:<p>Original raster not verified; overlay withheld.</p>}
+-  <div className="overflow-x-auto"><table className="w-full text-left"><caption className="text-left font-semibold">Source dimensions — select a plan row to inspect its label and endpoints</caption><thead><tr><th>Source</th><th>Written text</th><th>Stations</th><th>Evidence / status</th></tr></thead><tbody>{result.rows.map(r=><tr key={rowKey(r)} className="border-t align-top"><td>{r.sourceId} / {r.zoneId}</td><td>{r.sourceId===result.planId?<button type="button" className="underline" onClick={()=>setSelected(rowKey(r))}>{r.raw}</button>:r.raw}</td><td>{r.dimension?`${r.dimension.axis}: ${r.dimension.from} → ${r.dimension.to}`:'Unresolved'}{r.dimension?.unitEvidence&&<p className="text-xs">{r.dimension.unitEvidence.raw}</p>}</td><td>{r.status}{r.reason&&<p>{actions[r.reason]??reviewReason(r.reason)}</p>}<details><summary>Evidence IDs</summary><p>{r.labelId}; spans: {r.segmentIds?.join(', ')??'—'}; marks: {r.witnessIds?.join(', ')??'—'}</p></details></td></tr>)}</tbody></table></div>
++  <div className="overflow-x-auto"><table className="w-full text-left"><caption className="text-left font-semibold">Source dimensions — select a plan row to inspect its label and endpoints</caption><thead><tr><th>Source</th><th>Written text</th><th>Stations</th><th>Evidence / status</th></tr></thead><tbody>{result.rows.map(r=><tr key={rowKey(r)} className="border-t align-top"><td>{r.sourceId} / {r.zoneId}</td><td>{r.sourceId===result.planId?<button type="button" className="underline" onClick={()=>setSelected(rowKey(r))}>{r.raw}</button>:r.raw}</td><td>{r.dimension?`${r.dimension.axis}: ${r.dimension.from} → ${r.dimension.to}`:'Unresolved'}{r.dimension?.unitEvidence&&<p className="text-xs">{r.dimension.unitEvidence.raw}</p>}</td><td>{r.status}{r.reason&&<p>{actions[r.reason]??reviewReason(r.reason)}</p>}<details><summary>Evidence IDs</summary><p>{r.labelId}; spans: {r.segmentIds?.join(', ')??'—'}; marks: {(r.assemblyWitnessIds??r.witnessIds)?.join(', ')??'—'}</p></details></td></tr>)}</tbody></table></div>
++  <div className="overflow-x-auto"><table className="w-full text-left"><caption className="text-left font-semibold">Physical quantity status — no quantity approval</caption><thead><tr><th>Quantity</th><th>Value</th><th>Evidence status</th></tr></thead><tbody>{investigation.quantities.map(q=><tr key={q.key}><td>{q.key.replaceAll('_',' ')}</td><td>{q.value===null?'—':`${q.value.toPrecision(6)} ${q.unit}`}</td><td>{q.state}: {q.reason}</td></tr>)}</tbody></table></div>
++  {investigation.dispositions.length>0&&<details><summary>Reviewed non-dimension labels</summary><ul>{investigation.dispositions.map(d=><li key={`${d.sourceId}:${d.id}`}>{d.sourceId}: {d.raw} — {d.reason} ({d.reviewRef})</li>)}</ul></details>}
++  {investigation.actions.length>0&&<details open><summary>Targeted investigation tasks (not yet executed by AI)</summary><ul>{investigation.actions.map((a,i)=><li key={i}>{a.sourceId??'Drawing package'} {a.labelId??''}: {a.question}</li>)}</ul></details>}
+   <p>Other source views are listed by source and zone. Their original raster must be independently verified before a graphical overlay is shown.</p>
+   {result.findings.length>0&&<ul className="list-disc pl-5">{result.findings.map((f,i)=><li key={i}>{[f.sourceId,f.zoneId,f.labelId].filter(Boolean).join(' / ')} {actions[f.code]??reviewReason(f.code)}</li>)}</ul>}
+   {result.geometry?.findings.filter(f=>f.code.includes('conflict')).map((f,i)=><p key={i}>{reviewReason(f.code)}: {f.ids.join(', ')} {f.residual===undefined?'':`— residual ${f.residual.toPrecision(5)}`}. The residual does not establish which dimension is wrong.</p>)}
+--- a/tests/convergence/r65b35-source-association.test.ts
++++ b/tests/convergence/r65b35-source-association.test.ts
+@@ -54,3 +54,30 @@
+ test('unresolved split label cannot be silently discarded',()=>{const f=fixture();f.plan.labels[0].text='3';f.plan.reg.zones[0].labels[0].raw='3';f.plan.labels.push({id:'fragment',text:'000',center:{x:204,y:96},direction:{x:1,y:0}});f.plan.reg.zones[0].labels.push({id:'fragment',raw:'000'});const r=run(f);assert.equal(r.state,'held');assert.equal(r.geometry,null);});
+ test('cannot insert dimensions into trusted topology template',()=>{const f=fixture();Object.assign(f.expected.topology,{dimensions:[]});held(f,'invalid_association_scope');});
+ test('conflicting chain flags all affected physical-axis rows rather than blaming one dimension',()=>{const f=fixture();f.section.labels[0].text='6.1 m';f.section.reg.zones[0].labels[0].raw='6.1 m';const r=run(f);assert.equal(r.state,'held');assert.equal(r.rows.filter(x=>x.status==='conflicting').length,3);assert.ok(r.rows.filter(x=>x.dimension?.axis==='y').every(x=>x.status==='associated'));assert.equal(r.geometry?.totals,null);});
++
++// Hardening regression tests: expected results for the review prototype.
++function probe(name:string,f:ReturnType<typeof fixture>,expectedState:"held"|"reconstructed",reason?:string){const r=run(f);assert.equal(r.state,expectedState);if(reason)assert.ok(r.findings.some(x=>x.code===reason));if(expectedState==="held")assert.equal(r.geometry?.totals??null,null);console.log('AUDIT '+JSON.stringify({name,state:r.state,geometry:r.geometry?.state,plan:r.geometry?.totals?.planM2,findings:r.findings.map(x=>x.code),geometryFindings:r.geometry?.findings.map(x=>x.code)}));}
++test('audit omit section in registry and captures but not geometry source list',()=>{const f=fixture();f.expected.registrations.pop();f.input.captures.pop();probe('omitted known section',f,'held','missing_registered_drawing_review');});
++test('audit omit width zone with contrary label',()=>{const f=fixture();f.dim(f.plan,'other','7 m',[100,350],[700,350]);probe('unreviewed contrary dimension',f,'held','unreviewed_numeric_label');});
++test('audit unrecognized conflicting note',()=>{const f=fixture();f.plan.labels.push({id:'units2',text:'DIMENSIONS IN CM',center:{x:400,y:700},direction:{x:1,y:0}});probe('alternative conflicting unit note',f,'held','unit_note_conflict_or_missing');});
++test('audit conflicting registration across zones in same view',()=>{const f=fixture();f.dim(f.section,'other','3 m',[220,300],[480,300]);f.section.reg.zones.push({id:'second',box:{x:200,y:280,width:300,height:40},registration:[{localAxis:'x',physicalAxis:'x',stations:[{id:'c',pixel:220},{id:'b',pixel:480}]}],labels:[{id:'other',raw:'3 m'}]});probe('same station c at 120 and 220',f,'held','inconsistent_view_station_registration');});
++test('audit common long extension marks',()=>{const f=fixture();const s=f.plan.segments[1];f.plan.segments[1]={...s,p2:{...s.p2,y:s.p2.y+35}};probe('long extension line',f,'reconstructed');});
++test('audit two strokes on a witness (arrowhead)',()=>{const f=fixture();f.plan.segments.push({id:'arrow-leg',p1:{x:100,y:100},p2:{x:110,y:106}});probe('arrowhead two legs',f,'held','ambiguous_endpoint_marks');});
++test('audit redundant unrelated annotation outside reviewed zone',()=>{const f=fixture();f.plan.labels.push({id:'room',text:'Kitchen',center:{x:400,y:500},direction:{x:1,y:0}});probe('ordinary annotation outside zone',f,'reconstructed');});
++test('audit ordinary annotation inside zone',()=>{const f=fixture();f.plan.labels.push({id:'note',text:'ROOF',center:{x:400,y:150},direction:{x:1,y:0}});probe('ordinary annotation inside zone',f,'held','dimension_label_inventory_mismatch');});
++
++test('audit bare numeric sheet reference is conservatively held pending classification',()=>{const f=fixture();f.plan.labels.push({id:'sheet-number',text:'12',center:{x:400,y:500},direction:{x:1,y:0}});probe('sheet number false hold',f,'held','unreviewed_numeric_label');});
++test('audit ordinary alternative wording of applicable note is recognized',()=>{const f=fixture();f.plan.labels.at(-1)!.text='Dimensions are in mm unless otherwise noted.';probe('alternative valid unit note',f,'reconstructed');});
++test('audit compatible repeated station mapping across different zones is allowed',()=>{const f=fixture();f.dim(f.section,'other','3 m',[120,300],[480,300]);f.section.reg.zones.push({id:'second',box:{x:100,y:280,width:400,height:40},registration:[{localAxis:'x',physicalAxis:'x',stations:[{id:'c',pixel:120},{id:'b',pixel:480}]}],labels:[{id:'other',raw:'3 m'}]});probe('compatible same-view registration',f,'reconstructed');});
++
++import {investigateMeasurement} from '../../app/lib/takeoff/measurementInvestigation';
++function sheet(f=fixture()){f.plan.labels.push({id:'sheet-number',text:'12',center:{x:400,y:500},direction:{x:1,y:0}});f.plan.reg.nonDimensionLabels=[{id:'sheet-number',raw:'12',reason:'Verified title block sheet number',reviewRef:'review-1'}];return f;}
++test('explicit reviewed sheet number disposition releases false hold and remains visible',()=>{const f=sheet(),r=investigateMeasurement(f.expected,f.input);assert.equal(r.result.state,'reconstructed');assert.equal(r.dispositions[0].raw,'12');assert.equal(r.quantities[0].value,30);assert.equal(r.quantities[1].state,'unestablished');assert.equal(r.quantityApproved,false);});
++test('stale reviewed non-dimension text holds',()=>{const f=sheet();f.plan.labels.at(-1)!.text='13';held(f,'invalid_non_dimension_disposition');});
++test('cannot disposition an explicit measurement as non-dimension',()=>{const f=fixture();f.dim(f.plan,'other','7 m',[100,350],[700,350]);f.plan.reg.nonDimensionLabels=[{id:'other',raw:'7 m',reason:'not relevant',reviewRef:'review-1'}];held(f,'invalid_non_dimension_disposition');});
++test('cannot disposition a registered dimension',()=>{const f=fixture();f.plan.reg.nonDimensionLabels=[{id:'left',raw:'3000',reason:'not relevant',reviewRef:'review-1'}];held(f,'invalid_non_dimension_disposition');});
++test('explicitly reviewed ordinary annotation inside zone does not block dimensions',()=>{const f=fixture();f.plan.labels.push({id:'note',text:'ROOF',center:{x:400,y:150},direction:{x:1,y:0}});f.plan.reg.nonDimensionLabels=[{id:'note',raw:'ROOF',reason:'Reviewed roof annotation',reviewRef:'review-1'}];assert.equal(run(f).state,'reconstructed');});
++test('conflict gives investigation task and no quantities',()=>{const f=fixture();f.section.labels[0].text='6.1 m';f.section.reg.zones[0].labels[0].raw='6.1 m';const r=investigateMeasurement(f.expected,f.input);assert.ok(r.quantities.every(q=>q.state==='held'&&q.value===null));assert.ok(r.actions.some(a=>a.task==='investigate'));});
++test('bounded long extension crossing endpoint is recovered with original segment identity',()=>{const f=fixture();const s=f.plan.segments[1];f.plan.segments[1]={...s,p2:{x:100,y:150}};const r=run(f);assert.equal(r.state,'reconstructed',JSON.stringify(r));assert.ok(r.rows[0].assemblyWitnessIds?.includes(s.id));});
++test('two symmetric arrow legs with common tip are retained as one witness assembly',()=>{const f=fixture();f.plan.segments.splice(1,1,{id:'arrow-a',p1:{x:100,y:100},p2:{x:110,y:106}},{id:'arrow-b',p1:{x:100,y:100},p2:{x:110,y:94}});const r=run(f);assert.equal(r.state,'reconstructed',JSON.stringify(r));assert.ok(r.rows[0].assemblyWitnessIds?.includes('arrow-a'));assert.ok(r.rows[0].assemblyWitnessIds?.includes('arrow-b'));});
++test('reviewed bare number with actual dimension assembly cannot be dismissed',()=>{const f=fixture();f.dim(f.plan,'other','7000',[100,350],[700,350]);f.plan.reg.nonDimensionLabels=[{id:'other',raw:'7000',reason:'misclassified',reviewRef:'review-1'}];held(f,'non_dimension_disposition_requires_investigation');});
+--- /dev/null
++++ b/tests/convergence/r65b351-reasoning.test.ts
+@@ -0,0 +1,26 @@
++import {test} from 'node:test';import assert from 'node:assert/strict';
++import {chooseMeasurementReasoning as choose,type Profile,type Request} from '../../app/lib/intelligence/policy/measurement-reasoning';
++import type {AgentPolicy} from '../../app/lib/intelligence/contracts/policy';
++const profile=(id:string,providerModel:string,effort:Profile['effort'],qualityRank:number,input:number,output:number):Profile=>({registry:{id,provider:'fixture',enabled:true,exceptional:false,structuredOutput:true,vision:true,maxInputTokens:100000,maxOutputTokens:30000,inputMicrosPerMillion:input,outputMicrosPerMillion:output,rateVersion:'fixture-rates',evalVersion:'fixture-eval',validatedTasks:['classify','interpret_drawing','reconcile']},providerModel,effort,qualityRank,configVersion:'v1',qualifiedStages:['inventory','interpret','investigate','independent_review']});
++const terra=profile('terra-low','terra','low',1,1000000,5000000),sol=profile('sol-high','sol','high',2,2000000,10000000),astra=profile('astra-xhigh','astra','xhigh',3,8000000,40000000);
++const profiles=[terra,sol,astra];const policy:AgentPolicy={companyId:'c',version:1,mode:'intelligent',enabledActions:['prepare_measurements'],modelIds:profiles.map(p=>p.registry.id),jobBudgetMicros:10000000,companyBudgetMicros:10000000,maxAttempts:4,maxTaskMs:100000};
++const req:Request={stage:'interpret',unresolved:true,needsVision:true,inputTokens:10000,outputTokens:10000,attempts:0,elapsedMs:0,priorProfileIds:[],priorProviderModels:[],mode:'balanced'};const spend={spentMicros:0,reservedMicros:0};
++const route=(r:Partial<Request>={},p:Partial<AgentPolicy>={},ps=profiles,j=spend,c=spend)=>choose({...policy,...p},ps,{...req,...r},j,c);
++const model=(r:ReturnType<typeof route>)=>r.state==='route'?r.profile.registry.id:r.state;
++test('routine inventory selects cheapest qualified profile',()=>assert.equal(model(route({stage:'inventory'})),'terra-low'));
++test('interpretation requires at least high effort',()=>assert.equal(model(route()),'sol-high'));
++test('quality first chooses stronger measured configuration',()=>assert.equal(model(route({mode:'quality_first'})),'astra-xhigh'));
++test('investigation prefers measured quality and excludes attempted profiles',()=>assert.equal(model(route({stage:'investigate',priorProfileIds:['astra-xhigh']})),'sol-high'));
++test('resolved investigation uses native path',()=>assert.equal(model(route({stage:'investigate',unresolved:false})),'native'));
++test('independent review requires distinct canonical model',()=>assert.equal(model(route({stage:'independent_review',priorProviderModels:['astra']})),'sol-high'));
++test('independent review cannot run without primary model identity',()=>assert.equal(model(route({stage:'independent_review'})),'hold'));
++test('independent review cannot substitute a new alias of same model',()=>assert.equal(model(route({stage:'independent_review',priorProviderModels:['sol','astra']})),'hold'));
++test('job budget cannot downgrade below quality floor',()=>assert.equal(model(route({}, {jobBudgetMicros:100000})),'hold'));
++test('company reservations are included',()=>assert.equal(model(route({}, {},profiles,spend,{spentMicros:0,reservedMicros:9950000})),'hold'));
++test('reserve includes upper bound output reasoning tokens',()=>{const r=route();assert.equal(r.state,'route');if(r.state==='route')assert.equal(r.reserveMicros,120000);});
++test('disabled or unqualified configuration not selected',()=>assert.equal(model(route({}, {},[terra,{...sol,qualifiedStages:[]},{...astra,registry:{...astra.registry,enabled:false}}])),'hold'));
++test('vision capability enforced',()=>assert.equal(model(route({}, {},[terra,{...sol,registry:{...sol.registry,vision:false}}])),'hold'));
++test('manual and disabled action prohibit calls',()=>{assert.equal(model(route({}, {mode:'manual'})),'hold');assert.equal(model(route({}, {enabledActions:[]})),'hold');});
++test('attempt and elapsed caps enforced',()=>{assert.equal(model(route({attempts:4})),'hold');assert.equal(model(route({elapsedMs:100000})),'hold');});
++test('invalid budget and duplicate config fail closed',()=>{assert.equal(model(route({}, {},[sol,sol])),'hold');assert.equal(model(route({}, {},profiles,{spentMicros:-1,reservedMicros:0})),'hold');});
++test('no context overflow or nonfinite token budget',()=>{assert.equal(model(route({inputTokens:100001})),'hold');assert.equal(model(route({outputTokens:Infinity})),'hold');});

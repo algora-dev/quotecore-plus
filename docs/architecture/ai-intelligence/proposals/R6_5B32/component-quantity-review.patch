@@ -1,0 +1,400 @@
+--- /dev/null
++++ b/app/lib/takeoff/componentCompleteness.ts
+@@ -0,0 +1,72 @@
++/** Read-only independent plan-line verification. No semantic inference, pitch
++ * inference, repair, pricing, or write authority. A trusted adapter must bind
++ * source segment IDs and physical levels independently of the scan. */
++import type {Point} from './calibrationTypes';
++import type {PlanEvidence,PlanSource} from './planEvidence';
++import type {ReviewFrame,ReviewShape} from './measurementReview';
++import {ALL_SEMANTIC_KEYS,type SemanticKey} from './aiComponentRegistry';
++export type ComponentKind=Exclude<SemanticKey,'uncertain'>;
++export type ComponentIssue='missing'|'extra'|'duplicate'|'classification'|'unclassified';
++export type ComponentRegion={issue:ComponentIssue;layerId:string;kind:SemanticKey;sourceId:string;points:[Point,Point];lengthPx:number;otherKinds?:SemanticKey[]};
++export type BoundComponentEvidence={frame:ReviewFrame;revision:string;expectedPlan:PlanSource;plan:PlanEvidence;layers:{id:string;completeKinds:ComponentKind[]}[];references:{segmentId:string;layerId:string;kind:ComponentKind}[];scanLayers:{shapeId:string;layerId:string}[]};
++export type ComponentMetrics={layerId:string;kind:ComponentKind;complete:boolean;referencePx:number;scanSummedPx:number;matchedReferencePx:number;missingPx:number;extraPx:number|null;duplicateExcessPx:number};
++export type ComponentCompleteness={state:'unavailable';reason:string;writeAuthorized:false}|{state:'compared';status:'discrepancies'|'agreement_with_evidence'|'partial_evidence';metrics:ComponentMetrics[];regions:ComponentRegion[];writeAuthorized:false};
++const KINDS=ALL_SEMANTIC_KEYS.filter((k):k is ComponentKind=>k!=='uncertain');
++const hold=(reason:string):ComponentCompleteness=>({state:'unavailable',reason,writeAuthorized:false});
++const id=(x:unknown):x is string=>typeof x==='string'&&x.length>0&&x.length<=256;
++const EPS=1e-7; // numerical equality only, not a measurement acceptance tolerance
++const MAX_LINES=512,MAX_REGIONS=4096;
++type Line={id:string;layerId:string;kind:SemanticKey;a:Point;b:Point;len:number};
++type Span=[number,number];
++const line=(id:string,layerId:string,kind:SemanticKey,a:Point,b:Point):Line=>({id,layerId,kind,a,b,len:Math.hypot(b.x-a.x,b.y-a.y)});
++const on=(l:Line,t:number):Point=>({x:l.a.x+(l.b.x-l.a.x)*t/l.len,y:l.a.y+(l.b.y-l.a.y)*t/l.len});
++/** Positive-length intersection of collinear supports. Crossings/touches are
++ * not duplicates. Reversed and split segments are represented as intervals. */
++function overlap(a:Line,b:Line):Span|null{
++ if(a.layerId!==b.layerId)return null;
++ const ux=(a.b.x-a.a.x)/a.len,uy=(a.b.y-a.a.y)/a.len;
++ const rel=(p:Point)=>({along:(p.x-a.a.x)*ux+(p.y-a.a.y)*uy,off:(p.x-a.a.x)*uy-(p.y-a.a.y)*ux});
++ const p=rel(b.a),q=rel(b.b);if(Math.abs(p.off)>EPS||Math.abs(q.off)>EPS)return null;
++ const lo=Math.max(0,Math.min(p.along,q.along)),hi=Math.min(a.len,Math.max(p.along,q.along));return hi-lo>EPS?[lo,hi]:null;
++}
++function union(spans:Span[]):Span[]{const out:Span[]=[];for(const [a,b] of spans.sort((a,b)=>a[0]-b[0]||a[1]-b[1])){const last=out.at(-1);if(last&&a<=last[1]+EPS)last[1]=Math.max(last[1],b);else out.push([a,b]);}return out;}
++const covered=(a:Line,others:Line[])=>union(others.flatMap(b=>{const x=overlap(a,b);return x?[x]:[];}));
++const length=(s:Span[])=>s.reduce((n,[a,b])=>n+b-a,0);
++function gaps(len:number,spans:Span[]):Span[]{const result:Span[]=[];let t=0;for(const [a,b] of spans){if(a-t>EPS)result.push([t,a]);t=b;}if(len-t>EPS)result.push([t,len]);return result;}
++function sameFrame(a:ReviewFrame,b:ReviewFrame):boolean{if(!b?.scene)return false;const s=a.scene,t=b.scene;return a.quoteId===b.quoteId&&a.viewId===b.viewId&&a.rasterSha256===b.rasterSha256&&a.calibrationRevision===b.calibrationRevision&&a.scanRevision===b.scanRevision&&a.componentEvidenceRevision===b.componentEvidenceRevision&&s.pageId===t.pageId&&s.imageRevision===t.imageRevision&&s.frameKey===t.frameKey&&s.sourceWidth===t.sourceWidth&&s.sourceHeight===t.sourceHeight;}
++function sourceMatches(f:ReviewFrame,a:PlanSource,b:PlanEvidence){const s=a?.identity,t=b?.identity,v=a?.view,w=b?.view;return !!s&&!!t&&!!v&&!!w&&/^[a-f0-9]{64}$/.test(s.documentHash)&&Number.isSafeInteger(s.pageIndex)&&s.pageIndex>=0&&s.documentHash===t.documentHash&&s.pageIndex===t.pageIndex&&s.pageId===t.pageId&&s.pageId===f.scene.pageId&&s.imageRevision===t.imageRevision&&s.imageRevision===f.scene.imageRevision&&s.viewId===t.viewId&&s.viewId===f.viewId&&a.sourceWidth===b.sourceWidth&&a.sourceWidth===f.scene.sourceWidth&&a.sourceHeight===b.sourceHeight&&a.sourceHeight===f.scene.sourceHeight&&['x','y','width','height'].every(k=>Number.isFinite(v[k as keyof typeof v])&&v[k as keyof typeof v]===w[k as keyof typeof w])&&v.x>=0&&v.y>=0&&v.width>0&&v.height>0&&v.x+v.width<=a.sourceWidth&&v.y+v.height<=a.sourceHeight;}
++export function compareComponentLines(frame:ReviewFrame,shapes:ReviewShape[],e:BoundComponentEvidence|undefined):ComponentCompleteness{
++ if(!e)return hold('independent_component_evidence_unavailable');
++ if(!id(frame.componentEvidenceRevision)||e.revision!==frame.componentEvidenceRevision||!sameFrame(frame,e.frame)||!sourceMatches(frame,e.expectedPlan,e.plan))return hold('stale_component_evidence');
++ if(e.plan.complete!==true||!Array.isArray(e.plan.segments)||e.plan.segments.length>5000||!Array.isArray(e.layers)||!e.layers.length||e.layers.length>32||!Array.isArray(e.references)||e.references.length>MAX_LINES||!Array.isArray(e.scanLayers)||!Array.isArray(shapes)||shapes.length>MAX_LINES)return hold('component_evidence_budget_or_missing');
++ const layers=new Map<string,Set<ComponentKind>>();for(const l of e.layers){if(!l||!id(l.id)||layers.has(l.id)||!Array.isArray(l.completeKinds)||l.completeKinds.some(k=>!KINDS.includes(k))||new Set(l.completeKinds).size!==l.completeKinds.length)return hold('invalid_component_layer_scope');layers.set(l.id,new Set(l.completeKinds));}
++ const v=e.expectedPlan.view;
++ const inside=(p:Point)=>!!p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=v.x-EPS&&p.y>=v.y-EPS&&p.x<=v.x+v.width+EPS&&p.y<=v.y+v.height+EPS;
++ const source=new Map<string,PlanEvidence['segments'][number]>();for(const s of e.plan.segments){if(!s||!id(s.id)||source.has(s.id))return hold('invalid_component_source_segments');source.set(s.id,s);}
++ const refs:Line[]=[],actual:Line[]=[],used=new Set<string>();
++ for(const r of e.references){const s=r&&source.get(r.segmentId);if(!s||used.has(r.segmentId)||!layers.has(r.layerId)||!KINDS.includes(r.kind)||!inside(s.p1)||!inside(s.p2))return hold('invalid_component_reference_binding');const l=line(s.id,r.layerId,r.kind,s.p1,s.p2);if(l.len<=EPS)return hold('invalid_component_reference_geometry');used.add(s.id);refs.push(l);}
++ // Same-class independent overlapping evidence is ambiguous, not a quantity.
++ for(let i=0;i<refs.length;i++)if(refs.slice(0,i).some(b=>b.kind===refs[i].kind&&overlap(refs[i],b)))return hold('overlapping_component_reference_evidence');
++ const assignment=new Map<string,string>();for(const a of e.scanLayers){if(!a||!id(a.shapeId)||assignment.has(a.shapeId)||!layers.has(a.layerId))return hold('invalid_scan_layer_assignment');assignment.set(a.shapeId,a.layerId);}
++ const ids=new Set<string>();for(const s of shapes){if(!s)return hold('invalid_scan_component');if(s.kind==='outline')continue;const layer=assignment.get(s.id);if(!id(s.id)||ids.has(s.id)||!layer||!ALL_SEMANTIC_KEYS.includes(s.kind)||(!Array.isArray(s.issues)||s.issues.some(x=>x!=='unclassified line'))||!Array.isArray(s.points)||s.points.length<2||!Array.from(s.points).every(inside))return hold('unbound_or_invalid_scan_component');ids.add(s.id);for(let i=1;i<s.points.length;i++){const l=line(s.id,layer,s.kind,s.points[i-1],s.points[i]);if(l.len<=EPS||refs.length+actual.length>=MAX_LINES)return hold('invalid_or_excessive_scan_components');actual.push(l);}}
++ if(ids.size!==assignment.size)return hold('unknown_scan_layer_assignment');
++ if(!refs.length&&![...layers.values()].some(s=>s.size))return hold('no_independent_component_reference');
++ const regions:ComponentRegion[]=[],metrics:ComponentMetrics[]=[];let budgetExceeded=false;
++ const emit=(l:Line,spans:Span[],issue:ComponentIssue,otherKinds?:SemanticKey[])=>{for(const [a,b] of spans){if(regions.length>=MAX_REGIONS){budgetExceeded=true;return;}regions.push({issue,layerId:l.layerId,kind:l.kind,sourceId:l.id,points:[on(l,a),on(l,b)],lengthPx:b-a,...(otherKinds?{otherKinds}:{})});}};
++ for(const a of actual.filter(a=>a.kind==='uncertain'))emit(a,[[0,a.len]],'unclassified');
++ for(const [layerId,completeKinds] of layers)for(const kind of KINDS){
++  const r=refs.filter(x=>x.layerId===layerId&&x.kind===kind),s=actual.filter(x=>x.layerId===layerId&&x.kind===kind),complete=completeKinds.has(kind);
++  const m:ComponentMetrics={layerId,kind,complete,referencePx:0,scanSummedPx:0,matchedReferencePx:0,missingPx:0,extraPx:complete?0:null,duplicateExcessPx:0};
++  for(const a of r){const spans=covered(a,s),missing=gaps(a.len,spans);m.referencePx+=a.len;m.matchedReferencePx+=length(spans);m.missingPx+=length(missing);emit(a,missing,'missing');}
++  for(let i=0;i<s.length;i++){const a=s[i],dupes=covered(a,s.slice(0,i)),outside=gaps(a.len,covered(a,r));m.scanSummedPx+=a.len;m.duplicateExcessPx+=length(dupes);emit(a,dupes,'duplicate');if(complete){const uniqueOutside=gaps(a.len,union([...covered(a,r),...dupes]));m.extraPx!+=length(uniqueOutside);emit(a,uniqueOutside,'extra');}
++   // A geometrically coincident wrong class is a review clue, not proof of
++   // mutual exclusivity (some installed products legitimately share an edge).
++   for(const other of KINDS.filter(k=>k!==kind)){const spans=covered(a,refs.filter(b=>b.kind===other));const unmatched=outside.flatMap(([lo,hi])=>spans.flatMap(([x,y])=>Math.min(hi,y)-Math.max(lo,x)>EPS?[[Math.max(lo,x),Math.min(hi,y)] as Span]:[]));emit(a,unmatched,'classification',[other]);}
++  }
++  if(Math.abs(m.referencePx-m.matchedReferencePx-m.missingPx)>EPS*Math.max(1,r.length))return hold('component_length_reconciliation_failed');
++  if(complete&&Math.abs(m.scanSummedPx-m.duplicateExcessPx-m.matchedReferencePx-m.extraPx!)>EPS*Math.max(1,r.length+s.length))return hold('component_length_reconciliation_failed');
++  if(budgetExceeded)return hold('component_comparison_budget_exceeded');
++  metrics.push(m);
++ }
++ return {state:'compared',status:regions.length?'discrepancies':metrics.every(m=>m.complete)?'agreement_with_evidence':'partial_evidence',metrics,regions,writeAuthorized:false};
++}
+--- /dev/null
++++ b/app/lib/takeoff/faceQuantityReview.ts
+@@ -0,0 +1,43 @@
++/** Candidate geometry quantities for one reviewed planar face. Reuse the native
++ * cut-plan surface transform; never infer pitch or apply a fixed hip factor.
++ * These are conditional gross face and per-face boundary quantities, not a
++ * whole-roof total, opening deduction, shared-edge total, material schedule,
++ * or approved commercial measurement. The authorized loader must supply all
++ * revision and pitch evidence, not the assistant. */
++import {frameFor,sceneToSurface} from './offcuts/core/material';
++import {directionApproved} from './offcuts/core/directions';
++import {canonicalFingerprint,validateRing} from './offcuts/core/math';
++import type {RoofFace,RoofInput} from './offcuts/core/types';
++import {polygonArea,verticesDistinct,findSelfIntersection} from './precision/precisionGeometry';
++import {isPointInRaster} from './calibrationCoordinates';
++import type {MeasurementReview} from './measurementReview';
++export type FaceQuantityBinding={sourceRevision:string;faceRevision:string;pitchEvidenceRevision:string;pitchDeg:number;areaScopeId:string|null;calibrationRevision:string;scanRevision:string;viewId:string};
++export function faceQuantityRevision(face:RoofFace):string{
++ // Native change detector only, not authentication. Pitch changes must also
++ // invalidate this quantity even though directionApproval is unchanged.
++ return canonicalFingerprint([face.id,face.polygon,face.flow,face.pitchDeg,face.directionApproval,face.confirmed]);
++}
++type Result={state:'held';reason:string;writeAuthorized:false}|{state:'candidate';faceId:string;sourceRevision:string;faceRevision:string;pitchEvidenceRevision:string;pitchDeg:number;planAreaM2:number;surfaceAreaM2:number;edges:{index:number;planM:number;surfaceM:number}[];calibrationSensitivityPct:{linear:number;area:number};writeAuthorized:false;wholeRoofComplete:false};
++const held=(reason:string):Result=>({state:'held',reason,writeAuthorized:false});
++export function measureReviewedFaceGeometry(review:MeasurementReview,roof:RoofInput,face:RoofFace,binding:FaceQuantityBinding):Result{
++ if(review.state!=='review')return held('current_measurement_review_required');
++ const f=review.frame,c=review.calibration,s=f.scene;
++ if(c.mode!=='saved'||c.status!=='within_assumed_limits'||!c.bounds||!c.scale||!['meters','feet'].includes(c.unit??'')||!Number.isFinite(c.scale)||c.scale<=0||![c.bounds.linear,c.bounds.area].every(x=>Number.isFinite(x)&&x>=0))return held('saved_scale_accuracy_not_established');
++ if(!roof||!face||!binding||roof.quoteId!==f.quoteId||roof.pageId!==s.pageId||roof.imageRevision!==s.imageRevision||roof.sceneWidth!==s.sceneWidth||roof.sceneHeight!==s.sceneHeight||!binding.sourceRevision||roof.sourceRevision!==binding.sourceRevision||roof.areaScopeId!==binding.areaScopeId||!f.calibrationRevision||!f.scanRevision||binding.calibrationRevision!==f.calibrationRevision||binding.scanRevision!==f.scanRevision||binding.viewId!==f.viewId)return held('stale_face_source');
++ const mm=c.scale*(c.unit==='meters'?1000:304.8);
++ if(!roof.calibrationConfirmed||!Number.isFinite(roof.mmPerSceneUnit)||Math.abs(roof.mmPerSceneUnit-mm)>Math.max(1e-9,mm*1e-10))return held('native_face_calibration_mismatch');
++ if(typeof binding.pitchEvidenceRevision!=='string'||!binding.pitchEvidenceRevision||typeof face.pitchDeg!=='number'||!Number.isFinite(face.pitchDeg)||face.pitchDeg<0||face.pitchDeg>=90||binding.pitchDeg!==face.pitchDeg)return held('current_independent_pitch_evidence_required');
++ if(!Array.isArray(face.polygon)||face.polygon.length<3||face.polygon.length>256||!Array.from(face.polygon).every(p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&isPointInRaster(p,s.sceneWidth,s.sceneHeight)))return held('invalid_face_geometry');
++ if(binding.faceRevision!==faceQuantityRevision(face))return held('stale_face_geometry_or_pitch');
++ const verts=face.polygon.map((point,i)=>({id:String(i),point}));
++ if(!verticesDistinct(verts)||findSelfIntersection(verts)||validateRing(face.polygon)||!directionApproved(face))return held('reviewed_face_and_direction_required');
++ try{
++  const native=frameFor(face,roof),surface=face.polygon.map(p=>sceneToSurface(p,native));
++  const planAreaM2=polygonArea(verts)*mm**2/1e6,surfaceAreaM2=polygonArea(surface.map((point,i)=>({id:String(i),point})))/1e6;
++  const expected=planAreaM2/native.pitchCos;
++  if(!Number.isFinite(planAreaM2)||planAreaM2<=0||!Number.isFinite(surfaceAreaM2)||Math.abs(surfaceAreaM2-expected)>Math.max(1e-9,expected*1e-9))return held('face_area_reconciliation_failed');
++  const edges=face.polygon.map((p,i)=>{const j=(i+1)%face.polygon.length,q=face.polygon[j],a=surface[i],b=surface[j];return {index:i,planM:Math.hypot(q.x-p.x,q.y-p.y)*mm/1000,surfaceM:Math.hypot(b.x-a.x,b.y-a.y)/1000};});
++  if(edges.some(e=>!Number.isFinite(e.surfaceM)||!Number.isFinite(e.planM)||e.planM<=0||e.surfaceM+1e-9<e.planM))return held('face_length_reconciliation_failed');
++  return {state:'candidate',faceId:face.id,sourceRevision:binding.sourceRevision,faceRevision:binding.faceRevision,pitchEvidenceRevision:binding.pitchEvidenceRevision,pitchDeg:face.pitchDeg,planAreaM2,surfaceAreaM2,edges,calibrationSensitivityPct:{...c.bounds},writeAuthorized:false,wholeRoofComplete:false};
++ }catch{return held('native_face_projection_failed');}
++}
+--- a/app/lib/takeoff/measurementReview.ts
++++ b/app/lib/takeoff/measurementReview.ts
+@@ -9,20 +9,21 @@
+ import {findSelfIntersection,polygonArea,verticesDistinct} from './precision/precisionGeometry';
+ import {ALL_SEMANTIC_KEYS,AI_COMPONENT_REGISTRY,type SemanticKey} from './aiComponentRegistry';
+ import {compareGeometryCoverage,type BoundGeometryEvidence,type GeometryCompleteness} from './geometryCompleteness';
++import {compareComponentLines,type BoundComponentEvidence,type ComponentCompleteness,type ComponentIssue} from './componentCompleteness';
+ import type {AiScanData} from './applyAiResults';
+ import type {CalibrationImageDescriptor,Point,WorkingUnit} from './calibrationTypes';
+-export type ReviewFrame={quoteId:string;viewId:string;scene:CalibrationImageDescriptor;rasterSha256:string;calibrationRevision:string|null;scanRevision:string|null;geometryEvidenceRevision?:string|null};
++export type ReviewFrame={quoteId:string;viewId:string;scene:CalibrationImageDescriptor;rasterSha256:string;calibrationRevision:string|null;scanRevision:string|null;geometryEvidenceRevision?:string|null;componentEvidenceRevision?:string|null};
+ export type BoundCalibration={frame:ReviewFrame;kind:'saved';metadata:unknown;policy?:RecoveryPolicy}|{frame:ReviewFrame;kind:'proposal';expectedPlan:PlanSource;evidence:PlanEvidence;policy:RecoveryPolicy};
+ export type BoundScan={frame:ReviewFrame;stage:'scan_outline'|'scan_classified'|'current_geometry';coordinateSpace:'native_scene'|'scan_canvas';canvas?:{width:number;height:number};data:Pick<AiScanData,'roof_areas'|'components'>};
+ export type ReviewReference={id:string;number:number;role:'used'|'proposed'|'alternative'|'unresolved';origin:string;label:string|null;distance:number;unit:string;sceneSpan:number;scale:number|null;sourceP1:Point;sourceP2:Point;sourceLabelCenter?:Point;scaleInterval?:{lo:number;hi:number};endpointWitnessIds?:readonly [string,string];segmentIds?:readonly string[];};
+ export type ReviewShape={id:string;label:string;kind:'outline'|SemanticKey;points:Point[];issues:string[]};
+ export type ReviewCalibration={status:'within_assumed_limits'|'needs_review'|'unknown'|'unavailable';mode:'saved'|'proposal'|null;reason:string;scale:number|null;unit:WorkingUnit|null;spreadPct:number|null;referenceRows:ReviewReference[];bounds:{linear:number;area:number}|null;policy:RecoveryPolicy|null;diagnostics:string[]};
+-export type MeasurementReview={state:'review';frame:ReviewFrame;calibration:ReviewCalibration;scan:{stage:BoundScan['stage']|null;shapes:ReviewShape[];issues:string[]};completeness:GeometryCompleteness;writeAuthorized:false}|{state:'held';reason:string;writeAuthorized:false};
++export type MeasurementReview={state:'review';frame:ReviewFrame;calibration:ReviewCalibration;scan:{stage:BoundScan['stage']|null;shapes:ReviewShape[];issues:string[]};completeness:GeometryCompleteness;components?:ComponentCompleteness;writeAuthorized:false}|{state:'held';reason:string;writeAuthorized:false};
+ const validId=(x:unknown):x is string=>typeof x==='string'&&x.length>0&&x.length<=256;
+ const digest=(x:unknown)=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+ const eqNum=(a:number,b:number)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=1e-6;
+ function validFrame(f:ReviewFrame):boolean{
+- if(!f||!validId(f.quoteId)||!validId(f.viewId)||!digest(f.rasterSha256)||![f.calibrationRevision,f.scanRevision,f.geometryEvidenceRevision??null].every(x=>x===null||validId(x)))return false;
++ if(!f||!validId(f.quoteId)||!validId(f.viewId)||!digest(f.rasterSha256)||![f.calibrationRevision,f.scanRevision,f.geometryEvidenceRevision??null,f.componentEvidenceRevision??null].every(x=>x===null||validId(x)))return false;
+  const s=f.scene;if(!s||!validId(s.pageId)||!validId(s.imageRevision)||!validId(s.frameKey)||s.coordinateFrame!=='takeoff-scene-v1'||s.geometryVersion!==1||![s.sourceWidth,s.sourceHeight].every(x=>Number.isSafeInteger(x)&&x>0&&x<=20000)||s.sourceWidth*s.sourceHeight>100_000_000)return false;
+  const native=buildSourceToScene(s.sourceWidth,s.sourceHeight);
+  return eqNum(s.sceneWidth,native.sceneWidth)&&eqNum(s.sceneHeight,native.sceneHeight)&&Array.isArray(s.sourceToScene)&&s.sourceToScene.length===6&&s.sourceToScene.every((v,i)=>eqNum(v,native.transform[i]));
+@@ -115,11 +116,11 @@
+  if(input.stage==='scan_outline'){issues.push('Outline stage only; components have not been verified');if(shapes.some(s=>s.kind!=='outline'))issues.push('Unexpected component data in outline-only stage');}
+  return {stage:input.stage,shapes,issues};
+ }
+-export function buildMeasurementReview(frame:ReviewFrame,input:{calibration?:BoundCalibration;scan?:BoundScan;geometryEvidence?:BoundGeometryEvidence}):MeasurementReview{
++export function buildMeasurementReview(frame:ReviewFrame,input:{calibration?:BoundCalibration;scan?:BoundScan;geometryEvidence?:BoundGeometryEvidence;componentEvidence?:BoundComponentEvidence}):MeasurementReview{
+  if(!validFrame(frame))return {state:'held',reason:'invalid_review_frame',writeAuthorized:false};
+  const projected=scan(frame,input.scan);
+  const completeness:GeometryCompleteness=!projected.stage||projected.issues.some(x=>x.includes('not drawn'))?{state:'unavailable',reason:'scan_evidence_missing_or_invalid',writeAuthorized:false}:compareGeometryCoverage(frame,projected.shapes.filter(s=>s.kind==='outline'),input.geometryEvidence);
+- return {state:'review',frame:{...frame,scene:{...frame.scene,sourceToScene:[...frame.scene.sourceToScene]}},calibration:calibration(frame,input.calibration),scan:projected,completeness,writeAuthorized:false};
++ return {state:'review',frame:{...frame,scene:{...frame.scene,sourceToScene:[...frame.scene.sourceToScene]}},calibration:calibration(frame,input.calibration),scan:projected,completeness,components:!projected.stage||projected.stage==='scan_outline'||projected.issues.some(x=>x.includes('not drawn'))?{state:'unavailable',reason:'classified_scan_required',writeAuthorized:false}:compareComponentLines(frame,projected.shapes,input.componentEvidence),writeAuthorized:false};
+ }
+ /** Zoom both original and marked views to precisely the same source extent. */
+ export function referenceReviewBox(review:Extract<MeasurementReview,{state:'review'}>,id:string|null):Box{
+@@ -145,3 +146,16 @@
+  const area=areaPx2*(review.frame.scene.sourceToScene[0]*c.scale)**2;
+  return Number.isFinite(area)?{area,unit:c.unit==='meters'?'m²':'ft²',sensitivityPct:c.bounds.area}:null;
+ }
++
++/** Focus on component discrepancy in the original source coordinate system. */
++export function componentReviewBox(review:Extract<MeasurementReview,{state:'review'}>,issue:ComponentIssue|null):Box{
++ const {sourceWidth:w,sourceHeight:h}=review.frame.scene;const c=review.components;
++ if(!issue||c?.state!=='compared')return {x:0,y:0,width:w,height:h};
++ const points=c.regions.filter(r=>r.issue===issue).flatMap(r=>r.points);if(!points.length)return {x:0,y:0,width:w,height:h};
++ const x0=Math.min(...points.map(p=>p.x)),y0=Math.min(...points.map(p=>p.y)),x1=Math.max(...points.map(p=>p.x)),y1=Math.max(...points.map(p=>p.y));const pad=Math.max(24,.12*Math.max(x1-x0,y1-y0)),x=Math.max(0,x0-pad),y=Math.max(0,y0-pad);return {x,y,width:Math.min(w,x1+pad)-x,height:Math.min(h,y1+pad)-y};
++}
++/** Projected plan length only. A hip/valley/roof-slope actual length requires separate 3D evidence. */
++export function conditionalComponentLength(review:Extract<MeasurementReview,{state:'review'}>,px:number):{length:number;unit:'m'|'ft';sensitivityPct:number}|null{
++ const c=review.calibration;if(c.mode!=='saved'||c.status!=='within_assumed_limits'||!c.bounds||!c.unit||!c.scale||!Number.isFinite(px)||px<0)return null;
++ const length=px*review.frame.scene.sourceToScene[0]*c.scale;return Number.isFinite(length)?{length,unit:c.unit==='meters'?'m':'ft',sensitivityPct:c.bounds.linear}:null;
++}
+--- a/app/lib/takeoff/measurementReviewDisplay.ts
++++ b/app/lib/takeoff/measurementReviewDisplay.ts
+@@ -3,7 +3,7 @@
+ import {AI_COMPONENT_REGISTRY} from './aiComponentRegistry';
+ import type {MeasurementReview} from './measurementReview';
+ export type ReviewDocument=Extract<MeasurementReview,{state:'review'}>;
+-export type ReviewLayer='calibration'|'geometry'|'all'|'discrepancies';
++export type ReviewLayer='calibration'|'geometry'|'all'|'discrepancies'|'components';
+ export const REVIEW_STATUS_COPY={within_assumed_limits:'Meets assumed scale limits — verify source',needs_review:'Needs review',unknown:'Accuracy not established',unavailable:'Calibration unavailable'} as const;
+ const reasons:Record<string,string>={saved_cache_conflict:'Stored scale caches disagree with the native recomputation. Displayed scale is recomputed from references; confirm before using quantities.',no_calibration_evidence:'No calibration evidence was supplied.',stale_calibration_or_source:'Calibration belongs to another source or revision.',candidate_requires_review:'Candidate references only — not applied to measurements.',saved_scale_meets_assumed_limits:'Saved calibration meets the supplied sensitivity limits.',accuracy_not_established:'No applicable, verified uncertainty assumptions were supplied.',conflicting_saved_references:'Saved references disagree.',inconsistent_scale_intervals:'Reference scales conflict under the supplied assumptions.',independent_direction_not_established:'Independent directional evidence is missing.',accuracy_budget_exceeded:'Scale sensitivity exceeds the required quantity limits.',invalid_reference_interval:'Reference span is too short or uncertainty is invalid.',ambiguous_dimension_associations:'Several dimension associations are plausible.',insufficient_references:'Find additional independent dimension references.',no_independent_direction_pair:'Find a reference in another direction.',unresolved_dimension_associations:'Inspect unresolved written dimensions.'};
+ export function reviewReason(code:string):string{return reasons[code]??code.replace(/_/g,' ');}
+@@ -28,6 +28,9 @@
+    for(const region of comparison.regions){const pts=region.points.map(p=>`${p.x},${p.y}`).join(' ');out.push(`<polygon points="${pts}" fill="${region.role==='opening'?colours.opening:'none'}" fill-opacity=".22" stroke="${region.role==='opening'?colours.opening:'#b45309'}" stroke-width="${stroke}" stroke-dasharray="${stroke*4} ${stroke*2}"/>`);}
+   }
+  }
++ if(layer==='components'||layer==='all'){
++  const c=review.components;if(c?.state==='compared')for(const r of c.regions){const [a,b]=r.points,colours={missing:'#f59e0b',extra:'#dc2626',duplicate:'#9333ea',classification:'#0891b2',unclassified:'#ec4899'};out.push(`<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${colours[r.issue]}" stroke-width="${stroke*3}" stroke-dasharray="${stroke*4} ${stroke*2}" stroke-linecap="round"/>`);}
++ }
+  if(layer==='calibration'||layer==='all')for(const r of review.calibration.referenceRows){
+   const focus=selectedId===r.id,c=r.role==='used'||r.role==='proposed'?'#087f8c':'#b45309',a=r.sourceP1,b=r.sourceP2;
+   const sw=stroke*(focus?2.5:1.5),mid={x:(a.x+b.x)/2,y:(a.y+b.y)/2};
+--- a/app/components/takeoff/MeasurementEvidenceReview.tsx
++++ b/app/components/takeoff/MeasurementEvidenceReview.tsx
+@@ -1,6 +1,7 @@
+ 'use client';
+ import {useEffect,useMemo,useState} from 'react';
+-import {referenceReviewBox,coverageReviewBox,conditionalCoverageArea,type MeasurementReview} from '../../lib/takeoff/measurementReview';
++import {referenceReviewBox,coverageReviewBox,conditionalCoverageArea,componentReviewBox,conditionalComponentLength,type MeasurementReview} from '../../lib/takeoff/measurementReview';
++import type {ComponentIssue} from '../../lib/takeoff/componentCompleteness';
+ import type {CoverageKind} from '../../lib/takeoff/geometryCompleteness';
+ import {renderMeasurementReviewOverlay,reviewReason,REVIEW_STATUS_COPY,verifyReviewRasterBytes,type ReviewLayer,type ReviewDocument} from '../../lib/takeoff/measurementReviewDisplay';
+ /** Mount inside existing takeoff/assistant review surface. Source blob must be
+@@ -8,12 +9,12 @@
+  * Read only; corrections use existing calibration and precision edit workflows. */
+ export function MeasurementEvidenceReview({review,sourceBlob}:{review:MeasurementReview;sourceBlob:Blob|null}){
+  if(review.state==='held')return <p role="status">Measurement review unavailable: {reviewReason(review.reason)}</p>;
+- return <Evidence key={JSON.stringify([review.frame.quoteId,review.frame.scene.pageId,review.frame.scene.imageRevision,review.frame.scene.frameKey,review.frame.rasterSha256,review.frame.viewId,review.frame.calibrationRevision,review.frame.scanRevision,review.frame.geometryEvidenceRevision])} review={review} sourceBlob={sourceBlob}/>;
++ return <Evidence key={JSON.stringify([review.frame.quoteId,review.frame.scene.pageId,review.frame.scene.imageRevision,review.frame.scene.frameKey,review.frame.rasterSha256,review.frame.viewId,review.frame.calibrationRevision,review.frame.scanRevision,review.frame.geometryEvidenceRevision,review.frame.componentEvidenceRevision])} review={review} sourceBlob={sourceBlob}/>;
+ }
+ function Evidence({review,sourceBlob}:{review:ReviewDocument;sourceBlob:Blob|null}){
+  const {sourceWidth:w,sourceHeight:h}=review.frame.scene;
+  const [loaded,setLoaded]=useState<{blob:Blob;url:string}|null>(null),[error,setError]=useState('');
+- const [layer,setLayer]=useState<ReviewLayer>('calibration'),[mode,setMode]=useState<'compare'|'original'|'marked'>('compare'),[focus,setFocus]=useState<string|null>(null),[opacity,setOpacity]=useState(100),[coverageFocus,setCoverageFocus]=useState<CoverageKind|null>(null);
++ const [layer,setLayer]=useState<ReviewLayer>('calibration'),[mode,setMode]=useState<'compare'|'original'|'marked'>('compare'),[focus,setFocus]=useState<string|null>(null),[opacity,setOpacity]=useState(100),[coverageFocus,setCoverageFocus]=useState<CoverageKind|null>(null),[componentFocus,setComponentFocus]=useState<ComponentIssue|null>(null);
+  useEffect(()=>{let cancelled=false,url:string|null=null;setLoaded(null);setError('');
+   if(!sourceBlob){setError('Original raster unavailable.');return;}
+   const blob=sourceBlob;
+@@ -24,7 +25,7 @@
+   }catch(e){if(!cancelled)setError(e instanceof Error?e.message:'Could not verify original raster.');}})();
+   return()=>{cancelled=true;if(url)URL.revokeObjectURL(url);};
+  },[sourceBlob,review.frame.rasterSha256,w,h]);
+- const box=layer==='discrepancies'?coverageReviewBox(review,coverageFocus):referenceReviewBox(review,layer==='geometry'?null:focus);
++ const box=layer==='components'?componentReviewBox(review,componentFocus):layer==='discrepancies'?coverageReviewBox(review,coverageFocus):referenceReviewBox(review,layer==='geometry'?null:focus);
+  const overlay=useMemo(()=>`data:image/svg+xml;charset=utf-8,${encodeURIComponent(renderMeasurementReviewOverlay(review,layer,focus))}`,[review,layer,focus]);
+  const c=review.calibration,rows=c.referenceRows,coverage=review.completeness;
+  const coverageRows=coverage.state==='compared'?([
+@@ -39,12 +40,22 @@
+   <div className="rounded-lg border p-3"><h3 className="font-semibold">{REVIEW_STATUS_COPY[c.status]}</h3><p>{reviewReason(c.reason)}</p><p>{c.mode==='saved'?(c.reason==='saved_cache_conflict'?'Recomputed from saved references — cache conflict':'Saved calibration references'):c.mode==='proposal'?'Proposed calibration, not applied':'No usable calibration'} · {rows.filter(r=>r.role==='used'||r.role==='proposed').length} contributing reference(s){c.scale!==null?` · ${c.scale.toPrecision(6)} ${c.unit==='meters'?'m':'ft'}/scene px`:''}{c.spreadPct!==null?` · ${c.spreadPct.toFixed(2)}% scale spread`:''}</p>
+   {c.bounds&&c.policy?<><p>Conditional sensitivity: length ±{c.bounds.linear.toFixed(2)}% (limit {c.policy.maxLinearErrorPct}%), area ±{c.bounds.area.toFixed(2)}% (limit {c.policy.maxAreaErrorPct}%).</p><p className="text-xs">Assumes endpoint error ≤ {c.policy.endpointErrorPx} scene px and written distance error ≤ {c.policy.distanceErrorPct}%. These bounds are relative to the displayed estimate; they are not measured accuracy or a confidence score.</p></>:<p className="text-xs">A saved scale or agreement alone does not establish accuracy.</p>}
+   {c.diagnostics.length>0&&<details><summary>Evidence diagnostics ({c.diagnostics.length})</summary><ul>{c.diagnostics.map((d,i)=><li key={i}>{d}</li>)}</ul></details>}</div>
+-  <div className="flex flex-wrap items-center gap-2" aria-label="Review display options">{(['calibration','geometry','discrepancies','all'] as const).map(x=><button type="button" className="rounded border px-3 py-1 aria-pressed:bg-slate-200" key={x} aria-pressed={layer===x} onClick={()=>{setLayer(x);if(x==='geometry'||x==='discrepancies')setFocus(null);setCoverageFocus(null);}}>{x==='geometry'?'Scan Assist':x==='discrepancies'?'Discrepancies':x==='all'?'Both':'Scale points'}</button>)}<span className="mx-1">|</span>{(['compare','original','marked'] as const).map(x=><button type="button" className="rounded border px-3 py-1 aria-pressed:bg-slate-200" key={x} aria-pressed={mode===x} onClick={()=>setMode(x)}>{x==='compare'?'Side by side':x==='original'?'Original':'Overlay'}</button>)}<button type="button" className="rounded border px-3 py-1" onClick={()=>{setFocus(null);setCoverageFocus(null);}}>Fit full drawing</button><label className="flex items-center gap-2">Overlay <input type="range" min={0} max={100} value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/></label></div>
++  <div className="flex flex-wrap items-center gap-2" aria-label="Review display options">{(['calibration','geometry','discrepancies','components','all'] as const).map(x=><button type="button" className="rounded border px-3 py-1 aria-pressed:bg-slate-200" key={x} aria-pressed={layer===x} onClick={()=>{setLayer(x);if(x==='geometry'||x==='discrepancies')setFocus(null);setCoverageFocus(null);setComponentFocus(null);}}>{x==='geometry'?'Scan Assist':x==='discrepancies'?'Discrepancies':x==='components'?'Component lines':x==='all'?'Both':'Scale points'}</button>)}<span className="mx-1">|</span>{(['compare','original','marked'] as const).map(x=><button type="button" className="rounded border px-3 py-1 aria-pressed:bg-slate-200" key={x} aria-pressed={mode===x} onClick={()=>setMode(x)}>{x==='compare'?'Side by side':x==='original'?'Original':'Overlay'}</button>)}<button type="button" className="rounded border px-3 py-1" onClick={()=>{setFocus(null);setCoverageFocus(null);setComponentFocus(null);}}>Fit full drawing</button><label className="flex items-center gap-2">Overlay <input type="range" min={0} max={100} value={opacity} onChange={e=>setOpacity(Number(e.target.value))}/></label></div>
+   {src?<div className={mode==='compare'?'grid gap-2 md:grid-cols-2':'grid gap-2'}>{mode!=='marked'&&picture(false)}{mode!=='original'&&picture(true)}</div>:<p role="status">{error||'Verifying source raster…'} No overlay is displayed until the source is verified.</p>}
+   {rows.length>0&&<div className="overflow-x-auto"><table className="w-full text-left"><caption className="text-left font-semibold">Calibration references — select to inspect both endpoints</caption><thead><tr><th>Reference</th><th>Distance</th><th>Scene span</th><th>Scale</th><th>Role</th></tr></thead><tbody>{rows.map(r=><tr key={r.id} className="border-t"><td><button type="button" className="underline" onClick={()=>{setFocus(r.id);setLayer('calibration');setMode('compare');}}>#{r.number} {r.label??r.origin}</button></td><td>{r.distance} {r.unit}</td><td>{r.sceneSpan.toFixed(1)} px</td><td>{r.scale?.toPrecision(6)??'—'}</td><td>{r.role}</td></tr>)}</tbody></table></div>}
+   <div><h3 className="font-semibold">Scan Assist geometry</h3><p>{review.scan.stage??'No scan loaded'} · {review.scan.shapes.filter(s=>s.kind==='outline').length} outlines · {review.scan.shapes.filter(s=>s.kind!=='outline').length} lines · {review.scan.shapes.filter(s=>s.issues.length).length} flagged shapes.</p><p>Teal scale points = used or proposed; amber dashed = alternative or unresolved. Blue = outline; component colours follow the native registry; red dashed = flagged geometry. A valid outline is not proof that all roof sections, openings or lines were found.</p>{(review.scan.issues.length>0||review.scan.shapes.some(s=>s.issues.length))&&<ul className="list-disc pl-5">{review.scan.issues.map((x,i)=><li key={i}>{reviewReason(x)}</li>)}{review.scan.shapes.filter(s=>s.issues.length).map(s=><li key={s.id}>{s.label}: {s.issues.join(', ')}</li>)}</ul>}</div>
+   <div className="rounded-lg border p-3"><h3 className="font-semibold">Independent boundary comparison</h3>
+   {review.completeness.state==='unavailable'?<p>Completeness not established: {reviewReason(review.completeness.reason)}</p>:<><p>{review.completeness.status==='agreement_with_evidence'?'Gross outline agrees with supplied evidence — not proof of complete takeoff':review.completeness.status==='partial_evidence'?'Partial reference coverage only':'Discrepancies to investigate'}</p><p>Reference scope: {review.completeness.coverage}; {reviewReason(review.completeness.origin)}. Gross plan-view pixel areas, not priced quantities.</p><p>Missing: {review.completeness.metrics.missingPx2.toFixed(2)} px² · {review.completeness.coverage==='complete'?'Extra':'Outside partial evidence (not necessarily extra)'}: {review.completeness.metrics.extraOutsideEvidencePx2.toFixed(2)} px² · Overlap excess: {review.completeness.metrics.overlapExcessPx2.toFixed(2)} px² · Opening candidates: {review.completeness.metrics.openingPx2.toFixed(2)} px².</p><button type="button" className="underline" onClick={()=>{setLayer('discrepancies');setMode('compare');setFocus(null);setCoverageFocus(null);}}>Show discrepancies on drawing</button><div className="flex flex-wrap gap-2">{coverageRows.filter(row=>row[2]>0).map(([kind,label,px])=>{const quantity=conditionalCoverageArea(review,px);return <button type="button" className="rounded border px-2 py-1 aria-pressed:bg-slate-200" key={kind} aria-pressed={layer==='discrepancies'&&coverageFocus===kind} onClick={()=>{setLayer('discrepancies');setMode('compare');setFocus(null);setCoverageFocus(kind);}}>{label}: {quantity?`${quantity.area.toFixed(2)} ${quantity.unit} (conditional)`:`${px.toFixed(2)} px²`} — inspect</button>;})}</div><p>Converted areas, when shown, use the saved scale and its conditional sensitivity above; they exclude pitch, allowances and deductions.</p><p>Amber fill = missing; red = extra; purple = overlapping outlines; cyan = opening candidate (not a deduction). Dashed boundaries are independent reference geometry.</p><ul className="list-disc pl-5">{review.completeness.diagnostics.map(d=><li key={d}>{reviewReason(d)}</li>)}</ul></>}
+   </div>
++  <div className="space-y-2 rounded-lg border p-3 text-sm">
++   <h3 className="font-semibold">Independent component-line review</h3>
++   {review.components?.state!=='compared'?<p>{reviewReason(review.components?.reason??'independent_component_evidence_unavailable')}</p>:<>
++    <p>{reviewReason(review.components.status)} — projected plan lengths only; not installed or purchased quantities.</p>
++    <button type="button" className="rounded border px-2 py-1" onClick={()=>{setLayer('components');setMode('compare');setComponentFocus(null);}}>Show component findings</button>
++    <div className="flex flex-wrap gap-2">{(['missing','extra','duplicate','classification','unclassified'] as const).filter(k=>review.components?.state==='compared'&&review.components.regions.some(r=>r.issue===k)).map(k=><button key={k} type="button" className="rounded border px-2 py-1" onClick={()=>{setLayer('components');setMode('compare');setComponentFocus(k);}}>Inspect {k}</button>)}</div>
++    <ul className="list-disc pl-5">{review.components.metrics.filter(m=>m.referencePx||m.scanSummedPx).map(m=>{const fmt=(px:number)=>{const q=conditionalComponentLength(review,px);return q?`${q.length.toFixed(2)} ${q.unit} (conditional plan)`:`${px.toFixed(2)} px`;};return <li key={JSON.stringify([m.layerId,m.kind])}>{m.layerId} / {m.kind}: reference {fmt(m.referencePx)}, measured {fmt(m.scanSummedPx)}, missing {fmt(m.missingPx)}, duplicate excess {fmt(m.duplicateExcessPx)}, extra {m.extraPx===null?'not established':fmt(m.extraPx)}</li>;})}</ul>
++    <p>Amber = missing, red = extra, purple = duplicate, cyan = possible classification discrepancy, pink = unclassified. Same-position lines on separate physical levels are not duplicates. No automatic correction or deduction.</p>
++   </>}
++  </div>
+  </section>;
+ }
+--- /dev/null
++++ b/tests/convergence/r65b32-components.test.ts
+@@ -0,0 +1,33 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {buildSourceToScene} from '../../app/lib/takeoff/calibrationCoordinates';
++import {buildMeasurementReview,componentReviewBox,conditionalComponentLength,type ReviewFrame,type ReviewShape,type BoundScan} from '../../app/lib/takeoff/measurementReview';
++import {compareComponentLines,type BoundComponentEvidence,type ComponentKind} from '../../app/lib/takeoff/componentCompleteness';
++import {renderMeasurementReviewOverlay} from '../../app/lib/takeoff/measurementReviewDisplay';
++import {ALL_SEMANTIC_KEYS,type SemanticKey} from '../../app/lib/takeoff/aiComponentRegistry';
++import type {Point} from '../../app/lib/takeoff/calibrationTypes';
++const p=(x:number,y:number):Point=>({x,y});
++const kinds=ALL_SEMANTIC_KEYS.filter((k):k is ComponentKind=>k!=='uncertain');
++const frame=():ReviewFrame=>{const m=buildSourceToScene(1000,800);return {quoteId:'q',viewId:'roof',rasterSha256:'a'.repeat(64),calibrationRevision:'c',scanRevision:'s',componentEvidenceRevision:'ce',scene:{pageId:'p',imageRevision:'i',frameKey:'f',sourceWidth:1000,sourceHeight:800,sceneWidth:m.sceneWidth,sceneHeight:m.sceneHeight,sourceToScene:m.transform,coordinateFrame:'takeoff-scene-v1',geometryVersion:1}};};
++const shape=(id:string,kind:SemanticKey,points:Point[]):ReviewShape=>({id,kind,label:id,points,issues:kind==='uncertain'?['unclassified line']:[]});
++type Ref=[string,ComponentKind,Point,Point,string?];
++function fixture(refs:Ref[],shapes:ReviewShape[],completeKinds:ComponentKind[]=kinds,layer2=false){const f=frame(),plan={identity:{documentHash:'b'.repeat(64),pageIndex:0,pageId:'p',imageRevision:'i',viewId:'roof'},sourceWidth:1000,sourceHeight:800,view:{x:0,y:0,width:1000,height:800}};const e:BoundComponentEvidence={frame:f,revision:'ce',expectedPlan:plan,plan:{...plan,complete:true,labels:[],segments:refs.map(([id,,p1,p2])=>({id,p1,p2}))},layers:[{id:'main',completeKinds},...(layer2?[{id:'lower',completeKinds}]:[])],references:refs.map(([segmentId,kind,,,layerId])=>({segmentId,kind,layerId:layerId??'main'})),scanLayers:shapes.map(s=>({shapeId:s.id,layerId:s.id.startsWith('lower')?'lower':'main'}))};return {f,e,shapes};}
++function run(x:ReturnType<typeof fixture>){return compareComponentLines(x.f,x.shapes,x.e);}
++function ok(x:ReturnType<typeof fixture>){const r=run(x);if(r.state!=='compared')throw Error(r.reason);return r;}
++const ridge:Ref=['ref','ridges',p(100,100),p(300,100)];
++const near=(a:number,b:number)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
++const metric=(r:ReturnType<typeof ok>,kind:ComponentKind='ridges',layer='main')=>r.metrics.find(m=>m.kind===kind&&m.layerId===layer)!;
++test('reversed and split ridge geometry agrees without a duplicate',()=>{const r=ok(fixture([ridge],[shape('a','ridges',[p(200,100),p(100,100)]),shape('b','ridges',[p(200,100),p(300,100)])]));assert.equal(r.status,'agreement_with_evidence');near(metric(r).matchedReferencePx,200);near(metric(r).duplicateExcessPx,0);assert.equal(r.writeAuthorized,false);});
++test('shortened component localizes its missing span',()=>{const r=ok(fixture([ridge],[shape('a','ridges',[p(120,100),p(250,100)])]));near(metric(r).missingPx,70);assert.deepEqual(r.regions.map(x=>x.points),[[p(100,100),p(120,100)],[p(250,100),p(300,100)]]);});
++test('equal length shifted in parallel is not agreement',()=>{const r=ok(fixture([ridge],[shape('a','ridges',[p(100,101),p(300,101)])]));near(metric(r).missingPx,200);near(metric(r).extraPx!,200);});
++test('wrong native component kind at the same location is a classification clue',()=>{const r=ok(fixture([ridge],[shape('a','valleys',[p(100,100),p(300,100)])]));near(metric(r).missingPx,200);near(metric(r,'valleys').extraPx!,200);assert.ok(r.regions.some(x=>x.issue==='classification'&&x.otherKinds?.includes('ridges')));});
++test('duplicate extra length is not included twice; all same-layer lengths reconcile',()=>{const r=ok(fixture([ridge],[shape('a','ridges',[p(50,100),p(250,100)]),shape('b','ridges',[p(350,100),p(150,100)]),shape('c','ridges',[p(100,100),p(200,100)])]));const m=metric(r);near(m.scanSummedPx,500);near(m.matchedReferencePx,200);near(m.extraPx!,100);near(m.duplicateExcessPx,200);});
++test('crossing lines and endpoint touches do not count as duplicated material',()=>{const r=ok(fixture([ridge],[shape('a','ridges',[p(100,100),p(300,100)]),shape('b','ridges',[p(200,50),p(200,150)]),shape('c','ridges',[p(300,100),p(350,100)])]));near(metric(r).duplicateExcessPx,0);near(metric(r).extraPx!,150);});
++test('explicit independent roof levels preserve legitimately coincident components',()=>{const r=ok(fixture([ridge,['lower-ref','ridges',p(100,100),p(300,100),'lower']],[shape('a','ridges',[p(100,100),p(300,100)]),shape('lower-a','ridges',[p(100,100),p(300,100)])],kinds,true));assert.equal(r.status,'agreement_with_evidence');near(metric(r).duplicateExcessPx,0);near(metric(r,'ridges','lower').matchedReferencePx,200);});
++test('partial evidence does not call an unmatched scan extra or claim agreement',()=>{const r=ok(fixture([ridge],[shape('a','ridges',[p(100,100),p(400,100)])],[]));assert.equal(metric(r).extraPx,null);assert.equal(r.status,'partial_evidence');assert.ok(!r.regions.some(x=>x.issue==='extra'));});
++test('explicit complete empty class can flag extra, but absent evidence does not',()=>{const a=shape('a','hips',[p(100,100),p(200,100)]);assert.equal(run(fixture([], [a],[])).state,'unavailable');near(metric(ok(fixture([], [a],['hips'])),'hips').extraPx!,100);});
++test('uncertain lines remain visible and cannot establish complete agreement',()=>{const r=ok(fixture([ridge],[shape('a','ridges',[p(100,100),p(300,100)]),shape('b','uncertain',[p(200,200),p(300,200)])]));assert.equal(r.status,'discrepancies');assert.ok(r.regions.some(x=>x.issue==='unclassified'));});
++test('overlapping independent same-class evidence holds rather than inventing reference quantity',()=>{assert.equal(run(fixture([ridge,['ref2','ridges',p(200,100),p(400,100)]],[])).state,'unavailable');});
++test('unbound or stale evidence is withheld, including original PDF identity',()=>{for(const mutate of ([(x:ReturnType<typeof fixture>)=>x.e.revision='old',x=>x.e.plan.identity={...x.e.plan.identity,documentHash:'c'.repeat(64)},x=>x.e.frame={...x.e.frame,scanRevision:'old'},x=>x.e.references[0].segmentId='invented',x=>x.e.scanLayers=[],x=>x.e.plan.complete=false,x=>x.e.scanLayers.push({shapeId:'not-a-shape',layerId:'main'})] as ((x:ReturnType<typeof fixture>)=>unknown)[])){const x=fixture([ridge],[shape('a','ridges',[p(100,100),p(300,100)])]);mutate(x);assert.equal(run(x).state,'unavailable');}});
++test('component evidence compares diagonal line lengths and reversed partial segment correctly',()=>{const r=ok(fixture([['ref','hips',p(100,100),p(400,500)]],[shape('a','hips',[p(280,340),p(160,180)])]));near(metric(r,'hips').referencePx,500);near(metric(r,'hips').matchedReferencePx,200);near(metric(r,'hips').missingPx,300);});
++test('shared review uses actual classified scan; overlay and synchronized focus locate missing line',()=>{const x=fixture([ridge],[shape('ridges-0','ridges',[p(100,100),p(200,100)])]);const scan:BoundScan={frame:x.f,stage:'scan_classified',coordinateSpace:'native_scene',data:{roof_areas:[],components:Object.fromEntries(ALL_SEMANTIC_KEYS.map(k=>[k,k==='ridges'?[{points:[p(100,100),p(200,100)]}]:[]])) as unknown as BoundScan['data']['components']}};const r=buildMeasurementReview(x.f,{scan,componentEvidence:x.e});assert.equal(r.state,'review');if(r.state!=='review')return;assert.equal(r.components?.state,'compared');assert.ok(renderMeasurementReviewOverlay(r,'components').includes('#f59e0b'));const b=componentReviewBox(r,'missing');assert.ok(b.x<=200&&b.x+b.width>=300&&b.height>0);assert.equal(conditionalComponentLength(r,100),null);r.calibration={...r.calibration,mode:'saved',status:'within_assumed_limits',unit:'meters',scale:0.02,bounds:{linear:1,area:2}};near(conditionalComponentLength(r,100)!.length,2);scan.stage='scan_outline';const held=buildMeasurementReview(x.f,{scan,componentEvidence:x.e});assert.equal(held.state,'review');if(held.state==='review')assert.equal(held.components?.state,'unavailable');});
+--- /dev/null
++++ b/tests/convergence/r65b32-face-quantity.test.ts
+@@ -0,0 +1,26 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {buildSourceToScene} from '../../app/lib/takeoff/calibrationCoordinates';
++import {buildMeasurementReview,type ReviewFrame} from '../../app/lib/takeoff/measurementReview';
++import {confirmReviewedFace} from '../../app/lib/takeoff/offcuts/core/directions';
++import {faceQuantityRevision,measureReviewedFaceGeometry,type FaceQuantityBinding} from '../../app/lib/takeoff/faceQuantityReview';
++import type {RoofInput,RoofFace} from '../../app/lib/takeoff/offcuts/core/types';
++const p=(x:number,y:number)=>({x,y});
++const close=(a:number,b:number)=>assert.ok(Math.abs(a-b)<1e-8,`${a} != ${b}`);
++function fixture(polygon=[p(100,100),p(400,100),p(400,500),p(100,500)],pitch=30,flow=p(0,1)){
++ const m=buildSourceToScene(1000,800),f:ReviewFrame={quoteId:'q',viewId:'v',rasterSha256:'a'.repeat(64),calibrationRevision:'c',scanRevision:'s',scene:{pageId:'p',imageRevision:'i',frameKey:'f',sourceWidth:1000,sourceHeight:800,sceneWidth:m.sceneWidth,sceneHeight:m.sceneHeight,sourceToScene:m.transform,coordinateFrame:'takeoff-scene-v1',geometryVersion:1}};
++ const review=buildMeasurementReview(f,{});if(review.state!=='review')throw Error(review.reason);
++ // Here the saved calibration projection is a deliberately independent test
++ // fixture. Real source decoding is covered by B1/B22 suites.
++ review.calibration={...review.calibration,mode:'saved',status:'within_assumed_limits',unit:'meters',scale:.01,bounds:{linear:1,area:2}};
++ const roof:RoofInput={schemaVersion:1,quoteId:'q',pageId:'p',areaScopeId:'roof',imageRevision:'i',sceneWidth:1000,sceneHeight:800,mmPerSceneUnit:10,calibrationConfirmed:true,outlines:[],edges:[],sourceRevision:'current'};
++ const face:RoofFace=confirmReviewedFace({id:'face',name:'Face',polygon,boundary:[],flow,pitchDeg:pitch,lap:1,lapLocked:false,laneOffsetMm:0,confirmed:false,provenance:'manual'});
++ const binding:FaceQuantityBinding={sourceRevision:'current',faceRevision:faceQuantityRevision(face),pitchEvidenceRevision:'pitch-verified',pitchDeg:pitch,areaScopeId:'roof',calibrationRevision:'c',scanRevision:'s',viewId:'v'};return {review,roof,face,binding};
++}
++function run(x:ReturnType<typeof fixture>){return measureReviewedFaceGeometry(x.review,x.roof,x.face,x.binding);}
++function ok(x:ReturnType<typeof fixture>){const r=run(x);if(r.state!=='candidate')throw Error(r.reason);return r;}
++test('flat-across and full-slope edges use actual direction; plan and surface areas remain distinct',()=>{const r=ok(fixture());close(r.planAreaM2,12);close(r.surfaceAreaM2,12/Math.cos(Math.PI/6));close(r.edges[0].surfaceM,3);close(r.edges[1].surfaceM,4/Math.cos(Math.PI/6));assert.equal(r.wholeRoofComplete,false);assert.equal(r.writeAuthorized,false);});
++test('non-45-degree diagonal length is correct by independent 3D Pythagoras, not generic hip factor',()=>{const r=ok(fixture([p(100,100),p(400,500),p(100,500)],45));close(r.edges[0].planM,5);close(r.edges[0].surfaceM,Math.sqrt(3**2+4**2+4**2));close(r.planAreaM2,6);close(r.surfaceAreaM2,6*Math.SQRT2);});
++test('native face quantities retain imperial calibration conversion and a horizontal roof',()=>{const x=fixture(undefined,0);x.review.calibration.unit='feet';x.review.calibration.scale=1/30.48;const r=ok(x);close(r.surfaceAreaM2,12);close(r.edges[1].surfaceM,4);});
++test('pitch change invalidates independently bound face even if old direction approval is unchanged',()=>{const x=fixture();x.face.pitchDeg=40;x.binding.pitchDeg=40;assert.equal(run(x).state,'held');});
++test('stale source, unapproved direction, wrong native scale, proposed calibration, missing pitch are held',()=>{const mutations:((x:ReturnType<typeof fixture>)=>void)[]=[x=>{x.roof.sourceRevision='old';},x=>{x.face.flow=p(1,0);x.binding.faceRevision=faceQuantityRevision(x.face);},x=>{x.roof.mmPerSceneUnit=11;},x=>{x.review.calibration.mode='proposal';},x=>{x.binding.pitchEvidenceRevision='';},x=>{x.face.pitchDeg=90;x.binding.pitchDeg=90;x.binding.faceRevision=faceQuantityRevision(x.face);},x=>{x.roof.areaScopeId='other';},x=>{x.binding.calibrationRevision='old';},x=>{x.binding.scanRevision='old';}];for(const change of mutations){const x=fixture();change(x);assert.equal(run(x).state,'held');}});
+--- /dev/null
++++ b/tests/plan-r65b32/line-oracle.py
+@@ -0,0 +1,25 @@
++"""Independent GEOS length oracle, no candidate implementation imported.
++Integer axis and Pythagorean diagonal vectors avoid precision ambiguity in
++GEOS intersections. Source intervals do not overlap; scans may overlap,
++reverse, cross, or miss. Labels are known fixture truth, not semantic AI."""
++import json,random
++from shapely.geometry import LineString, GeometryCollection
++from shapely.ops import unary_union
++rng=random.Random(65032)
++fixtures=[]
++for i in range(1000):
++    ux,uy=rng.choice([(1,0),(0,1),(3,4),(4,-3),(4,3)])
++    ox,oy=350,350
++    def pt(t,off=0):return [ox+ux*t-uy*off,oy+uy*t+ux*off]
++    refs=[(rng.randint(-35,-25),rng.randint(-15,-5)),(rng.randint(0,10),rng.randint(20,35))]
++    ref=[(pt(a),pt(b)) for a,b in refs]
++    scans=[]
++    for _ in range(rng.randint(0,8)):
++        a,b=sorted(rng.sample(range(-40,41),2));off=rng.choice([0,0,0,1,-2]);line=(pt(a,off),pt(b,off));scans.append(line if rng.randrange(2) else line[::-1])
++    if i%5==0:scans.append((pt(0,-4),pt(0,4)))
++    rr=[LineString(s) for s in ref];ss=[LineString(s) for s in scans]
++    r=unary_union(rr);s=unary_union(ss) if ss else GeometryCollection()
++    summed=sum(g.length for g in ss)
++    expected=[r.length,summed,r.intersection(s).length,r.difference(s).length,s.difference(r).length,summed-s.length]
++    fixtures.append({'ref':ref,'scan':scans,'expected':expected})
++print(json.dumps(fixtures,separators=(',',':')))
+--- /dev/null
++++ b/tests/plan-r65b32/check-line-oracle.cjs
+@@ -0,0 +1,15 @@
++const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
++const {compareComponentLines}=require(path.resolve(process.argv[2],'componentCompleteness.js'));
++const fixtures=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));
++const frame={quoteId:'q',viewId:'v',rasterSha256:'a'.repeat(64),scanRevision:'s',calibrationRevision:'c',componentEvidenceRevision:'e',scene:{pageId:'p',imageRevision:'i',frameKey:'f',sourceWidth:1000,sourceHeight:800}};
++const plan={identity:{documentHash:'b'.repeat(64),pageIndex:0,pageId:'p',imageRevision:'i',viewId:'v'},sourceWidth:1000,sourceHeight:800,view:{x:0,y:0,width:1000,height:800}};
++const p=([x,y])=>({x,y});let max=0,checks=0;const t=performance.now();
++for(const [i,x] of fixtures.entries()){
++ const refs=x.ref.map(([a,b],j)=>({id:'ref'+j,p1:p(a),p2:p(b)}));
++ const shapes=x.scan.map(([a,b],j)=>({id:'s'+j,label:'',kind:'ridges',points:[p(a),p(b)],issues:[]}));
++ const evidence={frame,revision:'e',expectedPlan:plan,plan:{...plan,labels:[],segments:refs,complete:true},layers:[{id:'roof',completeKinds:['ridges']}],references:refs.map(s=>({segmentId:s.id,layerId:'roof',kind:'ridges'})),scanLayers:shapes.map(s=>({shapeId:s.id,layerId:'roof'}))};
++ const r=compareComponentLines(frame,shapes,evidence);assert.equal(r.state,'compared',`case ${i}: ${r.reason}`);const m=r.metrics.find(m=>m.kind==='ridges');
++ const actual=[m.referencePx,m.scanSummedPx,m.matchedReferencePx,m.missingPx,m.extraPx,m.duplicateExcessPx];
++ for(let j=0;j<actual.length;j++){const err=Math.abs(actual[j]-x.expected[j]);assert.ok(err<1e-6,`case ${i} field ${j}: ${actual[j]} vs ${x.expected[j]}`);max=Math.max(max,err);checks++;}
++}
++console.log(`GEOS independent synthetic line oracle: ${fixtures.length} cases, ${checks} scalar checks passed; max absolute discrepancy ${max.toExponential(4)} px; candidate evaluation ${(performance.now()-t).toFixed(1)} ms (oracle generation excluded)`);
+--- /dev/null
++++ b/tests/plan-r65b32/check-face-oracle.cjs
+@@ -0,0 +1,27 @@
++// Independent Cartesian elevation calculation, not the native surface matrix.
++const assert=require('node:assert/strict'),path=require('node:path');
++const dir=path.resolve(process.argv[2]);
++const {measureReviewedFaceGeometry,faceQuantityRevision}=require(path.join(dir,'faceQuantityReview.js'));
++const {confirmReviewedFace}=require(path.join(dir,'offcuts/core/directions.js'));
++const {buildSourceToScene}=require(path.join(dir,'calibrationCoordinates.js'));
++const {buildMeasurementReview}=require(path.join(dir,'measurementReview.js'));
++const map=buildSourceToScene(1000,800),frame={quoteId:'q',viewId:'v',rasterSha256:'a'.repeat(64),calibrationRevision:'c',scanRevision:'s',scene:{pageId:'p',imageRevision:'i',frameKey:'f',sourceWidth:1000,sourceHeight:800,sceneWidth:map.sceneWidth,sceneHeight:map.sceneHeight,sourceToScene:map.transform,coordinateFrame:'takeoff-scene-v1',geometryVersion:1}};
++const review=buildMeasurementReview(frame,{});assert.equal(review.state,'review');review.calibration={...review.calibration,mode:'saved',status:'within_assumed_limits',unit:'meters',scale:.01,bounds:{linear:1,area:2}};
++const roof={schemaVersion:1,quoteId:'q',pageId:'p',areaScopeId:'roof',imageRevision:'i',sceneWidth:1000,sceneHeight:800,mmPerSceneUnit:10,calibrationConfirmed:true,outlines:[],edges:[],sourceRevision:'current'};
++let checks=0,max=0;const start=performance.now();
++function check(a,b){const e=Math.abs(a-b);assert.ok(e<1e-8,`${a} != ${b}`);max=Math.max(max,e);checks++;}
++for(let i=0;i<1000;i++){
++ const w=20+(i*37)%400,h=20+(i*71)%500,pitch=(i*17)%85,theta=(i*31%360)*Math.PI/180,flow={x:Math.cos(theta),y:Math.sin(theta)};
++ const polygon=[{x:100,y:100},{x:100+w,y:100},{x:100+w,y:100+h}];if(i%2)polygon.reverse();
++ const face=confirmReviewedFace({id:'face',name:'Face',polygon,boundary:[],flow,pitchDeg:pitch,lap:1,lapLocked:false,laneOffsetMm:0,confirmed:false,provenance:'manual'});
++ const binding={sourceRevision:'current',faceRevision:faceQuantityRevision(face),pitchEvidenceRevision:'verified',pitchDeg:pitch,areaScopeId:'roof',calibrationRevision:'c',scanRevision:'s',viewId:'v'};
++ const r=measureReviewedFaceGeometry(review,roof,face,binding);assert.equal(r.state,'candidate',r.reason);
++ // Lift each vertex using independently computed Cartesian height, and use a
++ // cross product of 3D edge vectors for triangle area.
++ const xyz=polygon.map(p=>[p.x/100,p.y/100,(p.x*flow.x+p.y*flow.y)/100*Math.tan(pitch*Math.PI/180)]);
++ const sub=(a,b)=>a.map((x,i)=>x-b[i]);const u=sub(xyz[1],xyz[0]),v=sub(xyz[2],xyz[0]);
++ const cross=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
++ check(r.planAreaM2,w*h/20000);check(r.surfaceAreaM2,Math.hypot(...cross)/2);
++ for(let j=0;j<3;j++){const k=(j+1)%3;check(r.edges[j].surfaceM,Math.hypot(...sub(xyz[k],xyz[j])));}
++}
++console.log(`Independent Cartesian face oracle: 1000 cases, ${checks} scalar checks passed; max absolute discrepancy ${max.toExponential(4)} (m or m²); candidate + oracle evaluation ${(performance.now()-start).toFixed(1)} ms`);

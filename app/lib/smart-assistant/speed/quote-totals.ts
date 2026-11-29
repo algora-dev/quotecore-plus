@@ -1,5 +1,5 @@
 /** Read-only adapter to the SAME engines as the summary and customer document. */
-import { computeQuoteTotals, type QuoteComponent } from '@/app/lib/pricing/engine';
+import { computeBuilderSummary } from '@/app/lib/pricing/commercial-summary';
 import { computeTaxLines } from '@/app/lib/taxes/types';
 import { formatCurrency, getEffectiveCurrency } from '@/app/lib/currency/currencies';
 import { isRecord } from '../section-permissions';
@@ -33,14 +33,9 @@ export function quoteFinancialValuesFromSnapshot(value: unknown): QuoteFinancial
   });
   let builderTotal: number | null = null, customerTotal: number | null = null;
   if (value.components !== null) {
-    // computeQuoteTotals consumes stored costs only. This narrow projection avoids
-    // loading geometry or reimplementing the unchanged pricing-engine formula.
-    const components = rows(value.components).map(row => ({ materialCost: number(row.material_cost, true), labourCost: number(row.labour_cost, true) })) as QuoteComponent[];
-    const totals = computeQuoteTotals(components, { materialMarginPct: number(quote.material_margin_percent, true), labourMarginPct: number(quote.labor_margin_percent, true), taxRate: number(quote.tax_rate, true) });
+    const components = rows(value.components).map(row => ({ materialCost: number(row.material_cost, true), labourCost: number(row.labour_cost, true) }));
     const custom = lines.filter(l => l.line_type === 'custom' && l.is_visible && l.include_in_total).reduce((sum, l) => sum + l.amount, 0);
-    const subtotal = totals.subtotalWithMargins + custom;
-    const total = subtotal + computeTaxLines(taxes, subtotal, 'quote').total;
-    builderTotal = total;
+    builderTotal = computeBuilderSummary(components, { materialMarginPct: number(quote.material_margin_percent, true), labourMarginPct: number(quote.labor_margin_percent, true), taxRate: number(quote.tax_rate, true) }, custom, taxes).adjustedGrandTotal;
   }
   if (lines.length) {
     // Existing customer document/send adapter: included saved amounts + tax list,

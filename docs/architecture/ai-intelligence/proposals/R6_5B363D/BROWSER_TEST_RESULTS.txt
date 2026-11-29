@@ -1,0 +1,2 @@
+1280×900: offline tabs, candidate conflict, missing draft, material switch, no overflow passed
+390×844: offline tabs, candidate conflict, missing draft, material switch, no overflow passed

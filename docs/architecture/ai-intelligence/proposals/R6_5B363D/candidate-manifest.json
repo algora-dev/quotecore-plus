@@ -1,0 +1,22 @@
+{
+  "stage": "R6.5B3.6.3D",
+  "patch_sha256": "f939583f9cc983babe5c045d32b6234533cc8273e42708c4f1ff2cb08fed0d52",
+  "changes": {
+    "app/lib/intelligence/quantities/unified-review.ts": {
+      "before": null,
+      "after": "887d96c4c61b41ca6bbbd655cefd2c23d3b19bc6e0529e82c4a877527bb8e484"
+    },
+    "app/lib/smart-assistant/library-workflow/intelligence-review.server.ts": {
+      "before": null,
+      "after": "4b88585ac2f8542fa5ab865503cc931a72daa6a8bee40a206b61fd347c0cfe37"
+    },
+    "app/components/intelligence/UnifiedQuantityReview.tsx": {
+      "before": null,
+      "after": "38daa505b12b1eee0d0872b8259ac34924482f2fee858ce59e82b1f3bd8aba38"
+    },
+    "tests/convergence/r65b363d-unified-review.test.ts": {
+      "before": null,
+      "after": "032b2a32110111e33963cf47fac65e06c3f8ac0d2d9e8dab3eaa5ae5ffe57145"
+    }
+  }
+}

@@ -1,0 +1,94 @@
+TAP version 13
+# Subtest: metric reconstruction is not pixel calibration; even distorted drawing yields actual dimensions
+ok 1 - metric reconstruction is not pixel calibration; even distorted drawing yields actual dimensions
+  ---
+  duration_ms: 9.596855
+  type: 'test'
+  ...
+# Subtest: physical surface differs from purchase coverage, native root schedule reconciles
+ok 2 - physical surface differs from purchase coverage, native root schedule reconciles
+  ---
+  duration_ms: 34.031502
+  type: 'test'
+  ...
+# Subtest: known opening is held; never silently filled
+ok 3 - known opening is held; never silently filled
+  ---
+  duration_ms: 1.599604
+  type: 'test'
+  ...
+# Subtest: missing topology held
+ok 4 - missing topology held
+  ---
+  duration_ms: 0.410106
+  type: 'test'
+  ...
+# Subtest: stale source held
+ok 5 - stale source held
+  ---
+  duration_ms: 0.15934
+  type: 'test'
+  ...
+# Subtest: contradictory dimension held
+ok 6 - contradictory dimension held
+  ---
+  duration_ms: 0.258138
+  type: 'test'
+  ...
+# Subtest: unconstrained dimension held
+ok 7 - unconstrained dimension held
+  ---
+  duration_ms: 0.250847
+  type: 'test'
+  ...
+# Subtest: product rules may not be approved by simulation
+ok 8 - product rules may not be approved by simulation
+  ---
+  duration_ms: 0.559231
+  type: 'test'
+  ...
+# Subtest: invalid product cover held
+ok 9 - invalid product cover held
+  ---
+  duration_ms: 1.923381
+  type: 'test'
+  ...
+# Subtest: stock length too short held by native solver
+ok 10 - stock length too short held by native solver
+  ---
+  duration_ms: 2.00951
+  type: 'test'
+  ...
+# Subtest: explicit scenario assumptions required
+ok 11 - explicit scenario assumptions required
+  ---
+  duration_ms: 0.799211
+  type: 'test'
+  ...
+# Subtest: changing cover invalidates scenario identity without changing geometry
+ok 12 - changing cover invalidates scenario identity without changing geometry
+  ---
+  duration_ms: 2.608821
+  type: 'test'
+  ...
+# Subtest: coplanar split held rather than introducing a false material seam
+ok 13 - coplanar split held rather than introducing a false material seam
+  ---
+  duration_ms: 0.522125
+  type: 'test'
+  ...
+# Subtest: does not mutate sources or scenario
+ok 14 - does not mutate sources or scenario
+  ---
+  duration_ms: 12.375411
+  type: 'test'
+  ...
+1..14
+# tests 14
+# suites 0
+# pass 14
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 146.559359

@@ -1,0 +1,13 @@
+test_document_mutation (__main__.SourceTest.test_document_mutation) ... ok
+test_duplicate_id (__main__.SourceTest.test_duplicate_id) ... ok
+test_image_only_ocr_hypotheses (__main__.SourceTest.test_image_only_ocr_hypotheses) ... ok
+test_outside_page (__main__.SourceTest.test_outside_page) ... ok
+test_page_count_mismatch (__main__.SourceTest.test_page_count_mismatch) ... ok
+test_vector_and_raster_census_and_crop_identity (__main__.SourceTest.test_vector_and_raster_census_and_crop_identity) ... ok
+test_vector_not_ocr_replaced (__main__.SourceTest.test_vector_not_ocr_replaced) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.383s
+
+OK
+Synthetic raster OCR hypotheses: [('5700', 95.82), ('6000', 96.45)]

@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Isolated review only. No deployment, provider, database, or source mutation.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../../../.." && pwd)
+pricing="$here/../R6_5A2"
+measurement="$here/../R6_5B1"
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+export NODE_PATH="${NODE_PATH:-$(npm root -g)}:$repo/node_modules"
+export NODE_TYPES_ROOT="${NODE_TYPES_ROOT:-$repo/node_modules/@types}"
+if [[ -z "${TSC:-}" && -x "$repo/node_modules/.bin/tsc" ]]; then export TSC="$repo/node_modules/.bin/tsc"; fi
+verify() {
+ python3 - "$1" "$2" "$3" "$4" <<'PY'
+import sys,json,hashlib,pathlib
+folder,patch,root,stage=pathlib.Path(sys.argv[1]),sys.argv[2],pathlib.Path(sys.argv[3]),sys.argv[4]
+m=json.loads((folder/'candidate-manifest.json').read_text())
+assert hashlib.sha256((folder/patch).read_bytes()).hexdigest()==m['patch_sha256'],'Patch bytes differ'
+for name,hashes in m['changes'].items():
+ p=root/name; actual=hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+ assert actual==hashes[stage],f'{stage} hash mismatch: {name}'
+print(f'{folder.name} {stage}: verified {len(m["changes"])} file identities')
+PY
+}
+verify "$pricing" native-pricing-review.patch "$repo" before
+mkdir "$work/repo"
+(cd "$repo" && tar --exclude='./node_modules' --exclude='./.git' --exclude='./.next' --exclude='./playwright-report' --exclude='./test-results' -cf - .) | (cd "$work/repo" && tar -xf -)
+cd "$work/repo"
+patch --batch --forward --fuzz=0 --binary -p1 < "$pricing/native-pricing-review.patch"
+verify "$pricing" native-pricing-review.patch "$work/repo" after
+verify "$measurement" measurement-review.patch "$work/repo" before
+patch --batch --forward --fuzz=0 --binary -p1 < "$measurement/measurement-review.patch"
+verify "$measurement" measurement-review.patch "$work/repo" after
+verify "$here/../R6_5B2" plan-recovery-review.patch "$work/repo" before
+patch --batch --forward --fuzz=0 --binary -p1 < "$here/../R6_5B2/plan-recovery-review.patch"
+verify "$here/../R6_5B2" plan-recovery-review.patch "$work/repo" after
+verify "$here/../R6_5B22" measurement-evidence-review.patch "$work/repo" before
+patch --batch --forward --fuzz=0 --binary -p1 < "$here/../R6_5B22/measurement-evidence-review.patch"
+verify "$here/../R6_5B22" measurement-evidence-review.patch "$work/repo" after
+verify "$here" geometry-completeness-review.patch "$work/repo" before
+patch --batch --forward --fuzz=0 --binary -p1 < "$here/geometry-completeness-review.patch"
+verify "$here" geometry-completeness-review.patch "$work/repo" after
+node tests/pricing-r65a/generate-manual-harness.cjs
+bash "$here/../R6_5A/RUN_ISOLATED_TESTS.sh"
+bash "$here/../R6_5A/RUN_CONVERGENCE_TESTS.sh"
+node scripts/test-pricing-strategies.mjs
+# Direct additional native suites, outside the established cumulative count.
+"${TSC:-tsc}" --target ES2022 --module commonjs --moduleResolution node --strict --esModuleInterop --skipLibCheck --typeRoots "$NODE_TYPES_ROOT" --types node --rootDir . --outDir "$work/native" \
+ app/lib/takeoff/calibrationRecompute.test.ts app/lib/takeoff/calibration.test.ts app/lib/takeoff/calibrationCodec.test.ts \
+ app/lib/takeoff/precision/precisionGeometry.test.ts app/lib/takeoff/precision/precisionEditor.test.ts app/lib/takeoff/precision/touchOutlines.test.ts app/lib/takeoff/precision/precisionWorkedExamples.test.ts
+node --test "$work/native"/app/lib/takeoff/calibration{Recompute,,Codec}.test.js "$work/native"/app/lib/takeoff/precision/{precisionGeometry,precisionEditor,touchOutlines,precisionWorkedExamples}.test.js
+
+# Optional independent actual PDF parser benchmark; no production dependency.
+if python3 -c 'import fitz' 2>/dev/null; then
+  "${TSC:-tsc}" --target ES2022 --module commonjs --moduleResolution node --strict --esModuleInterop --skipLibCheck --typeRoots "$NODE_TYPES_ROOT" --types node --rootDir . --outDir "$work/pdf" tests/convergence/r65b2-recovery.test.ts tests/convergence/r65b22-review.test.ts
+  python3 tests/plan-r65b2/pdf-oracle.py > "$work/fixtures.json"
+  node tests/plan-r65b2/check-pdf-oracle.cjs "$work/pdf/app/lib/takeoff" "$work/fixtures.json"
+  python3 tests/plan-r65b22/pdf-gap-oracle.py > "$work/gaps.json"
+  node tests/plan-r65b2/check-pdf-oracle.cjs "$work/pdf/app/lib/takeoff" "$work/gaps.json"
+  python3 tests/plan-r65b22/review-demo-fixture.py > "$work/demo.json"
+  node tests/plan-r65b22/build-review-demo.cjs "$work/pdf/app/lib/takeoff" "$work/demo.json" "$work/demo.html"
+  if [[ -n "${REVIEW_DEMO_OUT:-}" ]]; then cp "$work/demo.html" "$REVIEW_DEMO_OUT"; fi
+else
+  echo 'Independent PDF oracle skipped: optional PyMuPDF not installed'
+fi
+
+# Optional independent polygon-set oracle (research only; no production dependency).
+if python3 -c 'import shapely' 2>/dev/null; then
+  "${TSC:-tsc}" --target ES2022 --module commonjs --moduleResolution node --strict --esModuleInterop --skipLibCheck --typeRoots "$NODE_TYPES_ROOT" --types node --rootDir . --outDir "$work/coverage" tests/convergence/r65b3-completeness.test.ts
+  python3 tests/plan-r65b3/coverage-oracle.py > "$work/coverage-fixtures.json"
+  node tests/plan-r65b3/check-coverage-oracle.cjs "$work/coverage/app/lib/takeoff" "$work/coverage-fixtures.json"
+else
+  echo 'Independent geometry oracle skipped: optional Shapely not installed'
+fi

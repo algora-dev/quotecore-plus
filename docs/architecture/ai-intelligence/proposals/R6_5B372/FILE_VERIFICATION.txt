@@ -1,0 +1,1 @@
+4064 previous repository archive files preserved byte-for-byte. All 290 previous overlay identities verified. Seven staged patch targets verified before/after in exact final runner (exit 0). Public additions contain code, generic tests and handovers only; new private evidence separately packaged.

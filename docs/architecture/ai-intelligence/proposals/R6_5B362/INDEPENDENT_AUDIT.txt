@@ -1,0 +1,2 @@
+per-lane: 10 independent shoelace/slope face checks, 96 unique purchased roots, grouped schedule/cover balance PASS
+bank-first: 10 independent shoelace/slope face checks, 72 unique purchased roots, grouped schedule/cover balance PASS

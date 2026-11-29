@@ -1,0 +1,26 @@
+{
+  "stage": "R6.5B3.7.1",
+  "patch_sha256": "279d85e3879b4c9733fe05f702ed23efdbf939d3be2e50cecc36a0923d735a48",
+  "changes": {
+    "app/lib/intelligence/quantities/native-mount.ts": {
+      "before": null,
+      "after": "6867baf9556851b86dc1466db2e1e5b570d58ffcdd2a90ac2b4927287ce576b7"
+    },
+    "app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts": {
+      "before": null,
+      "after": "f97f64471bcfd118b18ed52f0757113e0436c24f0225dec85b70807b5d4c3892"
+    },
+    "app/(auth)/[workspaceSlug]/quotes/[id]/intelligence-review/page.tsx": {
+      "before": null,
+      "after": "b80a770c2cbcf012f1f4b88710f44755b64a865e9ea22c2cfc99022a265996f9"
+    },
+    "app/components/intelligence/UnifiedQuantityReview.tsx": {
+      "before": "38daa505b12b1eee0d0872b8259ac34924482f2fee858ce59e82b1f3bd8aba38",
+      "after": "f6bb1c510cb57dfa1ef0aa98f317f7195560f677a0294c5b4251ad7668366597"
+    },
+    "tests/convergence/r65b371-native-mount.test.ts": {
+      "before": null,
+      "after": "5d8e23e28e4585fc0335cc1f0cc1defcc291964488afdd6e5ba80c3979c01563"
+    }
+  }
+}

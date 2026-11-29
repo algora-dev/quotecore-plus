@@ -1,0 +1,102 @@
+TAP version 13
+# Subtest: reject scope
+ok 1 - reject scope
+  ---
+  duration_ms: 1.009067
+  type: 'test'
+  ...
+# Subtest: reject rules
+ok 2 - reject rules
+  ---
+  duration_ms: 0.141715
+  type: 'test'
+  ...
+# Subtest: reject nullLibrary
+ok 3 - reject nullLibrary
+  ---
+  duration_ms: 0.070196
+  type: 'test'
+  ...
+# Subtest: reject nullMethod
+ok 4 - reject nullMethod
+  ---
+  duration_ms: 0.111609
+  type: 'test'
+  ...
+# Subtest: reject methodOnly
+ok 5 - reject methodOnly
+  ---
+  duration_ms: 0.12528
+  type: 'test'
+  ...
+# Subtest: reject duplicates
+ok 6 - reject duplicates
+  ---
+  duration_ms: 0.324251
+  type: 'test'
+  ...
+# Subtest: reject injectedPrice
+ok 7 - reject injectedPrice
+  ---
+  duration_ms: 0.161614
+  type: 'test'
+  ...
+# Subtest: reject badHash
+ok 8 - reject badHash
+  ---
+  duration_ms: 0.131769
+  type: 'test'
+  ...
+# Subtest: reject tooMany
+ok 9 - reject tooMany
+  ---
+  duration_ms: 0.235085
+  type: 'test'
+  ...
+# Subtest: fresh server choices and method, no authority
+ok 10 - fresh server choices and method, no authority
+  ---
+  duration_ms: 48.422544
+  type: 'test'
+  ...
+# Subtest: reject concurrent request, release after completion
+ok 11 - reject concurrent request, release after completion
+  ---
+  duration_ms: 9.918705
+  type: 'test'
+  ...
+# Subtest: release after failure and recheck authority
+ok 12 - release after failure and recheck authority
+  ---
+  duration_ms: 5.832524
+  type: 'test'
+  ...
+# Subtest: stale selection cannot be replayed after host stamp changes
+ok 13 - stale selection cannot be replayed after host stamp changes
+  ---
+  duration_ms: 8.273907
+  type: 'test'
+  ...
+1..13
+# tests 13
+# suites 0
+# pass 13
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 174.38007
+HTTP: 7 negative cases held; authorized initial response passed
+1280x900 (injected test transport): 3 explicit library selections; 3 native methods; physical ledger unchanged; no authority; no horizontal overflow
+390x844 (injected test transport): 3 explicit library selections; 3 native methods; physical ledger unchanged; no authority; no horizontal overflow
+Review rejected: ContractError Invalid intelligence field: workstation request
+Review rejected: ContractError Invalid intelligence field: stale unified review
+Review rejected: ContractError Invalid intelligence field: library decision required
+
+HTTP: 7 negative cases held; authorized initial response passed
+1280x900 (injected test transport): 4 explicit library selections; 4 native methods; physical ledger unchanged; no authority; no horizontal overflow
+390x844 (injected test transport): 4 explicit library selections; 4 native methods; physical ledger unchanged; no authority; no horizontal overflow
+Review rejected: ContractError Invalid intelligence field: workstation request
+Review rejected: ContractError Invalid intelligence field: stale unified review
+Review rejected: ContractError Invalid intelligence field: library decision required
+

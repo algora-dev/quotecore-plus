@@ -1,0 +1,42 @@
+{
+  "stage": "R6.5B3.7.4",
+  "patch_sha256": "65d903bf8ff2f433d105ebff479c4e564bbf445adf85a153eff01352c134d515",
+  "changes": {
+    "app/components/intelligence/UnifiedQuantityReview.tsx": {
+      "before": "dfef490dca77a8fd8e26db1c9bb09510132c39821b52b3e6ea46b0a5f24e0efb",
+      "after": "7e77955085b6bd4f15617ecb596c189c275d5a7b075de53f123b2ec60e3c2619"
+    },
+    "app/lib/intelligence/quantities/native-mount.ts": {
+      "before": "23392b45d598ce34d4b987601bab993ed42c4a691ec5a3781603852396299c04",
+      "after": "a72446e510ea6c126552529ffaada5d997ebb89f0482335fde8523530827e3c4"
+    },
+    "app/lib/smart-assistant/library-workflow/native-review-pilot.server.ts": {
+      "before": "42c38d40a84e7c5a25cd262cdee0e92a5016656b0b09e2b796fc7725f63fd083",
+      "after": "27491ff8292d786a63e93b2c929232b2800516e887c66f86fd9d8acb87196603"
+    },
+    "app/lib/intelligence/quantities/review-settings.ts": {
+      "before": null,
+      "after": "00cc1babfdf4fb954ac531c5381f511a4fa2b518ee95bd5a7344ad5ec2a9d842"
+    },
+    "app/lib/intelligence/quantities/targeted-reread.ts": {
+      "before": null,
+      "after": "bffb564c67b4d0673d931e33b179a994a73073f44206a38aef048194fb3c1626"
+    },
+    "scripts/intelligence-pilot/read-reread-region.py": {
+      "before": null,
+      "after": "979bece53355e34af0ce6c967eb220539e4231b61ed559900b745df846b79500"
+    },
+    "scripts/intelligence-pilot/reread-region.cjs": {
+      "before": null,
+      "after": "af660936ccf580c9ab4d741ed6e29a5e049dc9b6df4d065972d44ff929ead8a8"
+    },
+    "scripts/intelligence-pilot/test-reread-regions.cjs": {
+      "before": null,
+      "after": "14697f2f16d253bd12128744125c98a09a6116a447091d57366a9899285f95bb"
+    },
+    "tests/convergence/r65b374-settings-reread.test.ts": {
+      "before": null,
+      "after": "16d9c75d346103e6a87328b01412a619321fbafcda055feedbbdb2b71438b398"
+    }
+  }
+}

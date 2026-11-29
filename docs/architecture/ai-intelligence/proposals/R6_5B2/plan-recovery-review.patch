@@ -1,0 +1,217 @@
+--- /dev/null
++++ b/app/lib/takeoff/planEvidence.ts
+@@ -0,0 +1,65 @@
++/** Parser-neutral, read-only plan evidence. Input MUST be loaded by an authorized
++ * server-side adapter from immutable bytes, never supplied as trusted by a model.
++ * One selected view; no claim that a PDF page or vector drawing is to scale. */
++import {applyAffine,buildSourceToScene,distance,isPointInRaster} from './calibrationCoordinates';
++import {parseDistanceSuggestion} from './calibrationCandidates';
++import type {Affine2D,CalibrationImageDescriptor,DistanceUnit,Point} from './calibrationTypes';
++export type Box={x:number;y:number;width:number;height:number};
++export type PlanIdentity={documentHash:string;pageIndex:number;pageId:string;imageRevision:string;viewId:string};
++export type PlanLabel={id:string;text:string;center:Point;direction:Point};
++export type PlanSegment={id:string;p1:Point;p2:Point};
++export type PlanSource={identity:PlanIdentity;sourceWidth:number;sourceHeight:number;view:Box};
++export type PlanEvidence=PlanSource&{labels:PlanLabel[];segments:PlanSegment[];complete:boolean};
++export type ReferenceProposal={id:string;labelId:string;segmentId:string;label:string;sceneP1:Point;sceneP2:Point;confirmedDistance:number;confirmedUnit:DistanceUnit};
++export type PlanExtraction={state:'candidate';identity:PlanIdentity;scene:CalibrationImageDescriptor;references:ReferenceProposal[];diagnostics:string[];writeAuthorized:false}|{state:'held';reason:string;writeAuthorized:false};
++const hold=(reason:string):PlanExtraction=>({state:'held',reason,writeAuthorized:false});
++const validId=(x:unknown):x is string=>typeof x==='string'&&x.length>0&&x.length<=256;
++const validPoint=(p:Point)=>!!p&&Number.isFinite(p.x)&&Number.isFinite(p.y);
++const sameIdentity=(a:PlanIdentity,b:PlanIdentity)=>!!a&&!!b&&/^[a-f0-9]{64}$/.test(a.documentHash)&&Number.isSafeInteger(a.pageIndex)&&a.pageIndex>=0&&validId(a.pageId)&&validId(a.imageRevision)&&validId(a.viewId)&&a.documentHash===b.documentHash&&a.pageIndex===b.pageIndex&&a.pageId===b.pageId&&a.imageRevision===b.imageRevision&&a.viewId===b.viewId;
++const inside=(p:Point,b:Box)=>validPoint(p)&&isPointInRaster({x:p.x-b.x,y:p.y-b.y},b.width,b.height);
++/** PDF.js viewport transform already accounts for crop, rotation and PDF y-axis.
++ * Do not stretch into rounded canvas extents. Adapter supplies the EXACT viewport
++ * used to render the immutable raster; canvas padding remains blank. */
++export function pdfPointToSource(viewport:Affine2D,p:Point):Point {return applyAffine(viewport,p);}
++/** PDF.js text item projection. Only complete individual explicit-unit labels
++ * are eligible downstream. Split text, angled/vertical writing and ambiguous
++ * font metrics are not reconstructed here. Native parser may supply better spans. */
++export function projectPdfTextItem(item:{str:string;transform:Affine2D;width:number; height:number;dir?:string},viewport:Affine2D,id:string):PlanLabel|null {
++ if(!item||typeof item.str!=='string'||item.str.length>128||item.dir==='ttb'||!Array.isArray(item.transform)||item.transform.length!==6||!item.transform.every(Number.isFinite)||!Number.isFinite(item.width)||item.width<=0||!Number.isFinite(item.height)||item.height<=0)return null;
++ const [a,b,c,d,x,y]=item.transform;const len=Math.hypot(a,b),h=Math.hypot(c,d);if(!len||!h)return null;
++ const origin={x:x+a/len*item.width/2+c/h*item.height/2,y:y+b/len*item.width/2+d/h*item.height/2};
++ const center=pdfPointToSource(viewport,origin),end=pdfPointToSource(viewport,{x:origin.x+a/len,y:origin.y+b/len});
++ const direction={x:end.x-center.x,y:end.y-center.y};return validPoint(center)&&validPoint(direction)?{id,text:item.str,center,direction}:null;
++}
++/** Conservative candidate association: centered, parallel label near exactly
++ * one straight span. Not a dimension-symbol detector. Ambiguity is preserved.
++ * Only explicit units; no country/unit inference or use of printed scale ratio. */
++export function extractPlanReferences(expected:PlanSource,input:PlanEvidence):PlanExtraction {
++ if(!expected||!input||!sameIdentity(expected.identity,input.identity))return hold('stale_or_wrong_source');
++ if(input.complete!==true)return hold('incomplete_parser_evidence');
++ const {sourceWidth:w,sourceHeight:h,view,labels,segments}=input;
++ if(!expected.view||w!==expected.sourceWidth||h!==expected.sourceHeight||!view||['x','y','width','height'].some(k=>view[k as keyof Box]!==expected.view[k as keyof Box]))return hold('scene_binding_mismatch');
++ if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<=0||h<=0||w>20000||h>20000||w*h>100_000_000||!view||![view.x,view.y,view.width,view.height].every(Number.isFinite)||view.width<=0||view.height<=0||!isPointInRaster({x:view.x,y:view.y},w,h)||!isPointInRaster({x:view.x+view.width,y:view.y+view.height},w,h))return hold('invalid_scene');
++ if(!Array.isArray(labels)||!Array.isArray(segments)||labels.length>500||segments.length>5000||labels.length*segments.length>500_000)return hold('extraction_budget_exceeded');
++ if(!Array.from(labels).every(l=>l&&validId(l.id)&&typeof l.text==='string'&&l.text.length<=128&&validPoint(l.center)&&isPointInRaster(l.center,w,h)&&validPoint(l.direction)&&Math.hypot(l.direction.x,l.direction.y)>0)||!Array.from(segments).every(s=>s&&validId(s.id)&&validPoint(s.p1)&&validPoint(s.p2)&&isPointInRaster(s.p1,w,h)&&isPointInRaster(s.p2,w,h))||new Set(labels.map(l=>l.id)).size!==labels.length||new Set(segments.map(s=>s.id)).size!==segments.length)return hold('invalid_parser_evidence');
++ const mapped=buildSourceToScene(w,h);const scale=mapped.transform[0];
++ const scene:CalibrationImageDescriptor={pageId:expected.identity.pageId,imageRevision:expected.identity.imageRevision,frameKey:`${expected.identity.pageId}:${expected.identity.imageRevision}:${w}x${h}`,sourceWidth:w,sourceHeight:h,sceneWidth:mapped.sceneWidth,sceneHeight:mapped.sceneHeight,sourceToScene:mapped.transform,coordinateFrame:'takeoff-scene-v1',geometryVersion:1};
++ const diagnostics:string[]=[];const references:ReferenceProposal[]=[];let witnessChecks=0;
++ const spans=segments.filter(s=>inside(s.p1,view)&&inside(s.p2,view)).map(s=>({...s,length:distance(s.p1,s.p2)})).filter(s=>s.length*scale>=40);
++ for(const l of labels.filter(l=>inside(l.center,view))){
++  const parsed=parseDistanceSuggestion(l.text,null);if(!parsed||!Number.isFinite(parsed.distance)||parsed.distance<=0)continue;
++  const dn=Math.hypot(l.direction.x,l.direction.y);
++  const matches=spans.filter(s=>{const dx=s.p2.x-s.p1.x,dy=s.p2.y-s.p1.y,ux=dx/s.length,uy=dy/s.length;const vx=l.center.x-s.p1.x,vy=l.center.y-s.p1.y;const along=vx*ux+vy*uy,off=Math.abs(vx*uy-vy*ux);return Math.abs((ux*l.direction.x+uy*l.direction.y)/dn)>=0.985&&Math.abs(along/s.length-0.5)<=0.15&&off*scale<=Math.min(24,s.length*scale*0.15);});
++  if(matches.length!==1){diagnostics.push(`${l.id}:${matches.length?'ambiguous_span':'no_span'}`);continue;}
++  const s=matches[0];
++  // A bare line next to text can be a wall or annotation. Require transverse
++  // endpoint marks, and retain the association as a proposal even then.
++  const witnesses=(p:Point)=>segments.filter(t=>{witnessChecks++;if(t.id===s.id||!inside(t.p1,view)||!inside(t.p2,view))return false;const len=distance(t.p1,t.p2);if(len*scale<2||len*scale>32)return false;const tx=t.p2.x-t.p1.x,ty=t.p2.y-t.p1.y;const cross=Math.abs((s.p2.x-s.p1.x)*ty-(s.p2.y-s.p1.y)*tx)/(len*s.length);const u=((p.x-t.p1.x)*tx+(p.y-t.p1.y)*ty)/(len*len);const closest={x:t.p1.x+Math.max(0,Math.min(1,u))*tx,y:t.p1.y+Math.max(0,Math.min(1,u))*ty};return cross>=0.5&&distance(closest,p)*scale<=2;});
++  if(witnessChecks+2*segments.length>500_000)return hold('extraction_budget_exceeded');
++  const first=witnesses(s.p1),second=witnesses(s.p2);if(!first.some(a=>second.some(b=>a.id!==b.id))){diagnostics.push(`${l.id}:missing_endpoint_marks`);continue;}
++  references.push({id:`${l.id.length}:${l.id}:${s.id}`,labelId:l.id,segmentId:s.id,label:l.text,sceneP1:applyAffine(mapped.transform,s.p1),sceneP2:applyAffine(mapped.transform,s.p2),confirmedDistance:parsed.distance,confirmedUnit:parsed.unit});
++ }
++ const counts=new Map<string,number>();for(const r of references)counts.set(r.segmentId,(counts.get(r.segmentId)??0)+1);
++ const unique=references.filter(r=>{if(counts.get(r.segmentId)!>1){diagnostics.push(`${r.labelId}:shared_span`);return false;}return true;});
++ return {state:'candidate',identity:{...expected.identity},scene,references:unique,diagnostics,writeAuthorized:false};
++}
+--- /dev/null
++++ b/app/lib/takeoff/calibrationRecovery.ts
+@@ -0,0 +1,43 @@
++/** Read-only recovery assessment. No provider loop, approval or storage.
++ * All extracted associations are proposals, not human-confirmed references.
++ * Endpoint and printed-distance error limits are explicit caller policy; bounds
++ * describe the supplied assumptions, not calibrated confidence probabilities. */
++import {computeEffectiveCalibration} from './calibration';
++import {convertToWorkingUnit,pairDistance} from './calibrationCandidates';
++import {distance} from './calibrationCoordinates';
++import type {WorkingUnit} from './calibrationTypes';
++import type {PlanExtraction,ReferenceProposal} from './planEvidence';
++export type RecoveryPolicy={maxLinearErrorPct:number;maxAreaErrorPct:number;endpointErrorPx:number;distanceErrorPct:number;workingUnit:WorkingUnit};
++export type RecoveryAction='inspect_source'|'inspect_ambiguous_labels'|'find_independent_reference'|'investigate_conflicting_references'|'refine_endpoints'|'review_candidate';
++export type RecoveryResult={state:'held';reason:string;next:RecoveryAction;writeAuthorized:false}|{state:'candidate';next:'review_candidate';referenceIds:string[];scale:number;unit:WorkingUnit;linearErrorBoundPct:number;areaErrorBoundPct:number;writeAuthorized:false};
++const hold=(reason:string,next:RecoveryAction):RecoveryResult=>({state:'held',reason,next,writeAuthorized:false});
++export function assessCalibrationRecovery(extraction:PlanExtraction,policy:RecoveryPolicy):RecoveryResult{
++ if(!policy||![policy.maxLinearErrorPct,policy.maxAreaErrorPct,policy.endpointErrorPx,policy.distanceErrorPct].every(Number.isFinite)||policy.maxLinearErrorPct<=0||policy.maxLinearErrorPct>100||policy.maxAreaErrorPct<=0||policy.maxAreaErrorPct>100||policy.endpointErrorPx<=0||policy.distanceErrorPct<0||policy.distanceErrorPct>=100||!['meters','feet'].includes(policy.workingUnit))return hold('explicit_accuracy_policy_required','inspect_source');
++ if(extraction.state==='held')return hold(extraction.reason,'inspect_source');
++ if(extraction.diagnostics.some(x=>x.endsWith(':ambiguous_span')||x.endsWith(':shared_span')))return hold('ambiguous_dimension_associations','inspect_ambiguous_labels');
++ const refs=extraction.references;
++ if(refs.length<2)return hold('insufficient_references','find_independent_reference');
++ if(extraction.diagnostics.length)return hold('unresolved_dimension_associations','inspect_ambiguous_labels');
++ if(refs.length>64)return hold('reference_budget_exceeded','inspect_source');
++ const intervals=refs.map(r=>{const span=distance(r.sceneP1,r.sceneP2),d=convertToWorkingUnit(r.confirmedDistance,r.confirmedUnit,policy.workingUnit),e=2*policy.endpointErrorPx,f=policy.distanceErrorPct/100;return {r,span,lo:d*(1-f)/(span+e),hi:d*(1+f)/(span-e),scale:d/span};});
++ if(intervals.some(r=>r.span<=2*policy.endpointErrorPx||![r.lo,r.hi,r.scale].every(x=>Number.isFinite(x)&&x>0)))return hold('invalid_reference_interval','refine_endpoints');
++ const lo=Math.max(...intervals.map(r=>r.lo)),hi=Math.min(...intervals.map(r=>r.hi));
++ if(lo>hi)return hold('inconsistent_scale_intervals','investigate_conflicting_references');
++ // Correlated/reversed spans and references sharing endpoints do not establish
++ // independence. Require a nonparallel pair in the same selected view.
++ const independent=(a:ReferenceProposal,b:ReferenceProposal)=>{
++  const p=[a.sceneP1,a.sceneP2],q=[b.sceneP1,b.sceneP2];if(p.some(x=>q.some(y=>distance(x,y)<=2*policy.endpointErrorPx))||pairDistance({p1:p[0],p2:p[1]},{p1:q[0],p2:q[1]})<=2*policy.endpointErrorPx)return false;
++  const ax=p[1].x-p[0].x,ay=p[1].y-p[0].y,bx=q[1].x-q[0].x,by=q[1].y-q[0].y;return Math.abs(ax*by-ay*bx)/(distance(p[0],p[1])*distance(q[0],q[1]))>=0.5;
++ };
++ const ranked=intervals.slice().sort((a,b)=>a.span===b.span?(a.r.id<b.r.id?-1:a.r.id>b.r.id?1:0):b.span-a.span);
++ let pair:typeof ranked=[];for(const a of ranked){const b=ranked.find(b=>a!==b&&independent(a.r,b.r));if(b){pair=[a,b];break;}}
++ if(pair.length!==2)return hold('no_independent_direction_pair','find_independent_reference');
++ const third=ranked.find(c=>!pair.includes(c)&&pair.every(a=>independent(a.r,c.r)));if(third)pair.push(third);
++ const effective=computeEffectiveCalibration(pair.map(x=>x.r),policy.workingUnit);
++ // Conservative envelope of ALL reference intervals, not intersection only.
++ // Do not cherry-pick a good-looking subset or imply agreement proves accuracy.
++ const low=Math.min(...intervals.map(x=>x.lo))/effective.scale,high=Math.max(...intervals.map(x=>x.hi))/effective.scale;
++ const linear=100*Math.max(Math.abs(1-low),Math.abs(high-1)),area=100*Math.max(Math.abs(1-low*low),Math.abs(high*high-1));
++ if(effective.disagreementWarning||linear>policy.maxLinearErrorPct||area>policy.maxAreaErrorPct)return hold('accuracy_budget_exceeded','refine_endpoints');
++ return {state:'candidate',next:'review_candidate',referenceIds:pair.map(x=>x.r.id),scale:effective.scale,unit:policy.workingUnit,linearErrorBoundPct:linear,areaErrorBoundPct:area,writeAuthorized:false};
++}
+--- /dev/null
++++ b/tests/convergence/r65b2-recovery.test.ts
+@@ -0,0 +1,32 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {extractPlanReferences,projectPdfTextItem,type PlanEvidence,type PlanSegment,type PlanLabel} from '../../app/lib/takeoff/planEvidence';
++import {assessCalibrationRecovery,type RecoveryPolicy} from '../../app/lib/takeoff/calibrationRecovery';
++import {measureCurrentGeometry} from '../../app/lib/takeoff/headlessMeasurement';
++import {encodeCalibrationMetadata} from '../../app/lib/takeoff/calibrationCodec';
++import type {AcceptedReferenceDraft} from '../../app/lib/takeoff/calibrationTypes';
++const p=(x:number,y:number)=>({x,y});
++const dim=(id:string,text:string,x:number,y:number,len:number,vertical=false):{labels:PlanLabel[];segments:PlanSegment[]}=>{
++ const a=p(x,y),b=vertical?p(x,y+len):p(x+len,y);const mark=(q:{x:number;y:number},suffix:string)=>({id:id+suffix,p1:vertical?p(q.x-5,q.y):p(q.x,q.y-5),p2:vertical?p(q.x+5,q.y):p(q.x,q.y+5)});
++ return {labels:[{id:id+'l',text,center:vertical?p(x-10,y+len/2):p(x+len/2,y-10),direction:vertical?p(0,1):p(1,0)}],segments:[{id,p1:a,p2:b},mark(a,'a'),mark(b,'b')]};
++};
++const fixture=(...dims:ReturnType<typeof dim>[]):PlanEvidence=>({identity:{documentHash:'a'.repeat(64),pageIndex:0,pageId:'page',imageRevision:'sha256-img-on1',viewId:'main'},sourceWidth:1000,sourceHeight:800,view:{x:0,y:0,width:1000,height:800},labels:dims.flatMap(d=>d.labels),segments:dims.flatMap(d=>d.segments),complete:true});
++const base=()=>fixture(dim('h','10 m',100,100,400),dim('v','5000 mm',700,200,200,true));
++const policy:RecoveryPolicy={maxLinearErrorPct:2,maxAreaErrorPct:4,endpointErrorPx:0.5,distanceErrorPct:0.1,workingUnit:'meters'};
++const extract=(f=base())=>extractPlanReferences(base(),f);
++const recover=(f=base(),p=policy)=>assessCalibrationRecovery(extract(f),p);
++const candidate=(f=base())=>{const r=extract(f);if(r.state!=='candidate')throw Error(r.reason);return r;};
++const reason=(f:PlanEvidence,code:string)=>{const r=recover(f);assert.equal(r.state,'held');if(r.state==='held')assert.equal(r.reason,code);assert.equal(r.writeAuthorized,false);};
++test('native PDF text item projection handles PDF y flip and rotated view',()=>{const item={str:'10 m',transform:[10,0,0,10,20,30] as const,width:40,height:10,dir:'ltr'};assert.deepEqual(projectPdfTextItem(item,[2,0,0,-2,0,200],'x'),{id:'x',text:'10 m',center:p(80,130),direction:p(2,0)});assert.deepEqual(projectPdfTextItem(item,[0,2,2,0,0,0],'x'),{id:'x',text:'10 m',center:p(70,80),direction:p(0,2)});assert.equal(projectPdfTextItem({...item,dir:'ttb'},[1,0,0,1,0,0],'x'),null);});
++test('two explicit independently directed dimensions recover native candidate scale',()=>{const r=recover();assert.equal(r.state,'candidate');if(r.state==='candidate'){assert.equal(r.scale,0.025);assert.equal(r.unit,'meters');assert.ok(r.areaErrorBoundPct>r.linearErrorBoundPct);assert.equal(r.referenceIds.length,2);}assert.equal(r.writeAuthorized,false);});
++test('imperial references use existing strict unit conversion',()=>{const f=fixture(dim('h','10 ft',100,100,400),dim('v','60 in',700,200,200,true));const r=recover(f,{...policy,workingUnit:'feet'});assert.equal(r.state,'candidate');if(r.state==='candidate')assert.equal(r.scale,0.025);});
++test('document, page, image, view and raster bindings fail closed',()=>{for(const [key,value] of Object.entries({documentHash:'b'.repeat(64),pageIndex:1,pageId:'other',imageRevision:'stale',viewId:'detail'})){const f=base();Object.assign(f.identity,{[key]:value});assert.deepEqual(extract(f),{state:'held',reason:'stale_or_wrong_source',writeAuthorized:false});}const f=base();f.sourceWidth=1200;assert.equal(extract(f).state,'held');});
++test('incomplete or malformed parser output and duplicate ids are rejected',()=>{const f=base();assert.equal(extract({...f,complete:false}).state,'held');assert.equal(extract({...f,labels:[...f.labels,f.labels[0]]}).state,'held');assert.equal(extract({...f,segments:[...f.segments,{id:'bad',p1:p(-1,0),p2:p(2,3)}]}).state,'held');assert.equal(extract({...f,labels:new Array(1)}).state,'held');});
++test('bare numbers, scale ratios, missing endpoint marks and unrelated text do not calibrate',()=>{for(const text of ['10000','1:50','10 m2','10 m notes']){const f=base();f.labels[0].text=text;assert.equal(candidate(f).references.length,1);reason(f,'insufficient_references');}const f=base();f.segments=f.segments.filter(x=>x.id!=='ha');assert.equal(candidate(f).references.length,1);});
++test('ambiguous competing spans and shared labels are not resolved by nearest guess',()=>{const f=base();f.segments.push({id:'parallel',p1:p(100,105),p2:p(500,105)});reason(f,'ambiguous_dimension_associations');const g=base();g.labels.push({...g.labels[0],id:'extra'});reason(g,'ambiguous_dimension_associations');});
++test('parallel references cannot establish cross-direction scale consistency',()=>{reason(fixture(dim('a','10 m',100,100,400),dim('b','5 m',100,300,200)),'no_independent_direction_pair');});
++test('even sub-native-warning conflicts hold without dropping the inconvenient reference',()=>{reason(fixture(dim('h','10 m',100,100,400),dim('v','5.2 m',700,200,200,true)),'inconsistent_scale_intervals');const f=base();const extra=dim('extra','6 m',100,500,200);f.labels.push(...extra.labels);f.segments.push(...extra.segments);reason(f,'inconsistent_scale_intervals');});
++test('uncertainty policy is explicit and short noisy spans are held',()=>{assert.equal(recover(base(),{...policy,maxAreaErrorPct:0.1}).state,'held');assert.equal(recover(base(),{...policy,endpointErrorPx:0}).state,'held');assert.equal(recover(base(),{...policy,endpointErrorPx:100}).state,'held');});
++test('recovered proposals can feed actual native calculation only after explicit review conversion',()=>{const e=candidate();const r=assessCalibrationRecovery(e,policy);assert.equal(r.state,'candidate');if(r.state!=='candidate')return;const accepted:AcceptedReferenceDraft[]=e.references.filter(x=>r.referenceIds.includes(x.id)).map(x=>({id:x.id,source:'manual',candidateId:null,referenceId:null,candidateRevision:null,sceneP1:x.sceneP1,sceneP2:x.sceneP2,confirmedDistance:x.confirmedDistance,confirmedUnit:x.confirmedUnit,originalLabelText:x.label,valueCorrected:false}));const m=measureCurrentGeometry({imageRevision:e.identity.imageRevision,calibrationMetadata:encodeCalibrationMetadata({accepted,workingUnit:r.unit,imageRevision:e.identity.imageRevision}),type:'area',points:[p(100,100),p(500,100),p(500,300),p(100,300)],scene:{width:e.scene.sceneWidth,height:e.scene.sceneHeight}});assert.equal(m.state,'candidate');if(m.state==='candidate')assert.equal(m.value,50);});
++test('candidate selection is deterministic under evidence ordering',()=>{const f=base();const a=recover(f);f.labels.reverse();f.segments.reverse();assert.deepEqual(recover(f),a);});
++test('bounded evidence input and selected view isolation',()=>{const f=base();f.segments=Array.from({length:5001},(_,i)=>({id:String(i),p1:p(1,1),p2:p(2,2)}));assert.equal(extract(f).state,'held');const g=base();g.view={x:0,y:0,width:600,height:800};const r=extractPlanReferences(g,g);assert.equal(r.state,'candidate');if(r.state==='candidate')assert.equal(r.references.length,1);});
+--- /dev/null
++++ b/tests/plan-r65b2/pdf-oracle.py
+@@ -0,0 +1,43 @@
++"""Offline research fixture only. Requires PyMuPDF (no runtime dependency).
++Generate actual PDFs, reopen and extract native text/straight strokes; never use
++source construction geometry as parser output. Compare with independently known
++10 x 5 m physical geometry. Not a production PDF adapter or a field benchmark.
++"""
++import hashlib, json, sys, math
++import fitz
++
++def fixture(i, kind, rotation):
++    doc=fitz.open();page=doc.new_page(width=1000,height=800)
++    x,y=100+i*2,100+i;length=400+i*4;vlen=length/2
++    # Text is centred over marked spans. Use actual PDF glyph extraction.
++    def dim(a,b,text,vertical=False,marks=True):
++        page.draw_line(a,b)
++        for px,py in (a,b):
++            if marks: page.draw_line((px-5,py) if vertical else (px,py-5),(px+5,py) if vertical else (px,py+5))
++        width=fitz.get_text_length(text,fontsize=12)
++        if vertical: page.insert_text((a[0]-7,(a[1]+b[1])/2+width/2),text,fontsize=12,rotate=90)
++        else: page.insert_text(((a[0]+b[0])/2-width/2,a[1]-6),text,fontsize=12)
++    dim((x,y),(x+length,y),'10 m')
++    dim((750,220),(750,220+vlen),'5.2 m' if kind=='conflict' else '5 m',True,kind!='missing_marks')
++    if kind=='ambiguous': page.draw_line((x,y+3),(x+length,y+3))
++    page.set_rotation(rotation)
++    data=doc.tobytes();doc.close();parsed=fitz.open(stream=data,filetype='pdf');page=parsed[0]
++    raster=page.get_pixmap();matrix=page.rotation_matrix
++    def point(q):
++        p=fitz.Point(q)*matrix;return {'x':p.x,'y':p.y}
++    labels=[];segments=[]
++    for block in page.get_text('dict')['blocks']:
++        for line in block.get('lines',[]):
++            for span in line['spans']:
++                r=fitz.Rect(span['bbox']);center=point((r.x0+r.width/2,r.y0+r.height/2));a=point((0,0));b=point(line['dir']);labels.append({'id':f'l{len(labels)}','text':span['text'],'center':center,'direction':{'x':b['x']-a['x'],'y':b['y']-a['y']}})
++    for path in page.get_drawings():
++        for item in path['items']:
++            if item[0]=='l': segments.append({'id':f's{len(segments)}','p1':point(item[1]),'p2':point(item[2])})
++    ident={'documentHash':hashlib.sha256(data).hexdigest(),'pageIndex':0,'pageId':f'p{i}-{kind}-{rotation}','imageRevision':'sha256-'+hashlib.sha256(raster.samples).hexdigest()[:16]+'-fixture','viewId':'main'}
++    evidence={'identity':ident,'sourceWidth':raster.width,'sourceHeight':raster.height,'view':{'x':0,'y':0,'width':raster.width,'height':raster.height},'labels':labels,'segments':segments,'complete':True}
++    corners=[point(q) for q in [(x,y),(x+length,y),(x+length,y+vlen),(x,y+vlen)]]
++    parsed.close()
++    return {'kind':kind,'rotation':rotation,'evidence':evidence,'expectedScale':10/length,'points':corners}
++if __name__=='__main__':
++    cases=[fixture(i,kind,rotation) for i in range(4) for rotation in (0,90,180,270) for kind in ('valid','conflict','missing_marks','ambiguous')]
++    json.dump(cases,sys.stdout)
+--- /dev/null
++++ b/tests/plan-r65b2/check-pdf-oracle.cjs
+@@ -0,0 +1,19 @@
++// Actual TypeScript candidate compiled by runner, actual PDFs parsed independently.
++const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
++const root=process.argv[2],data=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));
++const {extractPlanReferences}=require(path.join(root,'planEvidence.js'));
++const {assessCalibrationRecovery}=require(path.join(root,'calibrationRecovery.js'));
++const {encodeCalibrationMetadata}=require(path.join(root,'calibrationCodec.js'));
++const {measureCurrentGeometry}=require(path.join(root,'headlessMeasurement.js'));
++const start=performance.now();let valid=0,held=0;
++for(const f of data){
++ const e=extractPlanReferences(f.evidence,f.evidence);assert.equal(e.state,'candidate');
++ const result=assessCalibrationRecovery(e,{maxLinearErrorPct:2,maxAreaErrorPct:4,endpointErrorPx:0.5,distanceErrorPct:0.1,workingUnit:'meters'});
++ if(f.kind!=='valid'){assert.equal(result.state,'held',JSON.stringify(f));held++;continue;}
++ assert.equal(result.state,'candidate',JSON.stringify({f,result,e}));assert.ok(Math.abs(result.scale-f.expectedScale)<1e-10);valid++;
++ // Fixture simulates explicit review; production proposals cannot approve themselves.
++ const accepted=e.references.filter(r=>result.referenceIds.includes(r.id)).map(r=>({...r,source:'manual',candidateId:null,referenceId:null,candidateRevision:null,originalLabelText:r.label,valueCorrected:false}));
++ const m=measureCurrentGeometry({imageRevision:e.identity.imageRevision,calibrationMetadata:encodeCalibrationMetadata({accepted,workingUnit:'meters',imageRevision:e.identity.imageRevision}),type:'area',points:f.points,scene:{width:e.scene.sceneWidth,height:e.scene.sceneHeight}});
++ assert.equal(m.state,'candidate');assert.ok(Math.abs(m.value-50)<1e-8);
++}
++console.log(`Independent PDF oracle: ${valid} valid scale + 50m2 cases, ${held} adversarial holds, ${data.length} generated actual PDF pages; candidate evaluation ${(performance.now()-start).toFixed(1)} ms (PDF construction/parsing excluded).`);

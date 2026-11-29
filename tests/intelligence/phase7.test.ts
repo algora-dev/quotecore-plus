@@ -55,3 +55,12 @@ test('bank-first canonical solver also returns a physically checked purchasing p
 test('two reviewed roof planes remain distinct and preserve different pitches',()=>{const r=request();r.roof.edges=[{id:'ridge',a:{x:0,y:40},b:{x:100,y:40},kind:'ridge'}];const found=proposeRoofFaces(r.roof);assert.equal(found.faces.length,2);r.faces=found.faces.map(f=>{const top=f.polygon.every(p=>p.y<=40);return confirmReviewedFace({...f,pitchDeg:top?15:30,flow:{x:0,y:top?-1:1},flowSource:'manual',lap:1,lapLocked:true});});const planes=reviewedPlaneSurfaces(r);assert.equal(planes.length,2);near(planes.reduce((a,p)=>a+p.planAreaM2,0),20);for(const p of planes){near(p.planAreaM2,10);near(p.surfaceAreaM2,10/Math.cos(p.pitchDeg*Math.PI/180));assert.equal(p.globalElevation,null);}});
 test('profile supply comparison holds geometry fixed and does not rank commercial products',()=>{const a=request(),b=structuredClone(a);b.profile.id='alternative';b.profile.coverMm=800;const ar=runOptimisation(a),br=runOptimisation(b);const p=compareProfileSupply(a,ar,b,br);near(p.summaries[0].netRoofAreaM2,p.summaries[1].netRoofAreaM2);assert.equal(p.commercialRanking,null);assert.equal(p.requiresProductEquivalenceAndRateReview,true);b.roof.mmPerSceneUnit=55;assert.throws(()=>compareProfileSupply(a,ar,b,br));});
 test('local 3D vertices reflect pitch but never imply a shared elevation datum',()=>{const plane=reviewedPlaneSurfaces(request(30))[0];const zs=plane.localVerticesMm.map(p=>p.z);near(Math.max(...zs)-Math.min(...zs),4000*Math.tan(Math.PI/6));assert.equal(plane.globalElevation,null);});
+
+test('independent rectangular stock oracle: five 4m purchased roots, 20m² cover, 22m² physical metal',()=>{
+ const r=request(0);r.profile.leftLapMm=50;r.profile.rightLapMm=50;
+ const result=runOptimisation(r);
+ const p=projectOptimisation(r,result,'lineal-metres').proposal;
+ assert.equal(p.newSheets,5);near(p.purchasedLinealM,20);near(p.suppliedCoverAreaM2,20);near(p.suppliedProfileAreaM2,22);near(p.netApprovedRoofAreaM2,20);
+ near(projectOptimisation(r,result,'profile-square-metres').proposal.quantity,22);
+ assert.equal(p.orderReady,false);
+});

@@ -1,0 +1,38 @@
+{
+  "stage": "R6.5B3; apply after R6.5A2, R6.5B1, R6.5B2, R6.5B22",
+  "patch_sha256": "83fab4f32efb4c6270bf111a177d9822fe3e1147d2f8fa6b9967e6742ea8e5fb",
+  "changes": {
+    "app/lib/takeoff/geometryCompleteness.ts": {
+      "before": null,
+      "after": "11f2de6e68cbd5d25378fab17ad1c0e99cda29baddce4d412c0354b4776770da"
+    },
+    "app/lib/takeoff/measurementReview.ts": {
+      "before": "f3dd2bd845a9870058744eda875c651fa0bfcbf3bd3b1f96b32a47d6deeccec5",
+      "after": "1d546d404ac0a08224497b6b1eda2f9921c94ef87a6b38620202f4f8a8a84ff5"
+    },
+    "app/lib/takeoff/measurementReviewDisplay.ts": {
+      "before": "0160178a733bc46df445e2fb0bc704876e285d1e24d9ab4bacf270d3bafa6ab5",
+      "after": "70acf6b9aeb85713298fd102bd73c6430fb85cd790cc294ecd266740ebae4407"
+    },
+    "app/components/takeoff/MeasurementEvidenceReview.tsx": {
+      "before": "609113efceca732f67896421b649422e9d039964fbb36aa451c1c45c1064811b",
+      "after": "5546060a41b3ca99be6ce3164694f0a88d725943415ad99e8e0f394fedbc315a"
+    },
+    "tests/convergence/r65b3-completeness.test.ts": {
+      "before": null,
+      "after": "3fbc86f3d3d0a1f7ac7f353cbb7e0ce07a914aef5f400f872f257d08e3893aeb"
+    },
+    "tests/plan-r65b3/coverage-oracle.py": {
+      "before": null,
+      "after": "c5f1b58747648032373c7a03ad4d5e93f91e0e6a7f9bd9c2b374e0ddabaaaf6b"
+    },
+    "tests/plan-r65b3/check-coverage-oracle.cjs": {
+      "before": null,
+      "after": "0e5ddd6b33df05b294df7517692dafc79ff41baea47e47c4aee439ce168ba9fc"
+    },
+    "tests/plan-r65b22/build-review-demo.cjs": {
+      "before": "c2cdc15ade6c55452fb98faedc23e0aaf471cf620de3c029c6dc650cdd3cd6aa",
+      "after": "677a52052655e3732ed3f70864620ab739558653e476b52f896f250b3bce1680"
+    }
+  }
+}

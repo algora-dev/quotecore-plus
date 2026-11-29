@@ -1,0 +1,658 @@
+--- a/app/(auth)/[workspaceSlug]/quotes/actions.ts
++++ b/app/(auth)/[workspaceSlug]/quotes/actions.ts
+@@ -1567,7 +1567,7 @@
+       pitch_degrees?: number | string | null;
+     }> | null; error: Error | null };
+   if (entriesError || !entries) throw new Error('Cannot load component measurement entries for recalculation');
+-  if (entries.some(e => e.value_after_waste == null)) throw new Error('Missing component entry quantity');
++  if (entries.some(e => e.value_after_waste == null || !Number.isFinite(Number(e.value_after_waste)))) throw new Error('Missing component entry quantity');
+   const totalQtyRaw = sumDecimalQuantities(entries.map(e => Number(e.value_after_waste)));
+   const { data: comp, error: compError } = await supabase
+     .from('quote_components')
+@@ -1614,9 +1614,9 @@
+     if (libraryError || !libRow) throw new Error('Cannot load linked component pricing for recalculation');
+     if (libRow) {
+       strategy = libRow.pricing_strategy ?? 'per_unit';
+-      packPrice = libRow.pack_price ?? null;
+-      packSize = libRow.pack_size ?? null;
+-      packCoverageM2 = libRow.pack_coverage_m2 ?? null;
++      packPrice = libRow.pack_price == null ? null : Number(libRow.pack_price);
++      packSize = libRow.pack_size == null ? null : Number(libRow.pack_size);
++      packCoverageM2 = libRow.pack_coverage_m2 == null ? null : Number(libRow.pack_coverage_m2);
+       libSoldBy = libRow.sold_by ?? null;
+       libCoverWidthMm = Number(libRow.cover_width_mm ?? 0) || 0;
+     }
+@@ -1632,41 +1632,30 @@
+   // quantity-by-spacing entries. Re-applying spacing here would divide units
+   // by the spacing distance a second time and inflate pricing.
+   if (libSoldBy === 'lineal' && (!Number.isFinite(libCoverWidthMm) || libCoverWidthMm <= 0)) throw new Error('Missing or invalid effective cover width');
+-  const totalQtyBase = totalQtyRaw;
+-  const totalQty = libSoldBy === 'lineal' && libCoverWidthMm > 0 ? totalQtyBase / (libCoverWidthMm / 1000) : totalQtyBase;
+-  const needsAreaUnits = String(comp?.measurement_type) === 'area' && compConfig?.units_per_area_enabled === true;
++  // An existing lineal-cover row stores area entries and a lineal rate. Do not
++  // reinterpret those entries or the rate after a library width/basis change.
++  const savedWidth = compConfig?.cover_width_mm == null ? null : Number(compConfig.cover_width_mm);
++  const coverBasis = libSoldBy === 'lineal' ? { areaM2: totalQtyRaw, widthMm: libCoverWidthMm } : undefined;
++  if (savedWidth !== null && (!Number.isFinite(savedWidth) || savedWidth < 0)) throw new Error('Invalid saved effective cover width');
++  if (coverBasis && (String(comp.measurement_type) !== 'lineal' || savedWidth !== libCoverWidthMm)) throw new Error('Saved lineal-cover basis differs from library; review saved width and rate before recalculation');
++  if (!coverBasis && savedWidth !== null && savedWidth > 0 && String(comp.measurement_type) === 'lineal') throw new Error('Saved lineal-cover basis differs from library; review saved width and rate before recalculation');
++  const totalQty = coverBasis ? totalQtyRaw / (coverBasis.widthMm / 1000) : totalQtyRaw;
++  const needsAreaUnits = (String(comp?.measurement_type) === 'area' || !!coverBasis) && compConfig?.units_per_area_enabled === true;
+   const requiredUnits = needsAreaUnits
+     ? calculateRequiredAreaUnits(totalQtyRaw, compConfig?.units_per_area == null ? null : Number(compConfig.units_per_area)) : null;
+   if (needsAreaUnits && requiredUnits === null) throw new Error('Missing or invalid units-per-area calculation');
+ 
+-  const { computeMaterialCostByStrategy, computePackCount, rafterPitchFactor, hipValleyPitchFactor } = await import('@/app/lib/pricing/engine');
+-  const costResult = computeMaterialCostByStrategy({
+-    strategy,
+-    totalQuantity: totalQty,
+-    materialRate: comp?.material_rate ?? 0,
+-    packPrice,
+-    packSize,
+-    packCoverageM2,
+-  });
+-  const materialCost = costResult.cost;
+-  if (costResult.packDataMissing) {
+-    throw new Error(`Component pack pricing is missing or invalid (${strategy}); existing totals were not replaced`);
+-  }
+-  const labourCost = totalQty * (comp?.labour_rate ?? 0);
+-  const packCount = computePackCount({ strategy, totalQuantity: totalQty, packSize, packCoverageM2 });
+-  const pricedQuantity = strategy === 'per_unit' || packCount <= 0 ? null : packCount;
+-  // Snapshot the pack size so display can compute fractional pack counts
+-  // (e.g. 3.42 rolls) as final_quantity / pack_size_snapshot without needing
+-  // to join back to component_library. NULL for per_unit components.
+-  const packSizeForDisplay = strategy !== 'per_unit' && packSize && packSize > 0 ? packSize : null;
++  const { rafterPitchFactor, hipValleyPitchFactor } = await import('@/app/lib/pricing/engine');
++  if (totalQty < 0 || ![totalQty, Number(comp.material_rate ?? 0), Number(comp.labour_rate ?? 0)].every(Number.isFinite)) throw new Error('Invalid component quantity or rate');
+ 
+   // ── Calc audit trace ──────────────────────────────
+   // Build the audit object from the current calculation and persist it.
+   // Preserve existing overrides from the prior audit.
+-  const { traceComponentCalc } = await import('@/app/lib/pricing/calcTracer');
++  const { traceComponentCalc, savedPurchaseConflict } = await import('@/app/lib/pricing/calcTracer');
+   type CalcAudit = import('@/app/lib/pricing/calcTracer').CalcAudit;
+   const existingAudit = (comp as { calc_audit?: { overrides?: CalcAudit['overrides'] } } | null)?.calc_audit;
+   const existingOverrides = existingAudit?.overrides ?? [];
++  if (savedPurchaseConflict(existingAudit, {pricingStrategy:strategy,packPrice,packSize,packCoverageM2})) throw new Error('Saved purchasing settings differ from the library; review before replacing existing costs');
+ 
+   // Per-entry pitch (2026-07-08): entries store the pitch they were actually
+   // calculated at (RPC v7). Fall back to the component-level pitch for legacy
+@@ -1697,8 +1686,8 @@
+       };
+     }),
+     totalQuantity: totalQty,
+-    materialRate: comp?.material_rate ?? 0,
+-    labourRate: comp?.labour_rate ?? 0,
++    materialRate: Number(comp?.material_rate ?? 0),
++    labourRate: Number(comp?.labour_rate ?? 0),
+     pricingStrategy: strategy,
+     packPrice,
+     packSize,
+@@ -1710,8 +1699,13 @@
+     pitchDegrees: Number(comp?.calc_pitch_degrees ?? 0),
+     source: 'recalc',
+     existingOverrides,
++    coverBasis,
+   });
+ 
++  if (audit.packDataMissing) throw new Error(`Component pack pricing is missing or invalid (${strategy}); existing totals were not replaced`);
++  const { materialCost, labourCost, pricedQuantity } = audit;
++  // Preserve physical pack-size snapshot semantics for existing exports.
++  const packSizeForDisplay = audit.packSize;
+   if (![totalQty, materialCost, labourCost].every(Number.isFinite)) throw new Error('Invalid component calculation');
+   const { data: updated, error: updateError } = await supabase
+     .from('quote_components')
+--- a/app/lib/pricing/calcTracer.ts
++++ b/app/lib/pricing/calcTracer.ts
+@@ -23,10 +23,11 @@
+   rafterPitchFactor,
+   hipValleyPitchFactor,
+   applyWaste,
+-  computeMaterialCostByStrategy,
+-  computePackCount,
++  computeMaterialPurchase,
++  type CoverPurchasingBasis,
+   type PricingStrategy,
+ } from './engine';
++import { decimalProduct } from './decimal-quantity';
+ import type {
+   MeasurementType,
+   WasteType,
+@@ -134,6 +135,26 @@
+   overrides: CalcAuditOverride[];
+   /** Whether this audit was from digital takeoff or manual entry. */
+   source: 'takeoff' | 'manual' | 'recalc';
++  /** Area entries and effective width for lineal-cover purchasing. */
++  coverBasis?: CoverPurchasingBasis;
++}
++
++/** A normal quantity/rate edit is not an explicit commercial refresh.
++ * Complete saved audits bind the strategy and pack configuration. Legacy rows
++ * with no recorded strategy still need the separate migration/review policy.
++ * Never coerce missing pack prices to an approved zero. */
++export function savedPurchaseConflict(prior: unknown, next: {pricingStrategy: string; packPrice: unknown; packSize: unknown; packCoverageM2: unknown}): boolean {
++  if (!prior || typeof prior !== 'object' || Array.isArray(prior)) return false;
++  const p = prior as Record<string, unknown>;
++  if (typeof p.pricingStrategy !== 'string') return false;
++  const same = (a: unknown, b: unknown) => {
++    if (a == null || b == null) return a == null && b == null;
++    const valid = (v: unknown) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v));
++    return valid(a) && valid(b) && Number(a) === Number(b);
++  };
++  return p.pricingStrategy !== next.pricingStrategy || (next.pricingStrategy !== 'per_unit' &&
++    (!same(p.packPrice, next.packPrice) || !same(p.packSize, next.packSize) ||
++      (next.pricingStrategy === 'per_pack_coverage' && !same(p.packCoverageM2, next.packCoverageM2))));
+ }
+ 
+ // ─── Core Trace Function ────────────────────────────
+@@ -165,6 +186,7 @@
+   pitchDegrees: number;
+   source: 'takeoff' | 'manual' | 'recalc';
+   existingOverrides?: CalcAuditOverride[];
++  coverBasis?: CoverPurchasingBasis;
+ }
+ 
+ /**
+@@ -190,27 +212,24 @@
+     pitchDegrees,
+     source,
+     existingOverrides = [],
++    coverBasis,
+   } = params;
+ 
+   // Re-run the material cost calculation to capture pack details.
+-  const costResult = computeMaterialCostByStrategy({
++  const costResult = computeMaterialPurchase({
+     strategy: pricingStrategy,
+     totalQuantity,
+     materialRate,
+     packPrice,
+     packSize,
+     packCoverageM2,
++    coverBasis,
+   });
+ 
+-  const packCount = computePackCount({
+-    strategy: pricingStrategy,
+-    totalQuantity,
+-    packSize,
+-    packCoverageM2,
+-  });
++  const packCount = costResult.packCount;
+ 
+   const materialCost = costResult.cost;
+-  const labourCost = totalQuantity * labourRate;
++  const labourCost = decimalProduct(totalQuantity, labourRate);
+ 
+   // Build per-entry audit steps.
+   const auditEntries: CalcAuditEntry[] = entries.map((e) => {
+@@ -262,6 +281,7 @@
+     hasOverrides: existingOverrides.length > 0,
+     overrides: existingOverrides,
+     source,
++    ...(coverBasis ? { coverBasis } : {}),
+   };
+ }
+ 
+--- a/app/lib/pricing/decimal-quantity.ts
++++ b/app/lib/pricing/decimal-quantity.ts
+@@ -60,3 +60,28 @@
+   }
+   return value;
+ }
++
++/** One decimal evaluation, then one conversion to the native number API.
++ * Does not snap an already approximate geometric measurement to a boundary. */
++function toFiniteNumber(value: Decimal): number {
++  const result = Number(`${value.coefficient}e${value.exponent}`);
++  if (!Number.isFinite(result) || (result === 0 && value.coefficient !== 0n)) throw new RangeError('Quantity exceeds numeric range');
++  return result;
++}
++export function decimalProduct(a: number, b: number): number {
++  return toFiniteNumber(multiply(decimal(a), decimal(b)));
++}
++export function decimalAdd(a: number, b: number): number {
++  return toFiniteNumber(add(decimal(a), decimal(b)));
++}
++export function decimalPercentAllowance(value: number, percent: number): number {
++  const result = multiply(decimal(value), add(decimal(100), decimal(percent)));
++  return toFiniteNumber({...result, exponent: result.exponent - 2});
++}
++/** Area in m², effective width in mm, capacity in lineal metres.
++ * Divide the original decimal operands together, not an approximate lm value. */
++export function decimalCoverPackCount(areaM2: number, widthMm: number, capacityM: number): number {
++  if (!Number.isFinite(widthMm) || widthMm <= 0 || !Number.isFinite(capacityM) || capacityM <= 0) throw new RangeError('Invalid cover purchasing configuration');
++  const [n,d] = ratio(multiply(decimal(areaM2), decimal(1000)), multiply(decimal(widthMm), decimal(capacityM)));
++  return safeCount((n + d - 1n) / d);
++}
+--- a/app/lib/pricing/engine.ts
++++ b/app/lib/pricing/engine.ts
+@@ -1,7 +1,7 @@
+ // QuoteCore+ v2 Pricing Engine
+ // Unified calculation: dual input → pitch → waste → costs
+ 
+-import { decimalPackCount } from './decimal-quantity';
++import { decimalPackCount, decimalCoverPackCount, decimalPercentAllowance, decimalAdd, decimalProduct } from './decimal-quantity';
+ 
+ // Shared types live in app/lib/types.ts; we re-export them here so the
+ // pricing engine has a single source of truth for measurement/waste/pitch enums.
+@@ -75,13 +75,13 @@
+ 
+ export function applyWaste(value: number, wasteType: WasteType, wastePercent: number, wasteFixed: number): number {
+   switch (wasteType) {
+-    case 'percent': return value * (1 + (wastePercent || 0) / 100);
+-    case 'fixed': return value + (wasteFixed || 0);
++    case 'percent': return decimalPercentAllowance(value, wastePercent || 0);
++    case 'fixed': return decimalAdd(value, wasteFixed || 0);
+     // fixed_per_segment: in manual entry (1 segment per entry) this is
+     // equivalent to plain fixed. The digital takeoff path converts
+     // multi-segment counts before calling this function; this fallback
+     // ensures manual entries still get waste applied.
+-    case 'fixed_per_segment': return value + (wasteFixed || 0);
++    case 'fixed_per_segment': return decimalAdd(value, wasteFixed || 0);
+     default: return value;
+   }
+ }
+@@ -154,29 +154,43 @@
+  * Callers should check `packDataMissing` to warn the user (e.g. ⚠ badge in
+  * the quote builder) so quotes don't silently ship with £0 material cost.
+  */
+-export function computeMaterialCostByStrategy(args: {
++export type CoverPurchasingBasis = { areaM2: number; widthMm: number };
++export function computeMaterialCostByStrategy(args: MaterialPurchaseArgs): MaterialCostResult {
++  const { cost, packDataMissing } = computeMaterialPurchase(args);
++  return { cost, packDataMissing };
++}
++type MaterialPurchaseArgs = {
+   strategy: PricingStrategy;
+   totalQuantity: number;
+   materialRate: number;
+   packPrice: number | null;
+   packSize: number | null;
+   packCoverageM2: number | null;
+-}): MaterialCostResult {
+-  const { strategy, totalQuantity, materialRate, packPrice, packSize, packCoverageM2 } = args;
++  coverBasis?: CoverPurchasingBasis;
++};
++/** One calculation supplies both stored costs and the audit purchase count. */
++export function computeMaterialPurchase(args: MaterialPurchaseArgs): MaterialCostResult & { packCount: number } {
++  const { strategy, totalQuantity, materialRate, packPrice, packSize, packCoverageM2, coverBasis } = args;
++  const invalid = { cost: 0, packDataMissing: true, packCount: 0 };
++  // A cover conversion has a different source dimension. Support the existing
++  // lineal purchasing contract only, not area/volume packs on a lineal row.
++  if (coverBasis && (!Number.isFinite(coverBasis.areaM2) || coverBasis.areaM2 < 0 || !Number.isFinite(coverBasis.widthMm) || coverBasis.widthMm <= 0 || !['per_unit','per_pack_length'].includes(strategy) || !Number.isFinite(totalQuantity) || (coverBasis.areaM2 > 0 && totalQuantity <= 0) || totalQuantity !== coverBasis.areaM2 / (coverBasis.widthMm / 1000))) return invalid;
+ 
+-  if (totalQuantity === 0) return { cost: 0, packDataMissing: false };
++  if (totalQuantity === 0) return { cost: 0, packDataMissing: false, packCount: 0 };
+   if (strategy === 'per_unit') {
+-    // Preserve legacy per-unit semantics; validated callers own rate policy.
+-    return { cost: totalQuantity <= 0 ? 0 : totalQuantity * materialRate, packDataMissing: false };
++    // Preserve signed-rate policy and the legacy nonpositive-demand rule.
++    if (totalQuantity <= 0) return { cost: 0, packDataMissing: false, packCount: 0 };
++    try { return { cost: decimalProduct(totalQuantity, materialRate), packDataMissing: false, packCount: 0 }; }
++    catch (error) { if (error instanceof RangeError) return invalid; throw error; }
+   }
+-  const packs = packCountOrNull({ strategy, totalQuantity, packSize, packCoverageM2 });
++  const packs = packCountOrNull({ strategy, totalQuantity, packSize, packCoverageM2, coverBasis });
+   // Schema explicitly permits a zero pack price (free samples); missing and
+   // negative are not zero. Delegated zero-price approval stays upstream.
+   if (packs === null || packPrice === null || !Number.isFinite(packPrice) || packPrice < 0) {
+-    return { cost: 0, packDataMissing: true };
++    return invalid;
+   }
+-  const cost = packs * packPrice;
+-  return Number.isFinite(cost) ? { cost, packDataMissing: false } : { cost: 0, packDataMissing: true };
++  try { return { cost: decimalProduct(packs, packPrice), packDataMissing: false, packCount: packs }; }
++  catch (error) { if (error instanceof RangeError) return invalid; throw error; }
+ }
+ 
+ type PackCountArgs = {
+@@ -184,13 +198,20 @@
+   totalQuantity: number;
+   packSize: number | null;
+   packCoverageM2: number | null;
++  coverBasis?: CoverPurchasingBasis;
+ };
+-function packCountOrNull({ strategy, totalQuantity, packSize, packCoverageM2 }: PackCountArgs): number | null {
++function packCountOrNull({ strategy, totalQuantity, packSize, packCoverageM2, coverBasis }: PackCountArgs): number | null {
+   if (strategy === 'per_unit' || totalQuantity === 0) return 0;
+   const capacity = strategy === 'per_pack_coverage' ? packCoverageM2
+     : ['per_pack_length', 'per_pack_area', 'per_pack_volume'].includes(strategy) ? packSize : null;
+   if (!Number.isFinite(totalQuantity) || totalQuantity < 0 || capacity === null || !Number.isFinite(capacity) || capacity <= 0) return null;
+-  try { return decimalPackCount(totalQuantity, capacity); } catch (error) {
++  try {
++    if (coverBasis) {
++      if (strategy !== 'per_pack_length' || totalQuantity !== coverBasis.areaM2 / (coverBasis.widthMm / 1000)) return null;
++      return decimalCoverPackCount(coverBasis.areaM2, coverBasis.widthMm, capacity);
++    }
++    return decimalPackCount(totalQuantity, capacity);
++  } catch (error) {
+     if (error instanceof RangeError) return null;
+     throw error;
+   }
+--- a/app/lib/pricing/quantityCalculations.ts
++++ b/app/lib/pricing/quantityCalculations.ts
+@@ -1,4 +1,4 @@
+-import { decimalNextIncrement, decimalSpacingCount } from './decimal-quantity';
++import { decimalNextIncrement, decimalSpacingCount, decimalProduct } from './decimal-quantity';
+ import type { MeasurementSystem } from '@/app/lib/types';
+ import { areaInputToMetric } from '@/app/lib/measurements/conversions';
+ 
+@@ -38,6 +38,6 @@
+ export function calculateRequiredAreaUnits(areaM2: number, unitsPerM2: number | null | undefined): number | null {
+   if (unitsPerM2 == null || !Number.isFinite(Number(unitsPerM2)) || Number(unitsPerM2) < 0) return null;
+   if (!Number.isFinite(areaM2)) return null;
+-  const units = Math.max(0, areaM2) * Number(unitsPerM2);
+-  return Number.isFinite(units) ? units : null;
++  try { return decimalProduct(Math.max(0, areaM2), Number(unitsPerM2)); }
++  catch (error) { if (error instanceof RangeError) return null; throw error; }
+ }
+--- a/app/lib/smart-assistant/intelligence/canonical-estimate.ts
++++ b/app/lib/smart-assistant/intelligence/canonical-estimate.ts
+@@ -83,7 +83,7 @@
+ export function canonicalDependency(s:CanonicalSnapshot):string{
+  // Exclude newly appended estimate outputs, but include original source row
+  // and all rule/rate/policy inputs. Full baseline separately protects manual edits.
+- return digest({calculationRevision:'r6.5a-decimal-entry-pitch-v1',scope:s.scope,quote:{id:s.quote.id,company_id:s.quote.company_id,currency:s.quote.currency,measurement_system:s.quote.measurement_system,trade:s.quote.trade,collection:s.quote.component_collection_id,status:s.quote.status},sources:[...s.sources].sort((a,b)=>sourceId(a).localeCompare(sourceId(b))),coverage:s.coverageComplete,coverageRevision:s.coverageRevision??null,context:s.context,libraries:sorted(s.libraries),rules:approvedMappings(s),policy:s.policyRevision,generic:s.genericTradesEnabled});
++ return digest({calculationRevision:'r6.5a2-decimal-derived-quantity-v2',scope:s.scope,quote:{id:s.quote.id,company_id:s.quote.company_id,currency:s.quote.currency,measurement_system:s.quote.measurement_system,trade:s.quote.trade,collection:s.quote.component_collection_id,status:s.quote.status},sources:[...s.sources].sort((a,b)=>sourceId(a).localeCompare(sourceId(b))),coverage:s.coverageComplete,coverageRevision:s.coverageRevision??null,context:s.context,libraries:sorted(s.libraries),rules:approvedMappings(s),policy:s.policyRevision,generic:s.genericTradesEnabled});
+ }
+ export function canonicalBaseline(s:CanonicalSnapshot):string{return digest({quote:s.quote,areas:sorted(s.areas),components:sorted(s.components),entries:sorted(s.entries),areaEntries:sorted(s.areaEntries)});}
+ export function prepareCanonicalEstimate(expected:QuoteScope,s:CanonicalSnapshot):EstimatePreview{
+--- a/app/lib/smart-assistant/v2/component-plan.ts
++++ b/app/lib/smart-assistant/v2/component-plan.ts
+@@ -1,6 +1,6 @@
+ /** Adapter into the EXISTING engine; never a second pricing implementation. */
+ import { applyPitchAndWaste, type PitchType, type WasteType, type PricingStrategy } from '@/app/lib/pricing/engine';
+-import { traceComponentCalc, type CalcAuditOverride } from '@/app/lib/pricing/calcTracer';
++import { traceComponentCalc, savedPurchaseConflict, type CalcAuditOverride } from '@/app/lib/pricing/calcTracer';
+ import { isRecord } from '../section-permissions';
+ import { fieldNumber, ProposalError, row, rows, type ComponentChanges } from './action-domain';
+ import { assistantMoney } from './money';
+@@ -19,6 +19,13 @@
+     const library = snapshot.library === null ? {} : row(snapshot.library, 'library');
+     if (c.component_library_id != null && snapshot.library === null)
+         throw new ProposalError('The source library component is missing. Open the builder to review its pricing before changing this line.');
++    // A saved cover width means the line may contain area entries with a
++    // lineal sell rate. The existing P3 library snapshot omits sold_by/width.
++    // Never pass such rows through the scalar editor, even on a rate-only edit.
++    if (Number(c.cover_width_mm ?? 0) > 0 || Number(library.cover_width_mm ?? 0) > 0 || library.sold_by === 'lineal')
++        throw new ProposalError('This component uses effective cover width. Use the native editor until its area/lineal basis is available to this action.');
++    if (c.is_quantity_overridden === true)
++        throw new ProposalError('This component has an overridden quantity. Review the override before recalculating its cost.');
+     const entries = rows(snapshot.entries, 'component entries');
+     if (entries.length === 0)
+         throw new ProposalError('This component has no source measurement entries. Open the builder to repair its measurements before changing its calculation.');
+@@ -34,6 +41,11 @@
+     const pitchType = String(c.pitch_type ?? 'none');
+     const wasteType = change.waste_percent !== undefined ? 'percent' : String(c.waste_type ?? 'none');
+     const strategy = String(library.pricing_strategy ?? 'per_unit');
++    // Rate/geometry changes do not authorize a different pack price or capacity.
++    // A complete prior pack audit is the saved commercial snapshot; if it
++    // differs, the existing editor must reconcile instead of silently repricing.
++    if (savedPurchaseConflict(c.calc_audit, {pricingStrategy:strategy,packPrice:library.pack_price,packSize:library.pack_size,packCoverageM2:library.pack_coverage_m2}))
++        throw new ProposalError('The saved purchasing settings differ from the current library. Review pricing in the native editor before making this change.');
+     if (!pitchTypes.includes(pitchType) || !wasteTypes.includes(wasteType) || !strategies.includes(strategy))
+         throw new ProposalError('This component calculation variant is not supported safely.');
+     if (change.material_rate !== undefined && strategy !== 'per_unit')
+@@ -57,6 +69,8 @@
+             pitch_degrees: geometryChange ? (pitchType === 'none' ? null : deg) : (e.pitch_degrees ?? null), afterPitch: calculated.afterPitch, sortOrder: fieldNumber(e.sort_order, 'sort order', 0), isCombined: e.is_combined === true, combinedFrom: e.is_combined === true ? rows(e.combined_from, 'combined source entries').map(x => ({ raw: fieldNumber(x.raw, 'combined raw'), after: fieldNumber(x.after, 'combined measured'), sort: fieldNumber(x.sort, 'combined order', 0) })) : undefined };
+     });
+     const total = sumStoredMeasurements(adjusted.map(e => e.value_after_waste));
++    if (!geometryChange && c.final_quantity != null && storageNumber(total) !== fieldNumber(c.final_quantity, 'saved quantity'))
++        throw new ProposalError('The stored priced quantity differs from its entries. Reconcile the native quantity before changing rates.');
+     const previousAudit = isRecord(c.calc_audit) ? c.calc_audit : null;
+     const overrides: CalcAuditOverride[] = Array.isArray(previousAudit?.overrides) ? previousAudit.overrides as CalcAuditOverride[] : [];
+     const now = new Date().toISOString();
+--- a/app/lib/takeoff/offcuts/core/quantities.ts
++++ b/app/lib/takeoff/offcuts/core/quantities.ts
+@@ -76,13 +76,20 @@
+   if(errors.length)throw new Error(errors.map(i=>i.message).join('\n'));
+   const ledger=rootSheetLedger(s);if(!ledger.valid)throw new Error('Purchased material does not reconcile with physical parent sheets.');
+   const q=quantitySummary(s);
+-  const quantity=basis==='lineal-metres'?q.purchasedLinealM:basis==='cover-square-metres'?q.suppliedCoverAreaM2:q.suppliedProfileAreaM2;
++  // The display projection and physical root ledger must describe the same
++  // purchases. Geometry comparisons use the existing mm-scale numeric model,
++  // NOT a tolerance on a commercial pack-count boundary.
++  const agrees=(a:number,b:number)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=Math.max(1e-6,Math.max(Math.abs(a),Math.abs(b))*1e-9);
++  const t=ledger.totals;
++  if(q.newSheetCount!==t.newSheets||!agrees(q.purchasedLinealM,t.purchasedLinealM)||!agrees(q.suppliedCoverAreaM2,t.suppliedCoverAreaM2)||!agrees(q.suppliedProfileAreaM2,t.suppliedPhysicalAreaM2)||!agrees(q.netRoofAreaM2,t.netRoofAreaM2))throw new Error('Displayed purchase quantities disagree with the physical root ledger. Recalculate the selected plan.');
++  const quantity=basis==='lineal-metres'?t.purchasedLinealM:basis==='cover-square-metres'?t.suppliedCoverAreaM2:t.suppliedPhysicalAreaM2;
++  if(!Number.isFinite(quantity)||quantity<=0)throw new Error('A positive finite purchased quantity is required.');
+   return {schemaVersion:1,kind:'quotecore-offcut-quantity-proposal',engineVersion:s.engineVersion??'unknown',
+     quoteId:draft.roof.quoteId,pageId:draft.roof.pageId,areaScopeId:draft.roof.areaScopeId,sourceRevision:draft.roof.sourceRevision,
+     planName:s.layoutLabel || 'Selected plan',
+     facesRevision:s.facesRevision,layoutId:s.layoutId??fingerprint(s.placements),basis,unit:basis==='lineal-metres'?'lm':'m2',quantity,
+-    netApprovedRoofAreaM2:q.netRoofAreaM2,purchasedLinealM:q.purchasedLinealM,suppliedCoverAreaM2:q.suppliedCoverAreaM2,suppliedProfileAreaM2:q.suppliedProfileAreaM2,
+-    newSheets:q.newSheetCount,effectiveCoverMm:s.profile.coverMm,profileWidthMm:s.profile.coverMm+s.profile.leftLapMm+s.profile.rightLapMm,
++    netApprovedRoofAreaM2:t.netRoofAreaM2,purchasedLinealM:t.purchasedLinealM,suppliedCoverAreaM2:t.suppliedCoverAreaM2,suppliedProfileAreaM2:t.suppliedPhysicalAreaM2,
++    newSheets:t.newSheets,effectiveCoverMm:s.profile.coverMm,profileWidthMm:s.profile.coverMm+s.profile.leftLapMm+s.profile.rightLapMm,
+     calibrationMmPerSceneUnit:draft.roof.mmPerSceneUnit,pitchByFace:Object.fromEntries(draft.faces.map(f=>[f.id,f.pitchDeg])),
+     quantityFingerprint:fingerprint([draft.roof.sourceRevision,s.facesRevision,s.profile,s.settings,s.placements,basis,q.purchaseRows]),
+     assumptions:['Current selected page/roof scope only; not other roofs in this quote.','Pitch is already included once in surface blank lengths.',
+--- a/scripts/test-pricing-strategies.mjs
++++ b/scripts/test-pricing-strategies.mjs
+@@ -7,43 +7,29 @@
+ // Run from projects/quotecore-plus:
+ //   node scripts/test-pricing-strategies.mjs
+ 
+-import { readFileSync } from 'node:fs';
+-
+-// Load .env.local just so process.env shape matches other scripts (not used here).
++import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { createRequire } from 'node:module';
++import assert from 'node:assert/strict';
++
++// Compile the ACTUAL native sources, including their shared decimal primitive.
++// The strict TypeScript regression runner separately checks type correctness.
++// No .env.local, DB, provider or copied pricing formula is needed.
++const require = createRequire(import.meta.url);
++const ts = require('typescript');
++const work = mkdtempSync(join(tmpdir(), 'qc-native-pricing-'));
++let native;
+ try {
+-  const raw = readFileSync('.env.local', 'utf8');
+-  for (const line of raw.split(/\r?\n/)) {
+-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/i);
+-    if (!m) continue;
+-    let v = m[2];
+-    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+-    if (process.env[m[1]] === undefined) process.env[m[1]] = v;
+-  }
+-} catch {}
+-
+-// Import via the tsconfig path alias-free relative path. The engine file is
+-// pure TS but uses no Next or supabase imports in this helper, so a transient
+-// tsx-free run works via a tiny extract: re-implement the helper here as a
+-// reference and assert that the engine's logic matches when imported via a
+-// CommonJS-friendly transpile. Cleaner approach: just inline the helper math
+-// as the source of truth for this test and confirm shape parity below.
+-
+-// --- Helper under test (mirror of computeMaterialCostByStrategy) -----------
+-function computeMaterialCostByStrategy({ strategy, totalQuantity, materialRate, packPrice, packSize, packCoverageM2 }) {
+-  if (totalQuantity <= 0) return 0;
+-  switch (strategy) {
+-    case 'per_unit':
+-      return totalQuantity * materialRate;
+-    case 'per_pack_length':
+-    case 'per_pack_area':
+-    case 'per_pack_volume':
+-      if (!packPrice || !packSize || packSize <= 0) return 0;
+-      return Math.ceil(totalQuantity / packSize) * packPrice;
+-    case 'per_pack_coverage':
+-      if (!packPrice || !packCoverageM2 || packCoverageM2 <= 0) return 0;
+-      return Math.ceil(totalQuantity / packCoverageM2) * packPrice;
++  for (const name of ['engine', 'decimal-quantity']) {
++    const source = readFileSync(new URL(`../app/lib/pricing/${name}.ts`, import.meta.url), 'utf8');
++    const out = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }, reportDiagnostics: true });
++    if (out.diagnostics?.some(d => d.category === ts.DiagnosticCategory.Error)) throw new Error(`Cannot transpile native ${name}`);
++    writeFileSync(join(work, `${name}.js`), out.outputText);
+   }
+-}
++  native = require(join(work, 'engine.js'));
++} finally { rmSync(work, { recursive: true, force: true }); }
++const computeMaterialCostByStrategy = args => native.computeMaterialCostByStrategy(args).cost;
+ 
+ const log = (...a) => console.log(new Date().toISOString(), ...a);
+ const fail = (msg) => { console.error('FAIL:', msg); process.exit(1); };
+@@ -51,7 +37,7 @@
+ 
+ let passes = 0;
+ function expect(label, actual, expected) {
+-  if (Math.abs(actual - expected) > 0.0001) fail(`${label}: expected ${expected}, got ${actual}`);
++  if (!Number.isFinite(actual) || actual !== expected) fail(`${label}: expected ${expected}, got ${actual}`);
+   pass(`${label}: ${actual}`);
+   passes++;
+ }
+@@ -122,6 +108,13 @@
+   computeMaterialCostByStrategy({ strategy: 'per_pack_length', totalQuantity: 10, materialRate: 0, packPrice: 50, packSize: 0, packCoverageM2: null }),
+   0);
+ 
++// Invalid pricing must be distinguished from approved zero pricing, not merely
++// produce the same numeric cost. These assertions directly inspect the engine.
++const example = { strategy: 'per_pack_area', totalQuantity: 0.28, materialRate: 0, packPrice: 100, packSize: 0.04, packCoverageM2: null };
++assert.deepEqual(native.computeMaterialCostByStrategy(example), { cost: 700, packDataMissing: false }); passes++;
++assert.deepEqual(native.computeMaterialCostByStrategy({ ...example, packPrice: null }), { cost: 0, packDataMissing: true }); passes++;
++assert.deepEqual(native.computeMaterialCostByStrategy({ ...example, packPrice: 0 }), { cost: 0, packDataMissing: false }); passes++;
++assert.deepEqual(native.computeMaterialCostByStrategy({ ...example, totalQuantity: 0.2801 }), { cost: 800, packDataMissing: false }); passes++;
+ log(`---`);
+ log(`All ${passes} pricing strategy assertions passed.`);
+ process.exit(0);
+--- a/tests/convergence/r65a-manual.test.ts
++++ b/tests/convergence/r65a-manual.test.ts
+@@ -3,10 +3,10 @@
+ import {setManualClient,recalcComponentFromEntries,recalcAllQuoteComponents} from './r65a-manual-harness.generated';
+ import {computeMaterialCostByStrategy} from '../../app/lib/pricing/engine';
+ const componentId='comp';
+-const makeClient=(fault?:string, overrides:Record<string,unknown>={})=>{
++const makeClient=(fault?:string, overrides:Record<string,unknown>={}, libOverrides:Record<string,unknown>={})=>{
+  const entries=[{raw_value:.12,value_after_waste:.12,sort_order:0,pitch_degrees:0},{raw_value:.16,value_after_waste:.16,sort_order:1,pitch_degrees:0}];
+  const comp={id:componentId,name:'Cover',component_library_id:'lib',measurement_type:'area',material_rate:1,labour_rate:5,pitch_type:'rafter',calc_pitch_degrees:30,...overrides};
+- const library={pricing_strategy:'per_pack_area',pack_price:100,pack_size:.04,pack_coverage_m2:null,sold_by:null,cover_width_mm:null};
++ const library={pricing_strategy:'per_pack_area',pack_price:100,pack_size:.04,pack_coverage_m2:null,sold_by:null,cover_width_mm:null,...libOverrides};
+  let writes:Record<string,unknown>[]=[];
+  const result=(data:unknown,fail=false)=>Promise.resolve({data:fail?null:data,error:fail?Error('injected'):null});
+  const client={from(table:string){return {
+@@ -34,3 +34,28 @@
+  for(const fault of ['update','zero-row']){const f=makeClient(fault);setManualClient(f.client);await assert.rejects(recalcComponentFromEntries(componentId));assert.equal(f.writes.length,1);}
+ });
+ test('failed full quote component list read cannot silently return success',async()=>{const f=makeClient('list');setManualClient(f.client);await assert.rejects(recalcAllQuoteComponents('quote'));assert.equal(f.writes.length,0);});
++
++test('native lineal-cover recalculation uses saved width, exact purchase count, and m² for required units',async()=>{
++ const f=makeClient(undefined,{measurement_type:'lineal',cover_width_mm:40,units_per_area_enabled:true,units_per_area:25},{sold_by:'lineal',cover_width_mm:40,pricing_strategy:'per_pack_length',pack_size:1});
++ setManualClient(f.client);const result=await recalcComponentFromEntries(componentId);
++ assert.equal(result.priced_quantity,7);assert.equal(result.material_cost,700);assert.equal(result.required_units,7);
++ const a=f.writes[0].calc_audit as Record<string,unknown>;assert.equal(a.packCount,7);assert.deepEqual(a.coverBasis,{areaM2:.28,widthMm:40});assert.equal(a.materialCost,result.material_cost);
++});
++test('changed or ambiguous effective cover and wrong pack dimension hold before replacing totals',async()=>{
++ for(const [c,l] of [
++  [{measurement_type:'lineal',cover_width_mm:50},{sold_by:'lineal',cover_width_mm:40,pricing_strategy:'per_pack_length',pack_size:1}],
++  [{measurement_type:'lineal',cover_width_mm:null},{sold_by:'lineal',cover_width_mm:40,pricing_strategy:'per_pack_length',pack_size:1}],
++  [{measurement_type:'lineal',cover_width_mm:40},{sold_by:null,cover_width_mm:40,pricing_strategy:'per_unit'}],
++  [{measurement_type:'area',cover_width_mm:40},{sold_by:'lineal',cover_width_mm:40,pricing_strategy:'per_pack_length',pack_size:1}],
++  [{measurement_type:'lineal',cover_width_mm:40},{sold_by:'lineal',cover_width_mm:40,pricing_strategy:'per_pack_area'}],
++ ] as const){const f=makeClient(undefined,c,l);setManualClient(f.client);await assert.rejects(recalcComponentFromEntries(componentId));assert.equal(f.writes.length,0);}
++});
++test('DB decimal strings normalize without mistaking a null pack price for zero',async()=>{
++ const f=makeClient(undefined,{labour_rate:'5'},{pack_price:'100',pack_size:'0.04'});setManualClient(f.client);const r=await recalcComponentFromEntries(componentId);assert.equal(r.material_cost,700);assert.equal(r.labour_cost,1.4);
++ const g=makeClient(undefined,{}, {pack_price:null});setManualClient(g.client);await assert.rejects(recalcComponentFromEntries(componentId));assert.equal(g.writes.length,0);
++});
++test('native manual recalculation and assistant share the saved-purchasing drift guard',async()=>{
++ const audit={pricingStrategy:'per_pack_area',packPrice:100,packSize:.04,packCoverageM2:null,overrides:[]};
++ const a=makeClient(undefined,{calc_audit:audit});setManualClient(a.client);assert.equal((await recalcComponentFromEntries(componentId)).material_cost,700);
++ const b=makeClient(undefined,{calc_audit:audit},{pack_price:120});setManualClient(b.client);await assert.rejects(recalcComponentFromEntries(componentId),/Saved purchasing/);assert.equal(b.writes.length,0);
++});
+--- /dev/null
++++ b/tests/convergence/r65a-review.test.ts
+@@ -0,0 +1,75 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { performance } from 'node:perf_hooks';
++import { applyWaste, computeMaterialCostByStrategy, computeMaterialPurchase, computePackCount, type PricingStrategy } from '../../app/lib/pricing/engine';
++import { traceComponentCalc } from '../../app/lib/pricing/calcTracer';
++import { calculateRequiredAreaUnits } from '../../app/lib/pricing/quantityCalculations';
++import { componentResult } from '../../app/lib/smart-assistant/v2/component-plan';
++import { storageNumber } from '../../app/lib/smart-assistant/v2/storage-number';
++const pack=(totalQuantity:number,packSize:number, strategy:PricingStrategy='per_pack_area')=>({strategy,totalQuantity,packSize,packPrice:100,packCoverageM2:null,materialRate:0});
++const cover=(areaM2:number,widthMm:number,capacityM:number)=>({...pack(areaM2/(widthMm/1000),capacityM,'per_pack_length'),coverBasis:{areaM2,widthMm}});
++const id='11111111-1111-4111-8111-111111111111';
++const snapshot=()=>({quote:{entry_mode:'manual'},component:{id,component_library_id:'lib',measurement_type:'area',input_mode:'calculated',material_rate:10,labour_rate:5,final_quantity:.28,pitch_type:'none',waste_type:'none',calc_audit:null},library:{pricing_strategy:'per_unit'},entries:[{id,raw_value:.28,value_after_waste:.28,pitch_degrees:0,page_id:null,is_combined:false,combined_from:null,sort_order:0}]});
++test('exact allowance arithmetic protects a purchasing boundary BEFORE the native pack ceiling',()=>{
++ assert.equal(.1+.2,.30000000000000004);assert.equal(applyWaste(.1,'fixed',0,.2),.3);
++ assert.equal(applyWaste(.1,'fixed_per_segment',0,.2),.3);
++ assert.equal(computePackCount(pack(applyWaste(.1,'fixed',0,.2),.3)),1);
++ assert.equal(applyWaste(.2,'percent',40,0),.28);assert.equal(computePackCount(pack(applyWaste(.2,'percent',40,0),.04)),7);
++ assert.equal(computePackCount(pack(applyWaste(.1001,'fixed',0,.2),.3)),2);
++});
++test('cover boundary is calculated from canonical m², mm and length capacity rather than rounded lm',()=>{
++ const a=cover(.28,40,1);assert.equal(a.totalQuantity,7.000000000000001);
++ assert.equal(computePackCount(pack(a.totalQuantity,1,'per_pack_length')),8);
++ assert.deepEqual(computeMaterialPurchase(a),{cost:700,packDataMissing:false,packCount:7});
++ assert.equal(computePackCount(a),7);
++ assert.equal(computeMaterialPurchase(cover(.2801,40,1)).packCount,8);
++ assert.equal(computeMaterialPurchase(cover(.2799,40,1)).packCount,7);
++});
++test('cover basis mismatch or incompatible purchasing dimension cannot silently produce a cost',()=>{
++ const a=cover(.28,40,1);
++ for(const x of [{...a,totalQuantity:7.1},{...a,coverBasis:{areaM2:.28,widthMm:0}},{...a,strategy:'per_pack_area' as const},{...a,strategy:'per_pack_volume' as const},{...a,coverBasis:{areaM2:NaN,widthMm:40}}]) {
++  assert.equal(computeMaterialPurchase(x).packDataMissing,true);assert.equal(computeMaterialPurchase(x).packCount,0);
++ }
++});
++test('pack and per-unit multiplication preserve decimal commercial values and storage ties',()=>{
++ assert.equal(computeMaterialPurchase({...pack(3,1),packPrice:.1}).cost,.3);
++ const old=.015*.09;assert.equal(old,.0013499999999999999);assert.equal(storageNumber(old),.0013);
++ const next=computeMaterialCostByStrategy({...pack(.015,1,'per_unit'),materialRate:.09});assert.equal(next.cost,.00135);assert.equal(storageNumber(next.cost),.0014);
++ assert.equal(calculateRequiredAreaUnits(.1,3),.3);
++});
++test('one trace uses the exact native purchase count and retains cover evidence',()=>{
++ const a=cover(.28,40,1);const audit=traceComponentCalc({componentName:'Cover',measurementType:'lineal',entries:[],totalQuantity:a.totalQuantity,materialRate:1,labourRate:2,pricingStrategy:a.strategy,packPrice:a.packPrice,packSize:a.packSize,packCoverageM2:null,coverBasis:a.coverBasis,wasteType:'none',wastePercent:0,wasteFixed:0,pitchType:'none',pitchDegrees:0,source:'recalc'});
++ assert.equal(audit.packCount,7);assert.equal(audit.pricedQuantity,7);assert.equal(audit.materialCost,700);assert.deepEqual(audit.coverBasis,{areaM2:.28,widthMm:40});
++});
++test('scalar Smart Assistant refuses known cover, overridden or unreconciled quantities, including on rate-only changes',()=>{
++ const s=snapshot();
++ for(const c of [{...s.component,cover_width_mm:40},{...s.component,is_quantity_overridden:true},{...s.component,final_quantity:7}]) assert.throws(()=>componentResult({...s,component:c},{labour_rate:6},id));
++ assert.equal(componentResult(s,{labour_rate:6},id).fields.final_quantity,.28);
++});
++test('rate-only edit cannot silently replace previously recorded pack settings',()=>{
++ const s=snapshot(),library={pricing_strategy:'per_pack_area',pack_price:100,pack_size:.04,pack_coverage_m2:null};
++ const component={...s.component,calc_audit:{pricingStrategy:'per_pack_area',packPrice:100,packSize:.04,packCoverageM2:null}};
++ assert.equal(componentResult({...s,component,library},{labour_rate:6},id).fields.material_cost,700);
++ assert.throws(()=>componentResult({...s,component,library:{...library,pack_price:110}},{labour_rate:6},id),/saved purchasing/);
++ assert.throws(()=>componentResult({...s,component,library:{...library,pack_size:.05}},{labour_rate:6},id),/saved purchasing/);
++ assert.throws(()=>componentResult({...s,component,library:{pricing_strategy:'per_unit'}},{labour_rate:6},id),/saved purchasing/);
++});
++test('independent integer oracle: 10000 cover and 10000 derived allowance boundary cases',()=>{
++ let oldCoverWrong=0,oldWasteWrong=0;const start=performance.now();
++ for(let i=1;i<=10000;i++){
++  const width=((i*37)%100+1)*10, capMm=((i*19)%100+1)*10, count=(i*23)%50+1, delta=i%3-1;
++  // 4-decimal area in m². One pack area in those integer units = width*capMm/100.
++  const capArea=width*capMm/100, areaInt=capArea*count+delta, expected=Math.floor((areaInt+capArea-1)/capArea);
++  const a=cover(areaInt/10000,width,capMm/1000);
++  assert.equal(computeMaterialPurchase(a).packCount,expected);
++  if(computePackCount(pack(a.totalQuantity,a.packSize,'per_pack_length'))!==expected)oldCoverWrong++;
++  // All products represent exact integer millionths, independently generated.
++  const rawInt=(i*17)%10000+1,p=(i*29)%101,afterInt=rawInt*(100+p),cap=(afterInt+(i%3-1))/1e6;
++  const expectedWaste=Math.ceil(afterInt/(afterInt+(i%3-1)));
++  const corrected=applyWaste(rawInt/10000,'percent',p,0),old=(rawInt/10000)*(1+p/100);
++  assert.equal(computePackCount(pack(corrected,cap)),expectedWaste);
++  if(computePackCount(pack(old,cap))!==expectedWaste)oldWasteWrong++;
++ }
++ console.log(`R6.5A-review oracle: 20000/20000 checks; R6.5A cover mismatches ${oldCoverWrong}/10000, allowance mismatches ${oldWasteWrong}/10000; ${(performance.now()-start).toFixed(1)} ms including assertions and previous candidate comparison`);
++ assert.ok(oldCoverWrong>0);assert.ok(oldWasteWrong>0);
++});
+--- a/tests/intelligence/phase7.test.ts
++++ b/tests/intelligence/phase7.test.ts
+@@ -55,3 +55,12 @@
+ test('two reviewed roof planes remain distinct and preserve different pitches',()=>{const r=request();r.roof.edges=[{id:'ridge',a:{x:0,y:40},b:{x:100,y:40},kind:'ridge'}];const found=proposeRoofFaces(r.roof);assert.equal(found.faces.length,2);r.faces=found.faces.map(f=>{const top=f.polygon.every(p=>p.y<=40);return confirmReviewedFace({...f,pitchDeg:top?15:30,flow:{x:0,y:top?-1:1},flowSource:'manual',lap:1,lapLocked:true});});const planes=reviewedPlaneSurfaces(r);assert.equal(planes.length,2);near(planes.reduce((a,p)=>a+p.planAreaM2,0),20);for(const p of planes){near(p.planAreaM2,10);near(p.surfaceAreaM2,10/Math.cos(p.pitchDeg*Math.PI/180));assert.equal(p.globalElevation,null);}});
+ test('profile supply comparison holds geometry fixed and does not rank commercial products',()=>{const a=request(),b=structuredClone(a);b.profile.id='alternative';b.profile.coverMm=800;const ar=runOptimisation(a),br=runOptimisation(b);const p=compareProfileSupply(a,ar,b,br);near(p.summaries[0].netRoofAreaM2,p.summaries[1].netRoofAreaM2);assert.equal(p.commercialRanking,null);assert.equal(p.requiresProductEquivalenceAndRateReview,true);b.roof.mmPerSceneUnit=55;assert.throws(()=>compareProfileSupply(a,ar,b,br));});
+ test('local 3D vertices reflect pitch but never imply a shared elevation datum',()=>{const plane=reviewedPlaneSurfaces(request(30))[0];const zs=plane.localVerticesMm.map(p=>p.z);near(Math.max(...zs)-Math.min(...zs),4000*Math.tan(Math.PI/6));assert.equal(plane.globalElevation,null);});
++
++test('independent rectangular stock oracle: five 4m purchased roots, 20m² cover, 22m² physical metal',()=>{
++ const r=request(0);r.profile.leftLapMm=50;r.profile.rightLapMm=50;
++ const result=runOptimisation(r);
++ const p=projectOptimisation(r,result,'lineal-metres').proposal;
++ assert.equal(p.newSheets,5);near(p.purchasedLinealM,20);near(p.suppliedCoverAreaM2,20);near(p.suppliedProfileAreaM2,22);near(p.netApprovedRoofAreaM2,20);
++ near(projectOptimisation(r,result,'profile-square-metres').proposal.quantity,22);
++ assert.equal(p.orderReady,false);
++});

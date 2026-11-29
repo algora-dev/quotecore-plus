@@ -1,3 +1,4 @@
+import {isReservedPilotQuote,PILOT_TAKEOFF_HOLD} from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
 import { isCustomUsageCompany } from '@/app/lib/billing/custom/usage/store';
 import { rejectUnapprovedDemoPaidRoute } from '@/app/lib/demo/paid-route.server';
 // AI-assisted calibration search/refine endpoint (Phase P5 + Phase D hardening
@@ -111,6 +112,8 @@ export async function POST(req: NextRequest) {
     if (!action || !quoteId || !pageId || !isValidClientRequestId(requestId)) {
       return errorResponse(400, 'BAD_REQUEST', 'Missing or invalid required fields: action, quoteId, pageId, requestId (8-128 chars).');
     }
+
+    if (isReservedPilotQuote(quoteId)) return errorResponse(409,'PILOT_REVIEW_ONLY',PILOT_TAKEOFF_HOLD);
 
     // 2) Ownership: quote belongs to the company, page belongs to the quote.
     const { data: quote, error: quoteError } = await supabaseUser

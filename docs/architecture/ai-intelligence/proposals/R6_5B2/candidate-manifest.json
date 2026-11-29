@@ -1,0 +1,26 @@
+{
+  "stage": "R6.5B2; apply after R6.5A2 and R6.5B1",
+  "patch_sha256": "85d9cb66671d008ab8adc67be9bb01a5771e3255f62c82385503aa829efb575b",
+  "changes": {
+    "app/lib/takeoff/planEvidence.ts": {
+      "before": null,
+      "after": "6b3a9a392246a406cccdb0fdfa435bd9c8022fa5c75bcfd329d6a00853a84843"
+    },
+    "app/lib/takeoff/calibrationRecovery.ts": {
+      "before": null,
+      "after": "162f42ee4583b3b686d27ba54dbf449310251070a11656a3747cd336f4c5713b"
+    },
+    "tests/convergence/r65b2-recovery.test.ts": {
+      "before": null,
+      "after": "4b7ee8a88bb423e2fa83ddce4bffddae32484895c52014f678ca77589d974b66"
+    },
+    "tests/plan-r65b2/pdf-oracle.py": {
+      "before": null,
+      "after": "c1ac66dad42ff69954fa3617aaab26dc5d8c2f58b759b4281c07df369d25176d"
+    },
+    "tests/plan-r65b2/check-pdf-oracle.cjs": {
+      "before": null,
+      "after": "0a47e655095c954f72732f05e7f1fdd4068fc921f7b3746320294ec7ae73a277"
+    }
+  }
+}

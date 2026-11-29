@@ -1,3 +1,4 @@
+import { decimalNextIncrement, decimalSpacingCount, decimalProduct } from './decimal-quantity';
 import type { MeasurementSystem } from '@/app/lib/types';
 import { areaInputToMetric } from '@/app/lib/measurements/conversions';
 
@@ -6,8 +7,8 @@ export type QuantitySpacingRoundUp = 1 | 5 | 10;
 /** Strictly advance to the next whole/5/10 increment. */
 export function roundUpToNext(value: number, increment: QuantitySpacingRoundUp): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
-  const next = Math.floor(value / increment + Number.EPSILON) + 1;
-  return next * increment;
+  if (![1, 5, 10].includes(increment)) return 0;
+  return decimalNextIncrement(value, increment);
 }
 
 export function calculateQuantityBySpacing(args: {
@@ -18,9 +19,8 @@ export function calculateQuantityBySpacing(args: {
 }): number {
   const { linealMetres, spacingMetres, allowancePercent, roundUp } = args;
   if (!Number.isFinite(linealMetres) || linealMetres <= 0 || !Number.isFinite(spacingMetres) || spacingMetres <= 0) return 0;
-  const spaced = linealMetres / spacingMetres;
-  const withAllowance = spaced * (1 + Math.max(0, allowancePercent || 0) / 100);
-  return roundUpToNext(withAllowance, roundUp);
+  if (!Number.isFinite(allowancePercent) || ![1, 5, 10].includes(roundUp)) return 0;
+  return decimalSpacingCount(linealMetres, spacingMetres, Math.max(0, allowancePercent), roundUp);
 }
 
 /** Convert a rate entered per displayed area unit to canonical units per m². */
@@ -37,5 +37,7 @@ export function unitsPerMetricAreaToDisplayed(ratePerM2: number, system: Measure
 
 export function calculateRequiredAreaUnits(areaM2: number, unitsPerM2: number | null | undefined): number | null {
   if (unitsPerM2 == null || !Number.isFinite(Number(unitsPerM2)) || Number(unitsPerM2) < 0) return null;
-  return Math.max(0, areaM2) * Number(unitsPerM2);
+  if (!Number.isFinite(areaM2)) return null;
+  try { return decimalProduct(Math.max(0, areaM2), Number(unitsPerM2)); }
+  catch (error) { if (error instanceof RangeError) return null; throw error; }
 }

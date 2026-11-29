@@ -1,0 +1,26 @@
+'use client';
+import type {Result} from '../../lib/takeoff/dimensionGeometry';
+import type {ReviewDocument} from '../../lib/takeoff/measurementReviewDisplay';
+import {reviewReason} from '../../lib/takeoff/measurementReviewDisplay';
+/** Only display against the original raster after the existing review verifies
+ * bytes and dimensions. Physical plot is NOT overlaid via a fitted scale. */
+export function DimensionGeometryReview({result,review,sourceUrl,expectedRevision}:{result:Result;review:ReviewDocument;sourceUrl:string|null;expectedRevision:string}){
+ const {frame}=review;
+ if(result.revision!==expectedRevision||result.rasterSha256!==frame.rasterSha256||result.planViewId!==frame.viewId||result.sourceWidth!==frame.scene.sourceWidth||result.sourceHeight!==frame.scene.sourceHeight)return <p role="status">Physical reconstruction belongs to a different source or revision.</p>;
+ const rings=result.footprints,points=rings.flatMap(r=>r.points),w=Math.max(1,...points.map(p=>p.x)),h=Math.max(1,...points.map(p=>p.y)),pad=Math.max(w,h)*.05;
+ const poly=(p:{x:number;y:number}[])=>p.map(v=>`${v.x},${v.y}`).join(' ');
+ const f=(v:number|null|undefined)=>v==null?'Not established':v.toFixed(3);
+ return <section className="space-y-3 rounded-lg border p-3" aria-label="Dimension-driven physical reconstruction">
+  <h3 className="font-semibold">Dimension-driven geometry — {reviewReason(result.state)}</h3><p>Read-only candidate. Original graphical proportions are not physical measurements. Neither scale nor pricing is changed.</p>
+  <p>Drawing scale: {reviewReason(result.scaleStatus)}</p>
+  {rings.length>0&&<div className="grid gap-3 md:grid-cols-2">
+   <figure className="rounded-lg border p-2"><figcaption>Original — associated topology, not a scaled correction</figcaption>{sourceUrl?<svg viewBox={`0 0 ${result.sourceWidth} ${result.sourceHeight}`} className="block w-full" role="img" aria-label="Original drawing with source-associated boundaries"><image href={sourceUrl} width={result.sourceWidth} height={result.sourceHeight}/>{rings.map(r=><polygon key={r.id} points={poly(r.sourcePoints)} fill="none" stroke="#b45309" strokeWidth="2"/>)}{result.faces.map(r=><polygon key={r.id} points={poly(r.sourcePoints)} fill="none" stroke="#2563eb" strokeWidth="2"/>)}{result.openings.map(r=><polygon key={r.id} points={poly(r.sourcePoints)} fill="none" stroke="#0891b2" strokeWidth="2"/>)}</svg>:<p>Original raster not verified.</p>}</figure>
+   <figure className="rounded-lg border p-2"><figcaption>Physical reconstruction — metres, equal axes</figcaption><svg viewBox={`${-pad} ${-pad} ${w+2*pad} ${h+2*pad}`} className="block w-full" role="img" aria-label="Physical plan reconstructed from dimensions">{rings.map(r=><polygon key={r.id} points={poly(r.points)} fill="#fef3c7" stroke="#b45309" strokeWidth={pad*.06}/>)}{result.faces.map(r=><polygon key={r.id} points={poly(r.points)} fill="#dbeafe" stroke="#2563eb" strokeWidth={pad*.06}/>)}{result.openings.map(r=><polygon key={r.id} points={poly(r.points)} fill="white" stroke="#0891b2" strokeWidth={pad*.06}/>)}</svg><p>Extent: {w.toFixed(3)} × {h.toFixed(3)} m (local datum)</p></figure>
+  </div>}
+  {result.totals&&<dl className="grid grid-cols-2 gap-2"><div><dt>Projected footprint m²</dt><dd>{f(result.totals.planM2)}</dd></div><div><dt>Gross surface m²</dt><dd>{f(result.totals.grossM2)}</dd></div><div><dt>Identified openings m²</dt><dd>{f(result.totals.openingM2)}</dd></div><div><dt>Net surface m²</dt><dd>{f(result.totals.netM2)}</dd></div><div><dt>Opening count</dt><dd>{result.totals.openingCount??'Not established'}</dd></div><div><dt>Opening perimeter m</dt><dd>{f(result.totals.openingPerimeterM)}</dd></div>{result.totals.edgeM&&Object.entries(result.totals.edgeM).map(([kind,m])=><div key={kind}><dt>{reviewReason(kind)} m (unique segments)</dt><dd>{f(m)}</dd></div>)}</dl>}
+  {result.faces.length>0&&<div className="overflow-x-auto"><table className="w-full text-left"><caption>Face quantities and plane evidence</caption><thead><tr><th>Face</th><th>Pitch °</th><th>Downhill x/y</th><th>Datum m</th><th>Gross m²</th><th>Net m²</th></tr></thead><tbody>{result.faces.map(r=><tr className="border-t" key={r.id}><td>{r.id}</td><td>{f(r.pitchDeg)}</td><td>{f(r.downhill.x)} / {f(r.downhill.y)}</td><td>{f(r.datumM)}</td><td>{f(r.grossM2)}</td><td>{f(r.netM2)}</td></tr>)}</tbody></table></div>}
+  {result.scaleRows.length>0&&<div className="overflow-x-auto"><table className="w-full text-left"><caption>Written references and graphical spans</caption><thead><tr><th>Reference</th><th>Axis</th><th>Written m</th><th>Pixels</th><th>m/px</th></tr></thead><tbody>{result.scaleRows.map(r=><tr className="border-t" key={r.id}><td>{r.cite.raw} · {r.cite.locator}</td><td>{r.axis}</td><td>{f(r.spanM)}</td><td>{f(r.spanPx)}</td><td>{r.metresPerPixel.toPrecision(6)}</td></tr>)}</tbody></table></div>}
+  <h4 className="font-semibold">Investigation findings</h4><ul className="list-disc pl-5">{result.findings.map((r,i)=><li key={i}>{reviewReason(r.code)} {r.ids.join(', ')} {r.residual!==undefined?`· residual ${r.residual.toPrecision(5)}`:''} {r.detail??''}</li>)}</ul>
+  <p>Only explicitly associated dimensions and source evidence were used. Segment count is not a stock count. Unresolved findings remain held; no automatic approval.</p>
+ </section>;
+}

@@ -1,0 +1,12 @@
+Gate,Status,Evidence
+Page census (supplied manifest),Experimental passed,Focused and generated worker tests
+Bounded fragment recovery and reviewed replay,Experimental passed,Focused and generated worker tests
+Native geometry regression,See cumulative runner,CUMULATIVE_TEST_RESULTS.txt
+AI investigation sequencing,Fixture passed,No dispatch or qualified live model
+Qualification screening,Fixture passed,No actual model or real corpus
+Review component syntax,Passed,Not mounted or full typechecked
+Independent real-plan accuracy,Open,Consented labelled corpus required
+OCR/raster and automated semantic scope,Open,Further development
+Native operational auth/storage/transport/metering,Open,Gavin integration required
+Specialist material quantities,Open,Independent validation required
+Pricing integration,Deferred,Measurement and material acceptance first
