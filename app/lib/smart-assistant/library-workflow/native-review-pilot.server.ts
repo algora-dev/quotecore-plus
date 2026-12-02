@@ -14,10 +14,11 @@ import {ensure,id,text} from '../../intelligence/contracts/validation';
 import {BUCKETS} from '../../storage/buckets';
 import {getSignedUrl} from '../../storage/helpers';
 import {readReviewPointer,readPublishedSnapshot} from '../../intelligence/quantities/pilot-publication';
+import {readDbReviewPointer,readDbPublishedSnapshot,readDbSettingsPacket,publishReviewedSnapshotToDb,dbArtifactReader,type PreparedPublication} from '../../intelligence/pilot/db-publication';
 import {mintQuoteDocumentUploadUrl} from '../../files/signed-upload';
 import {saveFileMetadata} from '../../files/storage-actions';
 import {MAX_SOURCE_BYTES} from '../../intelligence/contracts/evidence';
-import {assertReviewedAttachments,checkIntakeFiles,checkPilotPlanFiles,checkPilotPath,inspectUpload,inspectExpectedUpload,captureStableOriginals,PILOT_FILE_LIMIT,PILOT_PACKET_LIMIT,type PilotFile,type IntakeView} from '../../intelligence/quantities/pilot-intake';
+import {assertReviewedAttachments,checkIntakeFiles,checkPilotPlanFiles,checkPilotPath,inspectUpload,inspectExpectedUpload,captureStableOriginals,PILOT_FILE_LIMIT,PILOT_PACKET_LIMIT,pilotReviewMessage,type PilotFile,type IntakeView} from '../../intelligence/quantities/pilot-intake';
 import {digest} from '../../intelligence/policy/approval';
 import {parsePilotBinding,runAuthenticatedNativeReview,captureAuthorizedNativeState,type NativeSnapshot,type InventoryRow,type PilotJob,type PilotPorts,type QuoteScope,assertPilotActor,assertPilotJob} from '../../intelligence/quantities/native-mount';
 /** Explicit server-only file mount. Immutable by hash, bounded, regular file,
@@ -56,24 +57,39 @@ async function pilotContext(workspaceSlug:string,quoteId:string){
  ensure(workspaceSlug===binding.workspaceSlug&&quoteId===binding.quoteId,'pilot job not enabled');
  const {client,access}=await requestAccess('p4');const db=client as unknown as SupabaseClient;
  const authorize=async()=>{const {data:{user},error}=await client.auth.getUser();ensure(!error&&user?.id===access.userId,'authenticated user required');const a=await freshAccess(db,access,'p4');requireEdits(a,WORKFLOW_SECTIONS);return a;};
+ const bindingScope=():QuoteScope=>({kind:'quote',companyId:binding.companyId,quoteId:binding.quoteId});
+ // Settings: operator file layers when configured, otherwise the Phase 1B
+ // revisioned DB layers (port stays absent when no layer row exists).
+ const settingsPort=(process.env.QC_INTELLIGENCE_SETTINGS_SHA256||process.env.QC_INTELLIGENCE_SETTINGS_DIR)?{readSettings:async()=>{
+   const expected=process.env.QC_INTELLIGENCE_SETTINGS_SHA256;ensure(expected&&/^[a-f0-9]{64}$/.test(expected),'settings identity');
+   const bytes=await readPrivateEvidenceArtifact(process.env.QC_INTELLIGENCE_SETTINGS_DIR,expected,65536);
+   ensure(createHash('sha256').update(bytes).digest('hex')===expected,'settings hash mismatch');return JSON.parse(Buffer.from(bytes).toString('utf8'));
+  }}:((await readDbSettingsPacket(db,binding,bindingScope()))!==undefined?{readSettings:async()=>{const packet=await readDbSettingsPacket(db,binding,bindingScope());ensure(packet!==undefined,'configured review settings unavailable');return packet;}}:{});
+ // Artifacts: operator evidence directory when configured, otherwise the DB
+ // reader (capture records from receipt rows + attachment bytes from storage).
+ const artifactPort=process.env.QC_INTELLIGENCE_EVIDENCE_DIR?{readArtifact:(h:string,m:number)=>readPrivateEvidenceArtifact(process.env.QC_INTELLIGENCE_EVIDENCE_DIR,h,m)}:{readArtifact:dbArtifactReader(db,bindingScope(),async()=>(await readOriginalRows(db,bindingScope())).map(f=>({path:f.path,size:f.size,read:p=>downloadBytes(db,p,f.size)})))};
  const ports:PilotPorts={
   authorize,
   readJob:async s=>{const {data,error}=await client.from('quotes').select('id,company_id,status,updated_at,measurement_system').eq('id',s.quoteId).eq('company_id',s.companyId).maybeSingle();ensure(!error&&data,'authorized quote required');return {id:data.id,companyId:data.company_id,status:data.status,updatedAt:data.updated_at,measurementSystem:data.measurement_system} satisfies PilotJob;},
   readSnapshot:readPrivateSnapshot,
   verifyOriginalAttachments:async(s,snapshot)=>assertReviewedAttachments(snapshot,await captureStableOriginals(s,()=>readOriginalRows(db,s),f=>downloadBytes(db,f.path,f.size))),
-  ...(process.env.QC_INTELLIGENCE_SETTINGS_SHA256||process.env.QC_INTELLIGENCE_SETTINGS_DIR?{readSettings:async()=>{
-   const expected=process.env.QC_INTELLIGENCE_SETTINGS_SHA256;ensure(expected&&/^[a-f0-9]{64}$/.test(expected),'settings identity');
-   const bytes=await readPrivateEvidenceArtifact(process.env.QC_INTELLIGENCE_SETTINGS_DIR,expected,65536);
-   ensure(createHash('sha256').update(bytes).digest('hex')===expected,'settings hash mismatch');return JSON.parse(Buffer.from(bytes).toString('utf8'));
-  }}:{}),readArtifact:(hash,max)=>readPrivateEvidenceArtifact(process.env.QC_INTELLIGENCE_EVIDENCE_DIR,hash,max),
+  ...settingsPort,...artifactPort,
   readNative:async s=>{const a=await authorize();const epoch=await readWorkflowEpoch(db,s.companyId);const [catalog,inventory]=await Promise.all([readAssistantLibraryCatalog(db,a),readInventory(db,s.companyId)]);ensure(await readWorkflowEpoch(db,s.companyId)===epoch,'native workflow changed');await authorize();return {epoch,catalog,inventory} satisfies NativeSnapshot;},
  };
  return {binding,ports,db};
 }
 export async function requestNativeQuantityReview(workspaceSlug:string,quoteId:string,payload:unknown){
- const {binding,ports}=await pilotContext(workspaceSlug,quoteId);
+ const {binding,ports,db}=await pilotContext(workspaceSlug,quoteId);
  const root=process.env.QC_INTELLIGENCE_PUBLICATION_DIR;
- if(!root)return runAuthenticatedNativeReview(binding,workspaceSlug,quoteId,ports,payload,true);
+ if(!root){
+  if(process.env.QC_INTELLIGENCE_SNAPSHOT_PATH)return runAuthenticatedNativeReview(binding,workspaceSlug,quoteId,ports,payload,true);
+  // DB-backed publication (owner-facing serverless path): the atomic pointer
+  // row and immutable content rows replace the operator filesystem directory.
+  const actor=await ports.authorize();const scope=assertPilotActor(binding,actor,workspaceSlug,quoteId);assertPilotJob(scope,await ports.readJob(scope));
+  const pointer=await readDbReviewPointer(db,binding);
+  ensure(pointer!==null,pilotReviewMessage());
+  return runAuthenticatedNativeReview({...binding,fileSha256:pointer.snapshotSha256},workspaceSlug,quoteId,{...ports,readSnapshot:()=>readDbPublishedSnapshot(db,binding,pointer.snapshotSha256)},payload,true);
+ }
  const actor=await ports.authorize();const scope=assertPilotActor(binding,actor,workspaceSlug,quoteId);assertPilotJob(scope,await ports.readJob(scope));
  const pointer=await readReviewPointer(root,binding);
  return runAuthenticatedNativeReview({...binding,fileSha256:pointer.snapshotSha256},workspaceSlug,quoteId,{...ports,readSnapshot:()=>readPublishedSnapshot(root,binding,pointer.snapshotSha256)},payload,true);
@@ -152,4 +168,14 @@ export async function openNativePilotOriginal(workspaceSlug:string,quoteId:strin
 export async function captureNativePilotSources(workspaceSlug:string,quoteId:string){
  const {db,scope,check}=await authorizedIntake(workspaceSlug,quoteId);
  const sources=await captureStableOriginals(scope,()=>readOriginalRows(db,scope),f=>downloadBytes(db,f.path,f.size));await check();return sources;
+}
+
+/** Authorized publication of a fully validated reviewed snapshot to the Phase
+ * 1B tables: immutable content row first (conflicts must be byte-identical),
+ * then the atomic single-row pointer swap. Not a browser action. */
+export async function publishNativePilotSnapshot(workspaceSlug:string,quoteId:string,prepared:PreparedPublication){
+ const {binding,ports,db}=await pilotContext(workspaceSlug,quoteId);
+ const actor=await ports.authorize();const scope=assertPilotActor(binding,actor,workspaceSlug,quoteId);
+ assertPilotJob(scope,await ports.readJob(scope));
+ return publishReviewedSnapshotToDb(db,binding,prepared);
 }
