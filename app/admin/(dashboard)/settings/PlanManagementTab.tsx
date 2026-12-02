@@ -52,7 +52,6 @@ export function PlanManagementTab({ plans }: { plans: PlanData[] }) {
         sort_order: plan.sort_order,
         monthly_quote_limit: plan.monthly_quote_limit,
         storage_limit_bytes: plan.storage_limit_bytes,
-        component_limit: plan.component_limit ?? '',
         flashing_limit: plan.flashing_limit ?? '',
         attachment_limit: plan.attachment_limit ?? '',
         catalog_limit: plan.catalog_limit ?? '',
@@ -80,7 +79,7 @@ export function PlanManagementTab({ plans }: { plans: PlanData[] }) {
         }
       }
       // Convert numeric fields
-      const numericFields = ['price_cents_monthly', 'price_cents_monthly_original', 'sort_order', 'monthly_quote_limit', 'storage_limit_bytes', 'component_limit', 'flashing_limit', 'attachment_limit', 'catalog_limit', 'included_seats', 'monthly_ai_tokens', 'monthly_invoice_limit', 'monthly_material_order_limit'];
+      const numericFields = ['price_cents_monthly', 'price_cents_monthly_original', 'sort_order', 'monthly_quote_limit', 'storage_limit_bytes', 'flashing_limit', 'attachment_limit', 'catalog_limit', 'included_seats', 'monthly_ai_tokens', 'monthly_invoice_limit', 'monthly_material_order_limit'];
       for (const nf of numericFields) {
         if (fields[nf] !== null && fields[nf] !== undefined) {
           fields[nf] = Number(fields[nf]);
@@ -192,9 +191,6 @@ export function PlanManagementTab({ plans }: { plans: PlanData[] }) {
                 </Field>
                 <Field label="Storage (bytes)">
                   <input type="number" value={String(editData.storage_limit_bytes ?? '')} onChange={(e) => setEditData({ ...editData, storage_limit_bytes: e.target.value })} className={inputCls} />
-                </Field>
-                <Field label="Component Limit">
-                  <input type="number" value={String(editData.component_limit ?? '')} onChange={(e) => setEditData({ ...editData, component_limit: e.target.value })} className={inputCls} />
                 </Field>
                 <Field label="Flashing Limit">
                   <input type="number" value={String(editData.flashing_limit ?? '')} onChange={(e) => setEditData({ ...editData, flashing_limit: e.target.value })} className={inputCls} />

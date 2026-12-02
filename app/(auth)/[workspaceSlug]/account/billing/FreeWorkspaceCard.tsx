@@ -1,3 +1,4 @@
+import { readComponentCapacity } from '@/app/lib/billing/component-capacity';
 import { createAdminClient } from '@/app/lib/supabase/admin';
 import { QcLinkButton } from '@/app/components/ui/v2/QcButton';
 import { QcIcon } from '@/app/components/ui/v2/QcIcon';
@@ -29,7 +30,7 @@ export async function FreeWorkspaceCard({ companyId, slug, storageUsedBytes = 0 
   const limits = grant.purchased_entitlements;
   const num = (key: string) => Number(limits[key] ?? 0);
 
-  const [ledgerRes, sendsRes, offcutsRes, compRes, quotesRes] = await Promise.all([
+  const [ledgerRes, sendsRes, offcutsRes, capacity, quotesRes] = await Promise.all([
     admin.from('qcp_usage_ledger').select('resource, units')
       .eq('company_id', companyId).eq('period_start', grant.period_start).neq('state', 'refunded'),
     admin.from('company_admin_grant_usage').select('id', { count: 'exact', head: true })
@@ -38,14 +39,13 @@ export async function FreeWorkspaceCard({ companyId, slug, storageUsedBytes = 0 
     admin.from('company_admin_grant_usage').select('id', { count: 'exact', head: true })
       .eq('company_id', companyId).eq('kind', 'offcut_generated')
       .gte('occurred_at', grant.period_start).lt('occurred_at', grant.period_end),
-    admin.rpc('company_component_count', { p_company_id: companyId }),
+    readComponentCapacity(admin, companyId).catch(() => null),
     admin.from('quotes').select('id', { count: 'exact', head: true }).eq('company_id', companyId),
   ]);
   const used = { quote: 0, scan: 0, assistant: 0 } as Record<string, number>;
   for (const e of (ledgerRes.data ?? []) as { resource: string; units: number | null }[]) {
     if (e.resource === 'quote' || e.resource === 'scan' || e.resource === 'assistant') used[e.resource] += Number(e.units ?? 0);
   }
-  const componentCount = Number(compRes.data ?? 0);
 
   const fmtBytes = (b: number) => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(0, Math.round(b / 1e6))} MB`;
   const rows: { label: string; hint: string; used: number; limit: number; lifetime?: boolean; bytes?: boolean }[] = [
@@ -54,7 +54,7 @@ export async function FreeWorkspaceCard({ companyId, slug, storageUsedBytes = 0 
     { label: 'Quotes in workspace', hint: `${num('quotes')} at once \u2014 delete one to free a slot`, used: quotesRes.count ?? 0, limit: num('quotes') },
     { label: 'Quotes sent + links', hint: 'emails and customer links', used: sendsRes.count ?? 0, limit: num('quoteSends') },
     { label: 'Offcuts planner', hint: 'quotes using offcut plans', used: offcutsRes.count ?? 0, limit: num('offcutGenerations') },
-    { label: 'Smart components', hint: 'total, does not reset', used: componentCount, limit: num('componentLimit'), lifetime: true },
+    ...(capacity && capacity.limit !== null ? [{ label: 'Smart components', hint: 'total, does not reset', used: capacity.used, limit: capacity.limit, lifetime: true }] : []),
     { label: 'Storage', hint: 'active files; deleting frees it once cleanup completes', used: Math.max(0, Number(storageUsedBytes ?? 0)), limit: num('storageBytes'), bytes: true },
   ];
   const reset = new Date(grant.period_end).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
@@ -77,6 +77,7 @@ export async function FreeWorkspaceCard({ companyId, slug, storageUsedBytes = 0 
         </QcLinkButton>
       </div>
       <div className="mt-4 grid gap-2">
+        {!capacity && <p className="text-xs text-slate-600">Smart Component capacity is temporarily unavailable.</p>}
         {rows.filter(r => r.limit > 0).map(r => {
           const atLimit = r.used >= r.limit;
           return (

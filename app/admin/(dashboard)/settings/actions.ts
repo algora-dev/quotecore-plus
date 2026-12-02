@@ -21,7 +21,7 @@ export type PlanData = Pick<
   | 'feat_material_orders' | 'feat_message_center'
   | 'flashing_limit' | 'included_seats' | 'monthly_ai_tokens'
   | 'monthly_invoice_limit' | 'monthly_material_order_limit' | 'monthly_quote_limit'
-  | 'storage_limit_bytes' | 'attachment_limit' | 'catalog_limit' | 'component_limit'
+  | 'storage_limit_bytes' | 'attachment_limit' | 'catalog_limit'
   | 'stripe_price_id_test' | 'stripe_price_id_live'
 >;
 
@@ -70,7 +70,7 @@ const PLAN_EDITABLE_FIELDS = [
   'feat_material_orders', 'feat_message_center',
   'flashing_limit', 'included_seats', 'monthly_ai_tokens',
   'monthly_invoice_limit', 'monthly_material_order_limit', 'monthly_quote_limit',
-  'storage_limit_bytes', 'attachment_limit', 'catalog_limit', 'component_limit',
+  'storage_limit_bytes', 'attachment_limit', 'catalog_limit',
 ] as const;
 
 // ---------------------------------------------------------------------------
@@ -96,7 +96,7 @@ export async function getSettingsData(): Promise<SettingsDataResult> {
   // Fetch plans
   const { data: plans, error: plansErr } = await admin
     .from('subscription_plans')
-    .select('code, display_name, tagline, price_cents_monthly, price_cents_monthly_original, active, coming_soon, sort_order, feat_activity_card, feat_attachment_library, feat_catalogs, feat_digital_takeoff, feat_email_send, feat_flashings, feat_followups, feat_invoices, feat_material_orders, feat_message_center, flashing_limit, included_seats, monthly_ai_tokens, monthly_invoice_limit, monthly_material_order_limit, monthly_quote_limit, storage_limit_bytes, attachment_limit, catalog_limit, component_limit, stripe_price_id_test, stripe_price_id_live')
+    .select('code, display_name, tagline, price_cents_monthly, price_cents_monthly_original, active, coming_soon, sort_order, feat_activity_card, feat_attachment_library, feat_catalogs, feat_digital_takeoff, feat_email_send, feat_flashings, feat_followups, feat_invoices, feat_material_orders, feat_message_center, flashing_limit, included_seats, monthly_ai_tokens, monthly_invoice_limit, monthly_material_order_limit, monthly_quote_limit, storage_limit_bytes, attachment_limit, catalog_limit, stripe_price_id_test, stripe_price_id_live')
     .order('sort_order');
 
   if (plansErr) {
@@ -243,7 +243,7 @@ export async function updatePlan(
   // Fetch current values for audit diff
   const { data: current } = await admin
     .from('subscription_plans')
-    .select('display_name, tagline, price_cents_monthly, price_cents_monthly_original, active, coming_soon, sort_order, feat_activity_card, feat_attachment_library, feat_catalogs, feat_digital_takeoff, feat_email_send, feat_flashings, feat_followups, feat_invoices, feat_material_orders, feat_message_center, flashing_limit, included_seats, monthly_ai_tokens, monthly_invoice_limit, monthly_material_order_limit, monthly_quote_limit, storage_limit_bytes, attachment_limit, catalog_limit, component_limit')
+    .select('display_name, tagline, price_cents_monthly, price_cents_monthly_original, active, coming_soon, sort_order, feat_activity_card, feat_attachment_library, feat_catalogs, feat_digital_takeoff, feat_email_send, feat_flashings, feat_followups, feat_invoices, feat_material_orders, feat_message_center, flashing_limit, included_seats, monthly_ai_tokens, monthly_invoice_limit, monthly_material_order_limit, monthly_quote_limit, storage_limit_bytes, attachment_limit, catalog_limit')
     .eq('code', planCode)
     .single();
 

@@ -3,6 +3,7 @@ import type {SupabaseClient} from '@supabase/supabase-js';
 import { createAdminClient } from '@/app/lib/supabase/admin';
 import { createSupabaseServerClient, requireCompanyContext, requireUser } from '@/app/lib/supabase/server';
 import { createHash } from 'node:crypto';
+import { BIP_NATIVE_STAGE_MARKER } from '../intelligence/owner-pilot/bip-native-stage-contract';
 import { draftFromExtraction } from './roofing-rules';
 import { pricingDraftSchema, type ExtractedLine, type PricingDraft, type PricingDraftRow, type PricingSession } from './domain';
 
@@ -26,6 +27,7 @@ export async function insertPricingSession(args:{name:string;kind:string;basis:'
  const items=args.draftItems
   ? args.draftItems.slice(0,100).filter(item=>item.draft.name?.trim())
   : (args.items??[]).slice(0,100).filter(item=>item.name&&item.name.trim());
+ if(args.contextTypes?.includes(BIP_NATIVE_STAGE_MARKER))throw Error('BIP staging requires its private transaction.');
  if(!items.length)throw Error('No pricing items could be identified. Please provide a clearer image or document.');
  const {data:session,error}=await admin.from('pricing_setup_sessions').insert({
   company_id:profile.company_id,user_id:profile.id,source_kind:args.kind,source_name:args.name.slice(0,180),
@@ -44,7 +46,7 @@ export async function insertPricingSession(args:{name:string;kind:string;basis:'
 export async function listPricingSessions():Promise<PricingSession[]>{
  const {profile,admin}=await scopedContext();
  const {data,error}=await admin.from('pricing_setup_sessions').select('id,source_name,source_kind,source_basis,extracted_count,created_at')
-  .eq('user_id',profile.id).eq('company_id',profile.company_id).order('created_at',{ascending:false}).limit(12);
+  .eq('user_id',profile.id).eq('company_id',profile.company_id).not('context_types','cs',`{${BIP_NATIVE_STAGE_MARKER}}`).order('created_at',{ascending:false}).limit(12);
  if(error)throw Error('Unable to load pricing sessions.');
  const sessions=(data??[]) as PricingSession[];
  if(!sessions.length)return sessions;
@@ -59,6 +61,7 @@ export async function loadPricingSession(sessionId:string):Promise<{session:Pric
  const {profile,admin}=await scopedContext();
  const {data:session,error}=await admin.from('pricing_setup_sessions').select('*').eq('id',sessionId).eq('company_id',profile.company_id).eq('user_id',profile.id).maybeSingle();
  if(error||!session)throw Error('Pricing import not found for this workspace.');
+ if(!Array.isArray(session.context_types)||session.context_types.includes(BIP_NATIVE_STAGE_MARKER))throw Error('Private BIP candidate: review through Intelligence. Native activation is not enabled.');
  const {data:drafts,error:rowsError}=await admin.from('pricing_setup_drafts').select('id,source_index,source_excerpt,status,draft_data,confirmed_at,component_id')
   .eq('session_id',sessionId).eq('user_id',profile.id).eq('company_id',profile.company_id).order('source_index',{ascending:true});
  if(rowsError)throw Error('Unable to load imported items.');

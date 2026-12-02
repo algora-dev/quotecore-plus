@@ -1,0 +1,151 @@
+"""Top-level original PDF paint path candidates, not rendered visibility or roof semantics.
+Coordinates are PDF points, bottom-left, no implied physical scale. Curves,
+compound paths, clipping, Form XObjects and transparency are not interpreted.
+"""
+import hashlib, math, sys, json
+from pathlib import Path
+from pypdf import PdfReader
+from shapely.geometry import Polygon, LineString
+from linework import polygonize_segments, MAX_SEGMENTS
+
+MAX_OPS=100000; MAX_POINTS=12000; MAX_CANDIDATES=100
+
+def extract_pdf(path,page_number,topology=False):
+    path=Path(path)
+    if not 0<path.stat().st_size<=20*1024*1024:raise ValueError('PDF exceeds native path pilot size limit')
+    reader=PdfReader(path,strict=True)
+    if reader.is_encrypted or not 1<=page_number<=len(reader.pages):raise ValueError('PDF page unavailable or encrypted')
+    page=reader.pages[page_number-1]
+    if page.rotation!=0 or float(page.user_unit)!=1 or list(page.mediabox)!=list(page.cropbox) or float(page.cropbox.left)!=0 or float(page.cropbox.bottom)!=0:raise ValueError('Rotated, cropped or nonstandard-unit PDF requires a qualified coordinate adapter')
+    w,h=float(page.cropbox.right),float(page.cropbox.top)
+    if not 0<w<=20000 or not 0<h<=20000:raise ValueError('Unsupported PDF page size')
+    content=page.get_contents();ops=content.operations if content is not None else []
+    if len(ops)>MAX_OPS:raise ValueError('PDF operator budget exceeded')
+    matrix=(1,0,0,1,0,0);fill=(0.,0.,0.);stroke=(0.,0.,0.);stack=[];sub=[];cur=None;bad=False;clip=False;graphics=False;optional=False;marked=[];candidates=[];counts={};points=0;segments=[];refs=[];styles=[];dashed=False;line_held=False
+    def xy(x,y):
+        a,b,c,d,e,f=matrix;x,y=float(x),float(y);p=(a*x+c*y+e,b*x+d*y+f)
+        if not all(math.isfinite(v) and abs(v)<=1e7 for v in p):raise ValueError('Invalid PDF coordinate')
+        return p
+    def count(k):counts[k]=counts.get(k,0)+1
+    def move(p):
+        nonlocal cur
+        cur=[p];sub.append(cur)
+    def close():
+        if cur and cur[-1]!=cur[0]:cur.append(cur[0])
+    for i,(args,op) in enumerate(ops):
+        if op==b'q':
+            if len(stack)>=64:raise ValueError('PDF graphics state limit')
+            stack.append((matrix,fill,stroke,clip,graphics,dashed))
+        elif op==b'Q':
+            if not stack:raise ValueError('Unbalanced PDF graphics state')
+            matrix,fill,stroke,clip,graphics,dashed=stack.pop()
+        elif op==b'd':dashed=bool(args and args[0])
+        elif op==b'cm':
+            a,b,c,d,e,f=map(float,args);A,B,C,D,E,F=matrix;matrix=(A*a+C*b,B*a+D*b,A*c+C*d,B*c+D*d,A*e+C*f+E,B*e+D*f+F)
+        elif op in (b'rg',b'RG'):
+            val=tuple(map(float,args));val=val if len(val)==3 and all(0<=v<=1 for v in val) else None
+            if op==b'rg':fill=val
+            else:stroke=val
+        elif op in (b'g',b'G'):
+            v=float(args[0]);val=(v,v,v) if 0<=v<=1 else None
+            if op==b'g':fill=val
+            else:stroke=val
+        elif op in (b'k',b'cs',b'sc',b'scn'):fill=None
+        elif op in (b'K',b'CS',b'SC',b'SCN'):stroke=None
+        elif op==b'gs':
+            # Some documents set a benign ExtGState globally. Retain geometry as a
+            # paint-path candidate but record unresolved appearance, never visibility.
+            graphics=True;count('externalGraphicsState')
+        elif op in (b'BMC',b'BDC'):
+            marked.append(optional);optional=optional or bool(args and str(args[0])=='/OC')
+        elif op==b'EMC':
+            if not marked:raise ValueError('Unbalanced marked content')
+            optional=marked.pop()
+        elif op==b'Do':count('formOrImageOmitted')
+        elif op==b'm':move(xy(*args))
+        elif op==b'l':
+            if cur is None:bad=True
+            else:cur.append(xy(*args))
+        elif op==b'h':close()
+        elif op==b're':
+            x,y,a,b=map(float,args);move(xy(x,y));cur.extend([xy(x+a,y),xy(x+a,y+b),xy(x,y+b)]);close()
+        elif op in (b'c',b'v',b'y'):bad=True
+        elif op in (b'W',b'W*'):clip=True;count('clipping')
+        elif op in (b'f',b'F',b'f*',b'S',b's',b'B',b'B*',b'b',b'b*',b'n'):
+            is_fill=op in (b'f',b'F',b'f*',b'B',b'B*',b'b',b'b*');is_stroke=op in (b'S',b's')
+            if op in (b's',b'b',b'b*'):close()
+            # In roof-review mode, retain straight stroked lines, including compound paths.
+            # No proximity snapping, hidden repair or colour-based roof semantics.
+            if topology and (is_stroke or op in (b'B',b'B*',b'b',b'b*')):
+                if bad:
+                    line_held=True
+                else:
+                    if clip or optional or graphics or stroke is None:line_held=True
+                    for j,part in enumerate(sub):
+                        for k,(a,b) in enumerate(zip(part,part[1:])):
+                            if a==b:continue
+                            if not all(0<=x<=w and 0<=y<=h for x,y in (a,b)) or len(segments)>=MAX_SEGMENTS:
+                                line_held=True;continue
+                            segments.append(LineString([a,b]));refs.append(f'{i}:{j}:{k}');styles.append('dashed' if dashed else 'solid')
+            col=fill if is_fill else stroke
+            if (is_fill or is_stroke) and len(sub)==1 and not bad and col is not None and cur and len(cur)>=3 and (is_fill or cur[0]==cur[-1]):
+                ring=cur[:-1] if cur[0]==cur[-1] else cur[:]
+                if 3<=len(ring)<=300 and all(0<=x<=w and 0<=y<=h for x,y in ring):
+                    poly=Polygon(ring)
+                    if poly.is_valid and poly.area>1e-6:
+                        candidates.append({'id':f'path-{i}','operator':i,'paint':'fill' if is_fill else 'stroke','rgb':[round(v,7) for v in col],'ring':ring,'areaPoints2':poly.area,'appearanceUnresolved':bool(clip or graphics or optional)})
+                        points+=len(ring)
+                        if len(candidates)>5000 or points>MAX_POINTS*8:raise ValueError('PDF candidate budget exceeded')
+            elif is_fill or is_stroke:count('unsupportedOrOpenPaint')
+            sub=[];cur=None;bad=False
+        elif op in (b'BI',b'INLINE IMAGE'):count('formOrImageOmitted')
+    if stack or marked:raise ValueError('Unbalanced PDF source state')
+    candidates.sort(key=lambda p:(-p['areaPoints2'],p['operator']))
+    selected=[];n=0
+    for p in candidates:
+        if len(selected)>=MAX_CANDIDATES or n+len(p['ring'])>MAX_POINTS:break
+        selected.append(p);n+=len(p['ring'])
+    result={'schemaVersion':1,'sourceHash':hashlib.sha256(path.read_bytes()).hexdigest(),'page':page_number,'width':w,'height':h,'paths':selected,'candidateCount':len(candidates),'omitted':counts,'engine':'pypdf top-level straight paint paths','truncated':len(selected)!=len(candidates)}
+
+    if topology:
+        cells=[];issues=[];details={}
+        if segments:
+            try:
+                _,faces,issues=polygonize_segments(segments,refs,[0,0,0],[],details)
+                for f in faces:
+                    if f['holes']:
+                        line_held=True;continue
+                    ring=[v[:2] for v in f['outer']]
+                    if len(ring)>300:line_held=True;continue
+                    cells.append({'id':f['id'],'ring':ring,'sourceSegments':f['sourceRefs'],'areaPoints2':Polygon(ring).area,'sourceGroup':'all'})
+            except ValueError:
+                line_held=True;issues=['Planar cell limit exceeded; no linework candidates returned']
+        # Alternative exact linework sets are useful when hidden/overlapping roofs use a
+        # different stroke style. Style is never proof of roofing semantics or visibility.
+        if 'solid' in styles and 'dashed' in styles:
+            alternatives=[]
+            for style in ('solid','dashed'):
+                indices=[i for i,s in enumerate(styles) if s==style]
+                if len(indices)<3:continue
+                try:
+                    alt_details={};_,faces,_=polygonize_segments([segments[i] for i in indices],[refs[i] for i in indices],[0,0,0],[],alt_details)
+                    if alt_details.get('invalid') or alt_details.get('nested'):continue
+                    for f in faces:
+                        if f['holes']:continue
+                        ring=[v[:2] for v in f['outer']]
+                        if len(ring)>300:continue
+                        alternatives.append({'ring':ring,'sourceSegments':f['sourceRefs'],'areaPoints2':Polygon(ring).area,'sourceGroup':style})
+                except ValueError:
+                    line_held=True;issues.append('Style-specific linework exceeded bounds')
+            if len(cells)+len(alternatives)>80 or sum(len(c['ring']) for c in cells+alternatives)>1200:
+                line_held=True;issues.append('Style-specific candidates exceed bounds; alternative sets omitted')
+            else:
+                for c in alternatives:
+                    cells.append({'id':f'cell-{len(cells)+1}',**c})
+                if alternatives:issues.append('Solid and dashed stroke alternatives retained; verify their roof/annotation semantics and level scope')
+        result['topology']={'schemaVersion':1,'cells':cells,'issues':issues,'held':line_held or bool(counts.get('formOrImageOmitted')) or bool(details.get('invalid') or details.get('nested')),'unclosed':bool(details.get('unclosed')),'segmentCount':len(segments),'lines':[{'ref':r,'a':list(g.coords[0]),'b':list(g.coords[1]),'style':s} for r,g,s in zip(refs,segments,styles)]}
+    return result
+
+if __name__=='__main__':
+    try:print(json.dumps(extract_pdf(sys.argv[1],int(sys.argv[2].split(':')[0]),sys.argv[2].endswith(':roof')),allow_nan=False,separators=(',',':')))
+    except Exception as e:print(json.dumps({'error':str(e)[:350]}));sys.exit(1)

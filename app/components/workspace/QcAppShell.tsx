@@ -15,7 +15,7 @@ import './qc-shell.css';
 
 interface Props {
   workspaceSlug: string; userId: string; companyName: string;
-  entitlements: WorkspaceNavEntitlements; isSupplier: boolean; assistantAvailable: boolean;
+  entitlements: WorkspaceNavEntitlements; isSupplier: boolean; assistantAvailable: boolean; intelligenceAvailable?: boolean;
   children: ReactNode; notices: ReactNode; entitlementBanner: ReactNode;
   demoToggle?: ReactNode;
   bell: ReactNode; inbox: ReactNode; help: ReactNode; logout: ReactNode; assistant: ReactNode;
@@ -25,10 +25,10 @@ interface Props {
  * This component stores only a sidebar preference, never quote/client data.
  */
 export function QcAppShell({ workspaceSlug, userId, companyName, entitlements, isSupplier,
-  assistantAvailable, children, notices, entitlementBanner, demoToggle, bell, inbox, help, logout, assistant }: Props) {
+  assistantAvailable, intelligenceAvailable = false, children, notices, entitlementBanner, demoToggle, bell, inbox, help, logout, assistant }: Props) {
   const pathname = usePathname() ?? `/${workspaceSlug}`;
   const route = shellRoute(pathname, workspaceSlug);
-  const items = workspaceNavigation(workspaceSlug, isSupplier, assistantAvailable);
+  const items = workspaceNavigation(workspaceSlug, isSupplier, assistantAvailable, intelligenceAvailable);
   const [preference, setPreference] = useState<SidebarPreference>('expanded');
   const [override, setOverride] = useState<SidebarOverride | null>(null);
   const sidebarRef = useRef<HTMLElement>(null);

@@ -1,0 +1,2 @@
+# Optional IFC kernel; qualify on actual deployed architecture before enabling IFC.
+ifcopenshell==0.9.0.post1

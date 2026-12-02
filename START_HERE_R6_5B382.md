@@ -1,0 +1,2 @@
+# R6.5B3.8.2 applied roof reconstruction
+Use application/ as complete applied source; no historical patch replay. Read AGENTS.md and docs/architecture/ai-intelligence/ROOF_RECONSTRUCTION_R6_5B382.md alongside B381 and B377 handovers. Native PDF and DXF are optional; IFC remains disabled until actual kernel and live tests pass. Existing PDF pilot remains independent. No production or commercial writes. Full app build and authenticated browser/worker acceptance are installer gates.

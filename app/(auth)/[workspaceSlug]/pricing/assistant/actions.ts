@@ -1,11 +1,13 @@
 'use server';
+import { BIP_NATIVE_STAGE_MARKER } from '@/app/lib/intelligence/owner-pilot/bip-native-stage-contract';
 import { loadPricingSession, listPricingSessions, scopedContext, digest } from '@/app/lib/pricing-setup/storage.server';
 import { pricingDraftSchema, editableDraftSchema, validateForConfirmation, type PricingDraft } from '@/app/lib/pricing-setup/domain';
 import { createComponent, createComponentCollection } from '@/app/(auth)/[workspaceSlug]/components/actions';
 import { createStarterLibraryDraftSession, getPricingComponentCapacity } from '@/app/lib/pricing-setup/starter-libraries.server';
 import type { ComponentLibraryInsert } from '@/app/lib/types';
 import { revalidatePath } from 'next/cache';
-import { calculateComponentTest } from '@/app/components/pricing/componentTest';
+import { nativePricingComponentFields } from '@/app/lib/pricing-setup/component-payload';
+import { testPricingDraft } from '@/app/lib/pricing-setup/draft-test';
 
 const uuid=(s:string)=>/^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(s);
 export async function loadPricingAssistantData(sessionId?:string){
@@ -19,8 +21,12 @@ export async function deletePricingSession(sessionId:string){
  if(!uuid(sessionId))return {ok:false,message:'Invalid import.'};
  try{
   const {profile,admin}=await scopedContext();
+  // Preserve ordinary idempotent deletion without parsing unrelated draft data.
+  const {data:session,error:lookupError}=await admin.from('pricing_setup_sessions').select('context_types').eq('id',sessionId).eq('company_id',profile.company_id).eq('user_id',profile.id).maybeSingle();
+  if(lookupError)throw Error('Unable to verify this import.');
+  if(session&&(!Array.isArray(session.context_types)||session.context_types.includes(BIP_NATIVE_STAGE_MARKER)))throw Error('Private BIP candidate: use Intelligence.');
   const {error}=await admin.from('pricing_setup_sessions').delete()
-   .eq('id',sessionId).eq('company_id',profile.company_id).eq('user_id',profile.id);
+   .eq('id',sessionId).eq('company_id',profile.company_id).eq('user_id',profile.id).not('context_types','cs',`{${BIP_NATIVE_STAGE_MARKER}}`);
   if(error)throw Error('Unable to delete this import.');
   return {ok:true};
  }catch(error){return {ok:false,message:error instanceof Error?error.message:'Unable to delete this import.'};}
@@ -77,14 +83,7 @@ export async function confirmPricingDraft(sessionId:string,id:string,edited:unkn
 function confirmChecks(data:PricingDraft):string|null{
  const errors=validateForConfirmation(data);
  if(errors.length)return errors.join(' ');
- const tested=calculateComponentTest({
-  name:data.name,measurementType:data.measurementType,materialRate:String(data.materialRate),labourRate:String(data.labourRate),
-  wasteType:data.wasteKind==='unknown'?'none':data.wasteKind,wasteAmount:String(data.wasteValue??0),pitchType:data.pitchType,
-  strategy:data.pricingStrategy,packPrice:String(data.packPrice??''),packSize:String(data.packSize??''),packCoverage:'',heightMm:'',depthMm:'',timeUnit:'hr',
-  soldBy:data.soldBy??'area',coverWidthMm:String(data.coverWidthMm??''),quantitySpacingM:String(data.quantitySpacingM??''),
-  quantitySpacingAllowance:String(data.spacingAllowancePercent),quantitySpacingRoundUp:data.spacingRoundUp,
-  unitsPerAreaEnabled:data.unitsPerAreaEnabled,unitsPerAreaM2:String(data.unitsPerArea??''),
- },{system:'metric',values:['10'],basis:'plan',pitch:'30'});
+ const tested=testPricingDraft(data,{system:'metric',values:['10'],basis:'plan',pitch:'30'});
  if(!tested.ok)return Object.values(tested.errors)[0]||'Component settings could not be tested.';
  return null;
 }
@@ -261,32 +260,7 @@ export async function saveConfirmedPricingDrafts(sessionId:string,collectionId:s
    // On retry, a previously-created component is recovered from its unique draft id.
    let componentId=previouslyCreated?.id as string|undefined;
    if(!componentId){
-    const wasteType=d.wasteKind==='unknown'?'none':d.wasteKind;
-    const payload={
-     name:d.name,sku:d.sku||null,notes:d.notes||null,component_type:d.componentType,measurement_type:d.measurementType,
-     sold_by:d.measurementType==='area'?d.soldBy:null,
-     cover_width_mm:d.measurementType==='area'&&d.soldBy==='lineal'?d.coverWidthMm:null,
-     quantity_spacing_m:d.measurementType==='quantity_by_spacing'?d.quantitySpacingM:null,
-     quantity_spacing_allowance_percent:d.measurementType==='quantity_by_spacing'?d.spacingAllowancePercent:0,
-     quantity_spacing_round_up:d.measurementType==='quantity_by_spacing'?d.spacingRoundUp:1,
-     units_per_area_enabled:d.measurementType==='area'?d.unitsPerAreaEnabled:false,
-     units_per_area:d.measurementType==='area'&&d.unitsPerAreaEnabled?d.unitsPerArea:null,
-     default_material_rate:d.materialRate,default_labour_rate:d.labourRate,
-     default_waste_type:wasteType,default_waste_percent:wasteType==='percent'?d.wasteValue??0:0,
-     default_waste_fixed:wasteType==='fixed'||wasteType==='fixed_per_segment'?d.wasteValue??0:0,
-     default_pitch_type:d.pitchType,pricing_strategy:d.pricingStrategy,
-     pack_price:d.pricingStrategy==='per_unit'?null:d.packPrice,pack_size:d.pricingStrategy==='per_unit'?null:d.packSize,
-     waste_unit:wasteType==='fixed_per_segment'?'flat_per_segment':wasteType==='fixed'?'flat':'percent',
-     collection_id:targetCollectionId,takeoff_slot:d.takeoffSlot,eligible_for_orders:false,
-     pricing_setup_draft_id:row.id,
-     ...(d.practicePricing?{
-      pricing_setup_practice:true,
-      pricing_setup_template_slug:d.starterLibrarySlug,
-      pricing_setup_template_version:d.starterTemplateVersion,
-      pricing_setup_example_currency:d.practiceReferenceCurrency,
-      pricing_setup_price_set_id:d.practicePriceSetId,
-     }:{}),
-    } as unknown as ComponentLibraryInsert;
+    const payload={...nativePricingComponentFields(d,targetCollectionId),pricing_setup_draft_id:row.id} as unknown as ComponentLibraryInsert;
     const result=await createComponent(payload);
     if(!result.ok){errors.push(`${d.name}: ${result.message}`);continue;}
     componentId=result.data.id;

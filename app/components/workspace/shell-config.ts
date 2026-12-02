@@ -7,11 +7,12 @@ export interface ShellNavItem {
   group: 'work' | 'library' | 'utility'; gatedBy?: Feature; copilot?: string;
 }
 /** Job Spaces indexes existing non-draft quotes. Quotes and its Drafts tab stay intact. */
-export function workspaceNavigation(slug: string, supplier: boolean, assistant: boolean): ShellNavItem[] {
+export function workspaceNavigation(slug: string, supplier: boolean, assistant: boolean, intelligence = false): ShellNavItem[] {
   const b = `/${slug}`;
   return [
     { key: 'home', label: 'Home', href: b, icon: 'home', group: 'work' },
     { key: 'job-spaces', label: 'Job Spaces', href: `${b}/job-spaces`, icon: 'folder', group: 'work' },
+    ...(intelligence ? [{ key: 'intelligence', label: 'Intelligence', href: `${b}/intelligence`, icon: 'assistant' as const, group: 'work' as const }] : []),
     { key: 'quotes', label: 'Quotes', href: `${b}/quotes`, icon: 'quote', group: 'work', copilot: 'nav-quotes' },
     { key: 'orders', label: 'Orders', href: `${b}/material-orders`, icon: 'orders', group: 'work', gatedBy: 'material_orders', copilot: 'nav-orders' },
     { key: 'invoices', label: 'Invoices', href: `${b}/invoices`, icon: 'invoice', group: 'work', gatedBy: 'invoices', copilot: 'nav-invoices' },
@@ -33,7 +34,7 @@ export function shellRoute(pathname: string, slug: string) {
   const label = !section ? 'Home' : section === 'quotes' && detail === 'summary' ? 'Job space' : takeoff ? 'Digital takeoff' :
     builder ? (detail === 'customer-edit' ? 'Customer quote editor' : detail === 'labor-sheet' ? 'Labour sheet' : 'Quote builder') :
     ({ 'job-spaces': 'Job Spaces', quotes: 'Quotes', 'material-orders': 'Orders', orders: 'Orders', invoices: 'Invoices',
-      components: 'My Pricing Library', pricing: 'My Pricing Library', resources: 'Resources', assistant: 'Smart Assistant', account: 'Account',
+      intelligence: 'Intelligence', components: 'My Pricing Library', pricing: 'My Pricing Library', resources: 'Resources', assistant: 'Smart Assistant', account: 'Account',
       tutorials: 'Tutorials', inbox: 'Message Center', supplier: 'Supplier' } as Record<string, string>)[section] ?? 'Resources';
   return { width: takeoff ? 'immersive' : editor ? 'editor' : 'wide',
     // The user-facing shell has two states. Rail stays available internally,

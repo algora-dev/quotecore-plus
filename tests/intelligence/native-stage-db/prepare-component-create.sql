@@ -1,0 +1,49 @@
+\set ON_ERROR_STOP on
+-- Synthetic prepared source and approval for disposable transaction qualification.
+begin;
+create function pg_temp.assert_true(ok boolean, label text) returns void language plpgsql as $$begin if ok is distinct from true then raise exception 'assertion failed: %',label;end if;end;$$;
+create function pg_temp.expect_failure(stmt text, label text) returns void language plpgsql as $$begin begin execute stmt;exception when others then return;end;raise exception 'expected denial: %',label;end;$$;
+insert into public.companies values('10000000-0000-4000-8000-000000000001','NZD'),('10000000-0000-4000-8000-000000000002','NZD');
+insert into public.users values('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','owner');
+create schema qc_create_fixture;
+set search_path=qc_create_fixture,public;
+create table requests(payload jsonb);
+insert into requests select jsonb_build_object('profileId','a99ee0f0-daee-866a-b3f2-25e2135bc021','profileRevision',2,'commercialAuthorized',false,'currency','NZD','rulebookVersion','test-rulebook','draftCanonical','{"draft":{"labourRate":null,"materialRate":3,"name":"Synthetic roof sheet","origins":{"materialRate":"document"},"packPrice":null,"packSize":null,"practicePricing":false,"priceBasis":"purchase","pricingStrategy":"per_unit","sku":"X-1","sourcePrice":3,"sourceUnit":"m2","wasteKind":"unknown","wasteValue":null},"rulebookVersion":"test-rulebook"}',
+ 'intent',jsonb_build_object('key','0ca1b72e87cc788aa830aebdad2b41f9dfb85763f7768675d4de404499a0b2f0','fingerprint',repeat('b',64),'draftDigest','2fbc5b49448ae57f73f16bbbfd378e4de67d7887cfe3102bbec8dd50990fe2ff','sourceHash',repeat('d',64),'candidateIndex',0,'jobId','40000000-0000-4000-8000-000000000001','documentId','40000000-0000-4000-8000-000000000002','profileRevision',1,'actor','20000000-0000-4000-8000-000000000001','at','2026-12-01T00:00:00.000Z'),
+ 'session',jsonb_build_object('id','0ad608c7-e813-8f0a-b320-be4b210fa4c5','company_id','10000000-0000-4000-8000-000000000001','user_id','20000000-0000-4000-8000-000000000001','source_kind','csv','source_name','BIP supplier draft review','source_basis','purchase','extracted_count',1,'context_types',jsonb_build_array('bip-private-native-review-v1')),
+ 'draft',jsonb_build_object('id','348e5378-0dda-866f-b314-48209d38bd7d','session_id','0ad608c7-e813-8f0a-b320-be4b210fa4c5','company_id','10000000-0000-4000-8000-000000000001','user_id','20000000-0000-4000-8000-000000000001','source_index',1,'source_excerpt','BIP candidate '||'0ca1b72e87cc788aa830aebdad2b41f9dfb85763f7768675d4de404499a0b2f0','status','candidate','confirmed_hash',null,'confirmed_at',null,'component_id',null,'draft_data',jsonb_build_object('name','Synthetic roof sheet','sku','X-1','sourceUnit','m2','sourcePrice',3,'priceBasis','purchase','materialRate',3,'labourRate',null,'wasteKind','unknown','wasteValue',null,'practicePricing',false,'pricingStrategy','per_unit','packPrice',null,'packSize',null,'origins',jsonb_build_object('materialRate','document'))));
+-- Add the exact mapper fields used by this fixture, then rebind the source digest.
+update requests set payload=jsonb_set(payload,'{draft,draft_data}',payload->'draft'->'draft_data'||'{"componentType":"main","measurementType":"area","soldBy":"area","coverWidthMm":null,"unitsPerAreaEnabled":false,"unitsPerArea":null,"pitchType":"rafter","takeoffSlot":"roof_area","notes":""}'::jsonb);
+with b as (select jsonb_build_object('rulebookVersion',payload->>'rulebookVersion','draft',payload->'draft'->'draft_data')::text as canonical from requests)
+update requests set payload=jsonb_set(jsonb_set(payload,'{draftCanonical}',to_jsonb(b.canonical)),'{intent,draftDigest}',to_jsonb(encode(sha256(convert_to(b.canonical,'UTF8')),'hex'))) from b;
+insert into public.intelligence_owner_jobs(id,company_id,user_id,revision,state)
+select 'a99ee0f0-daee-866a-b3f2-25e2135bc021','10000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001',2,jsonb_build_object('kind','bip-v1','nativeDraftIntents',jsonb_build_array(payload->'intent'),'jobs',jsonb_build_array(jsonb_build_object('id',payload->'intent'->>'jobId','purpose','pricing','heldOut',false,'documents',jsonb_build_array(jsonb_build_object('id',payload->'intent'->>'documentId','format','csv','status','registered','hash',repeat('d',64),'confirmedPrices',jsonb_build_array(0),'pricingAnalysis',jsonb_build_object('sourceHash',repeat('d',64),'incomplete',false,'candidates',jsonb_build_array(jsonb_build_object('sku','X-1','product','Synthetic roof sheet','unit','m2','rate','3.0000','currency','NZD','tax','exclusive','validFrom','2000-01-01','validUntil','2099-12-31')))))))) from requests;
+insert into public.component_collections values('50000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','private','Synthetic private library');
+create table approvals as
+with values_for_review as (select payload as stage,
+ jsonb_build_object('destinationId','50000000-0000-4000-8000-000000000001','labourRate','2','wasteKind','percent','wastePercent','10','sampleQuantity','10','basis','surface','pitch','0','reason','Synthetic labour basis','basisConfirmed',true) as input,
+ jsonb_build_object('id','50000000-0000-4000-8000-000000000001','name','Synthetic private library') as dest,
+ (payload->'draft'->'draft_data')||jsonb_build_object('labourRate',2,'wasteKind','percent','wasteValue',10,'origins',jsonb_build_object('materialRate','document','labourRate','user','wasteKind','user','wasteValue','user')) as draft,
+ jsonb_build_object('measured',10,'afterPitch',10,'required',11,'wasteAdded',1,'materialCost',33,'labourCost',22,'total',55,'pitchApplied',false) as test from requests),
+ bindings as (select *, jsonb_build_object('namespace','qc.bip.native-config-review.v1','profileId',stage->>'profileId','profileRevision',2,'stageFingerprint',stage->'intent'->>'fingerprint','draftId',stage->'draft'->>'id','currency','NZD','destination',dest,'input',input,'draft',draft,'test',test)::text as canon from values_for_review),
+ digests as (select *,encode(sha256(convert_to(canon,'UTF8')),'hex') as digest from bindings)
+ select stage,canon,jsonb_build_object('session_id',stage->'session'->>'id','draft_id',stage->'draft'->>'id','profile_id',stage->>'profileId','profile_revision',2,'company_id',stage->'session'->>'company_id','user_id',stage->'session'->>'user_id','review_digest',digest,'payload',jsonb_build_object('input',input,'destination',dest,'draft',draft,'test',test,'holds','[]'::jsonb,'reviewDigest',digest)) as approval from digests;
+
+update public.companies set billing_model='custom_setup' where id='10000000-0000-4000-8000-000000000001';
+insert into public.company_custom_billing values('10000000-0000-4000-8000-000000000001','{"componentLimit":1}','admin-granted','active',clock_timestamp()-interval '1 day',clock_timestamp()+interval '1 day');
+-- Derive fixture digests from the same canonical scope as JS; JSONB text is used
+-- only for the synthetic fixture, and the DB verifies those exact bytes.
+create function qc_create_fixture.bind_request(s jsonb,a jsonb,canon text,f jsonb,identities jsonb) returns jsonb language sql as $$
+ with scope as (select s->'session'->>'company_id' as c,s->'session'->>'user_id' as u,s->'intent' as i,a->'payload'->'destination'->>'id' as dest),
+ hashes as (select *,encode(sha256(convert_to(format('{"candidateIndex":%s,"company":"%s","namespace":"qc.bip.native-component-create.v1","sourceHash":"%s"}',(i->>'candidateIndex')::integer,c,i->>'sourceHash'),'UTF8')),'hex') as h,
+ jsonb_build_object('namespace','qc.bip.native-component-projection.v1','companyId',c,'userId',u,'profileId',s->>'profileId','profileRevision',(s->>'profileRevision')::integer,'stageFingerprint',i->>'fingerprint','stageDraftId',s->'draft'->>'id','reviewDigest',a->>'review_digest','currency',s->>'currency','destinationId',dest,'fields',f)::text as pc from scope)
+ select jsonb_build_object('stage',s,'approval',a,'approvalCanonical',canon,'projectionCanonical',pc,'fieldsCanonical',f::text,'identities',identities,'commercialApproved',true,'receipt',jsonb_build_object('company_id',c,'user_id',u,'profile_id',s->>'profileId','profile_revision',(s->>'profileRevision')::integer,'stage_fingerprint',i->>'fingerprint','source_hash',i->>'sourceHash','source_job_id',i->>'jobId','source_document_id',i->>'documentId','candidate_index',(i->>'candidateIndex')::integer,'draft_id',s->'draft'->>'id','review_digest',a->>'review_digest','projection_digest',encode(sha256(convert_to(pc,'UTF8')),'hex'),'fields_digest',encode(sha256(convert_to(f::text,'UTF8')),'hex'),'component_id',format('%s-%s-8%s-b%s-%s',substr(h,1,8),substr(h,9,4),substr(h,14,3),substr(h,18,3),substr(h,21,12)),'destination_id',dest,'currency',s->>'currency')) from hashes
+$$;
+create table commits as select qc_create_fixture.bind_request(stage,approval,canon,'{"name":"Synthetic roof sheet","sku":"X-1","notes":null,"component_type":"main","measurement_type":"area","sold_by":"area","cover_width_mm":null,"quantity_spacing_m":null,"quantity_spacing_allowance_percent":0,"quantity_spacing_round_up":1,"units_per_area_enabled":false,"units_per_area":null,"default_material_rate":3,"default_labour_rate":2,"default_waste_type":"percent","default_waste_percent":10,"default_waste_fixed":0,"default_pitch_type":"rafter","pricing_strategy":"per_unit","pack_price":null,"pack_size":null,"waste_unit":"percent","collection_id":"50000000-0000-4000-8000-000000000001","takeoff_slot":"roof_area","eligible_for_orders":false}'::jsonb,'[]'::jsonb) as request from approvals;
+grant usage on schema qc_create_fixture to service_role;
+grant select on all tables in schema qc_create_fixture to service_role;
+set local role service_role;
+select public.stage_bip_native_review(payload) from requests;
+select public.approve_bip_native_configuration(stage,approval,canon) from approvals;
+reset role;
+commit;

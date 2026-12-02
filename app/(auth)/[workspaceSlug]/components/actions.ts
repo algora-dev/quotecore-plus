@@ -168,31 +168,16 @@ export async function createComponent(input: ComponentLibraryInsert): Promise<Cr
     return { ok: false, code: 'internal_error', message: error instanceof Error ? error.message : 'Demo allowance unavailable.' };
   }
 
-  // Component caps (owner 2026-11-02 + 2026-11-03): Free Workspace 15 total;
-  // paid capacity tiers 20/30/50 (Toolbox/Workbench/Workshop). The cap lives
-  // in purchased_entitlements.componentLimit on any custom billing row – rows
-  // without the key (legacy, team-granted) are never capped.
+  // Custom billing only. Advisory preflight for a useful message; the database
+  // trigger also checks every actual insert atomically, including concurrent writers.
   try {
     const { createAdminClient } = await import('@/app/lib/supabase/admin');
-    // Loose typing: company_custom_billing is a service-role table outside the
-    // generated types (same pattern as the entitlements snapshot).
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const admin = createAdminClient() as unknown as { from(table: string): any };
-    const grantRes = await admin.from('company_custom_billing')
-      .select('purchased_entitlements, stripe_subscription_id')
-      .eq('company_id', profile.company_id).maybeSingle();
-    const grant = (grantRes?.data ?? null) as { purchased_entitlements?: Record<string, unknown>; stripe_subscription_id?: string } | null;
-    const limits = (grant?.purchased_entitlements ?? null) as Record<string, unknown> | null;
-    const cap = limits ? Number(limits.componentLimit ?? 0) : 0;
-    if (cap > 0) {
-      const { count } = await admin.from('component_library')
-        .select('id', { count: 'exact', head: true })
-        .eq('company_id', profile.company_id);
-      if ((count ?? 0) >= cap) {
-        return { ok: false, code: 'quota_reached', message: `Your plan includes ${cap} smart components in total. To add more, upgrade from Account \u2192 Billing & Pricing.` };
-      }
-    }
-  } catch { /* resolution failure must not block creation */ }
+    const { readComponentCapacity, hasComponentCapacity } = await import('@/app/lib/billing/component-capacity');
+    const capacity = await readComponentCapacity(createAdminClient() as unknown as Parameters<typeof readComponentCapacity>[0], profile.company_id);
+    if (!hasComponentCapacity(capacity)) return { ok: false, code: 'quota_reached', message: `Your plan includes ${capacity.limit} smart components in total. To add more, upgrade from Account → Billing & Pricing.` };
+  } catch {
+    return { ok: false, code: 'internal_error', message: 'Smart Component capacity could not be verified. Try again before saving.' };
+  }
 
   let assistantCallName: string | null;
   try { assistantCallName = normalizeAssistantCallNameValue((input as unknown as Record<string, unknown>).assistant_call_name); }
@@ -215,6 +200,8 @@ export async function createComponent(input: ComponentLibraryInsert): Promise<Cr
 
   if (error) {
     console.error('[createComponent] Database error:', error);
+    if (error.code === 'P0010') return { ok: false, code: 'quota_reached', message: 'Your Smart Component capacity is exhausted. Free a place or upgrade your custom plan.' };
+    if (error.code === 'QCC01') return { ok: false, code: 'internal_error', message: 'Smart Component capacity could not be verified. Try again before saving.' };
     if (assistantCallNameConflict(error)) return { ok: false, code: 'internal_error', message: 'That Smart Assistant call name is already used by another component in this library.' };
     return { ok: false, code: 'internal_error', message: `${error.message} (Code: ${error.code})` };
   }

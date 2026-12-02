@@ -14,6 +14,10 @@ import { isUuid } from '@/app/lib/smart-assistant/v2/contracts';
 import { isSafeDestination } from '@/app/lib/smart-assistant/v2/navigation';
 import { isRecord } from '@/app/lib/smart-assistant/section-permissions';
 import { ConversationCards } from './ConversationCards';
+import { BipInterview } from './BipInterview';
+import { BipKnowledgeResult } from './BipKnowledgeResult';
+import { privateBipQuery } from '@/app/lib/smart-assistant/v2/private-bip-wire';
+import type { BipKnowledgeView } from '@/app/lib/intelligence/owner-pilot/bip-knowledge';
 import { request, session } from './client';
 import { consumeTurnStream } from './stream-turn';
 import { useVoiceNote } from './useVoiceNote';
@@ -58,6 +62,8 @@ const MAX_INPUT = 16000;
 export function V2ChatClient({ access, initialConversations, assistantName, greeting, settingsHref, visible = true, onHide, onStaleAccess }: V2ChatProps) {
   const router = useRouter();
   const pathname = usePathname();
+  const [interviewOpen,setInterviewOpen]=useState(false);
+  useEffect(()=>{if(pathname===`/${access.workspaceSlug}/assistant`&&new URLSearchParams(window.location.search).get('bip')==='interview')setInterviewOpen(true);},[pathname,access.workspaceSlug]);
   const [conversations, setConversations] = useState(initialConversations);
   const [active, setActive] = useState<string | null>(initialConversations[0]?.id ?? null);
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
@@ -69,6 +75,12 @@ export function V2ChatClient({ access, initialConversations, assistantName, gree
   const [attachments, setAttachments] = useState<LocalAttachment[]>([]);
   const [unresolved, setUnresolved] = useState(false);
   const [locked, setLocked] = useState(false);
+  const [privateResult,setPrivateResult]=useState<{view:BipKnowledgeView;scope:string}|null>(null);
+  const privateRequest=useRef<AbortController|null>(null);
+  const privateScope=JSON.stringify([access.companyId,access.userId,access.permissionRevision,snapshot?.access.permissionRevision,active,pathname,visible,interviewOpen,locked]);
+  const livePrivateScope=useRef(privateScope);livePrivateScope.current=privateScope;
+  useEffect(()=>{setPrivateResult(null);privateRequest.current?.abort();return()=>privateRequest.current?.abort();},[privateScope]);
+  useEffect(()=>{if(!privateResult)return;const timer=setTimeout(()=>setPrivateResult(null),60000);return()=>clearTimeout(timer);},[privateResult]);
   // Auto-speak reads a short spoken line, never the full detail block:
   // label lines ("Confirmed:") and bullet lists stay on screen as text for
   // reading, while voice users get a concise confirmation (owner 2026-10-02).
@@ -101,6 +113,9 @@ export function V2ChatClient({ access, initialConversations, assistantName, gree
   attachmentCount.current = attachments.length;
   const inputValue = useRef(input); inputValue.current = input;
   const [draftOrigin, setDraftOrigin] = useState<'text' | 'voice'>('text');
+  // A deliberate link from the isolated Intelligence workspace opens a text-only
+  // private lookup. Never auto-send, overwrite a draft or attach data.
+  useEffect(()=>{if(pathname===`/${access.workspaceSlug}/assistant`&&new URLSearchParams(window.location.search).get('bip')==='knowledge'){setInput(v=>v||'private knowledge: overview');}},[pathname,access.workspaceSlug]);
   const [streamText, setStreamText] = useState('');
   // Streaming capability probe: on when the server flag serves SSE; any
   // mid-stream failure disables it permanently for this browser session and
@@ -137,7 +152,7 @@ export function V2ChatClient({ access, initialConversations, assistantName, gree
   const ttsPrefKey = `sa-tts:${access.userId}:${access.companyId}`;
   const [voiceSendQueue, setVoiceSendQueue] = useState<string | null>(null);
 
-  const voice = useVoiceNote(visible && !locked && !busy && !snapshot?.activeRunId && !unresolved, text => {
+  const voice = useVoiceNote(visible && !interviewOpen && !locked && !busy && !snapshot?.activeRunId && !unresolved, text => {
     const next = inputValue.current ? `${inputValue.current} ${text}` : text;
     if (next.length > MAX_INPUT) { setNotice('That would make the message too long. Send the existing draft first, then record another note.'); return; }
     setInput(next); setDraftOrigin('voice'); setMode('voice');
@@ -149,7 +164,7 @@ export function V2ChatClient({ access, initialConversations, assistantName, gree
     if (attachments.length > 0) { setNotice('Photos are read on send from Type mode. Switch to Type to send them with your note.'); return; }
     setVoiceSendQueue(composed);
   });
-  const speech = useSpeechPlayback(visible && !locked, speechPrefKey, ttsPrefKey);
+  const speech = useSpeechPlayback(visible && !interviewOpen && !locked, speechPrefKey, ttsPrefKey);
   const capturing = useRef(false); capturing.current = voice.state !== 'off';
   const updateReady = useBuildVersion(!busy && voice.state === 'off');
 
@@ -411,6 +426,7 @@ export function V2ChatClient({ access, initialConversations, assistantName, gree
   };
 
   const send = async (textOverride?: string) => {
+    if(interviewOpen)return;
     const rawText = (textOverride ?? input).trim();
     if ((!rawText && (textOverride !== undefined || attachments.length === 0)) || rawText.length > MAX_INPUT || operation.current || locked || voice.state !== 'off') return;
     if (textOverride === undefined && attachments.length > 0 && attachments.some(a => !isSaImageType(a.file.type))) {
@@ -419,6 +435,25 @@ export function V2ChatClient({ access, initialConversations, assistantName, gree
     }
     if (snapshot?.activeRunId) {
       setNotice('The assistant is still working. Please wait or refresh.');
+      return;
+    }
+    const privateQuery=privateBipQuery(rawText);
+    setPrivateResult(null);
+    if(privateQuery!==null){
+      // Explicit text-only lookup. Never fall back to the provider or persist a chat turn.
+      if(unresolved||mode!=='text'||draftOrigin!=='text'||textOverride!==undefined||attachments.length){setNotice('Use the text composer without attachments for private knowledge. Resolve any pending request first.');return;}
+      if(!privateQuery||privateQuery.length>300){setNotice('Enter a private knowledge topic (up to 300 characters), for example: private knowledge: labour method');return;}
+      if(!visible)return;
+      operation.current=true;setBusy(true);setNotice(null);setInput('');speech.stop();
+      const controller=new AbortController();privateRequest.current=controller;const scope=privateScope;
+      try{
+        const result=await request('/api/smart-assistant/v2/private-knowledge',{companyId:access.companyId,userId:access.userId,query:privateQuery},controller.signal);
+        if(!controller.signal.aborted&&mounted.current&&livePrivateScope.current===scope){
+          if(!isRecord(result.knowledge)||!Array.isArray(result.knowledge.facts)||result.knowledge.commercialWriteAuthorized!==false)throw Error('Private knowledge result could not be verified.');
+          setPrivateResult({view:result.knowledge as unknown as BipKnowledgeView,scope});requestAnimationFrame(followThreadBottom);
+        }
+      }catch(e){if(!controller.signal.aborted&&mounted.current&&livePrivateScope.current===scope)setNotice(e instanceof Error?e.message:'Private knowledge unavailable.');}
+      finally{if(privateRequest.current===controller)privateRequest.current=null;operation.current=false;if(mounted.current)setBusy(false);}
       return;
     }
     // Photo input (owner 2026-10-31): manual sends extract attached photos first
@@ -660,17 +695,17 @@ export function V2ChatClient({ access, initialConversations, assistantName, gree
     if (item?.previewUrl) { URL.revokeObjectURL(item.previewUrl); attachmentUrls.current.delete(item.previewUrl); }
     setAttachments(prev => prev.filter(a => a.id !== id));
   };
-  const hide = () => { voice.cancel(); speech.stop(); setSheet(null); onHide(); };
+  const hide = () => { privateRequest.current?.abort();setPrivateResult(null);voice.cancel(); speech.stop(); setSheet(null); onHide(); };
   const openAttachmentSheet = () => { voice.cancel(); speech.stop(); setSheet('attach'); };
 
   return <div ref={root} data-sa-root="true" className={s.root} data-qc-ui="v2" data-clarity-mask="true" data-sa-v2="true" data-sa-experience="visual-v2" data-mode={mode}>
     <div className={s.frame} ref={frame}>
       <header className={s.header}>
-        <QcButton className={s.brandButton} aria-label="Assistant menu" aria-haspopup="dialog" aria-expanded={sheet === 'menu'} onClick={() => { voice.cancel(); setSheet('menu'); }}>
+        <QcButton className={s.brandButton} aria-label="Assistant menu" aria-haspopup="dialog" aria-expanded={sheet === 'menu'} disabled={interviewOpen} onClick={() => { voice.cancel(); setSheet('menu'); }}>
           <img src="/smart-assistant/q-menu.webp" alt="" width="44" height="44" draggable="false" />
         </QcButton>
         <div className={s.headerCopy}><h1>{assistantName || 'Smart Assistant'}</h1><p title={taskLabel}>{taskLabel}</p></div>
-        <QcButton className={s.speakerButton} aria-label={speech.enabled ? 'Turn spoken replies off' : 'Turn spoken replies on'} aria-pressed={speech.enabled} disabled={!speech.available} title={!speech.available ? 'Spoken replies are unavailable in this browser' : speech.enabled ? 'Spoken replies on' : 'Spoken replies off'} onClick={speech.toggleEnabled}>
+        <QcButton className={s.speakerButton} aria-label={speech.enabled ? 'Turn spoken replies off' : 'Turn spoken replies on'} aria-pressed={speech.enabled} disabled={interviewOpen||!speech.available} title={!speech.available ? 'Spoken replies are unavailable in this browser' : speech.enabled ? 'Spoken replies on' : 'Spoken replies off'} onClick={speech.toggleEnabled}>
           <AssistantIcon name={speech.enabled ? 'speaker' : 'muted'}/>
         </QcButton>
         <QcButton className={s.hideButton} onClick={hide} aria-label="Hide assistant"><AssistantIcon name="hide"/><span>Hide</span></QcButton>
@@ -678,7 +713,8 @@ export function V2ChatClient({ access, initialConversations, assistantName, gree
 
       <div className={s.messages} ref={scroll} onScroll={() => { const el = scroll.current; if (el) nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100; }} aria-label="Conversation" tabIndex={0}>
         <div className={s.conversationContent}>
-          {!hasMessages && <section className={s.welcome}>
+          {visible&&interviewOpen&&<BipInterview key={`${access.companyId}:${access.userId}`} access={access} close={()=>{setInterviewOpen(false);router.replace(`/${access.workspaceSlug}/assistant`);}}/>}
+          {!interviewOpen&&!hasMessages && <section className={s.welcome}>
             <span className={s.welcomeEyebrow}>QUOTECORE+ SMART ASSISTANT</span>
             <h2>{mode === 'voice' ? <>Less typing.<br/>More getting things done.</> : <>What can I help<br/>you with today?</>}</h2>
             <p>{greeting || 'Find the right record. Check a price. Review a change. All in one place.'}</p>
@@ -695,6 +731,7 @@ export function V2ChatClient({ access, initialConversations, assistantName, gree
             {access.historyAfter && <p className={s.detail}>Earlier messages may be withheld after an access change.</p>}
           </section>}
 
+          {!interviewOpen&&<>
           {snapshot?.messages.map(m => <div key={m.id} className={s.turn} data-sa-assistant-turn={m.role === 'assistant' && m.id === lastAssistantMessage?.id ? 'true' : undefined}>
             <div className={m.role === 'user' ? s.userMessage : s.assistantMessage}>
               {m.role === 'assistant' && <div className={s.assistantHeading}><span className={s.messageLabel}>ASSISTANT</span>{speech.available && <QcButton className={s.readAloud} aria-label="Read this answer aloud" disabled={locked || voice.state !== 'off'} onClick={() => speech.play(displayTaskMessage(displayResolutionMessage(displayDraftChoice(m.content))))}><AssistantIcon name="speaker"/></QcButton>}</div>}
@@ -723,12 +760,14 @@ export function V2ChatClient({ access, initialConversations, assistantName, gree
             </>}
           </div>}
           {unresolved && !busy && !snapshot?.activeRunId && active && <div className={s.failure} role="status"><AssistantIcon name="alert"/><div><p>The last request’s outcome is not confirmed yet.</p><QcButton disabled={locked} onClick={() => void send(pending.current.get(active)?.message)}>Check request</QcButton></div></div>}
+          {visible&&privateResult&&privateResult.scope===privateScope&&<BipKnowledgeResult view={privateResult.view} close={()=>setPrivateResult(null)} workspaceSlug={access.workspaceSlug}/>}
           {(busy || snapshot?.activeRunId) && <div className={s.working} role="status"><AssistantSpinner/><span>Working on your request…</span></div>}
+          </>}
           <div ref={end}/>
         </div>
       </div>
 
-      <div className={s.bottomArea}>
+      {!interviewOpen&&<div className={s.bottomArea}>
         <div className={s.extras}>
         {notice && <div className={s.notice} role="alert"><AssistantIcon name="alert"/><span>{notice}</span>{locked && active ? <QcButton size="sm" disabled={busy} onClick={() => void refresh(active)}>Check status</QcButton> : <QcButton className={s.iconButton} aria-label="Dismiss notice" onClick={() => setNotice(null)}><AssistantIcon name="close"/></QcButton>}</div>}
         {speech.state !== 'off' && <div className={s.playback}>
@@ -765,7 +804,7 @@ export function V2ChatClient({ access, initialConversations, assistantName, gree
             <QcButton className={s.modeButton} aria-haspopup="dialog" aria-expanded={sheet === 'attach'} aria-label="Attach a photo or file" onClick={openAttachmentSheet}><AssistantIcon name="attach"/><span>Attach</span></QcButton>
           </div>
         </div>
-      </div>
+      </div>}
     </div>
 
     {sheet && <AssistantSheet title={sheet === 'menu' ? 'Your assistant' : 'Add an attachment'} background={frame} onClose={() => setSheet(null)}>

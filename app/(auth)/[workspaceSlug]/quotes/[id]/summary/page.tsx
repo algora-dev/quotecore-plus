@@ -1,3 +1,4 @@
+import {DataExport} from '@/app/components/intelligence/DataExport';
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import {parsePilotBinding} from '@/app/lib/intelligence/quantities/native-mount';
@@ -547,6 +548,7 @@ export default async function QuoteSummaryPage({
         summaryActions={
           <>
             {quote.status === 'draft' && <CurrencySelector quoteId={id} currentCurrency={quote.currency} companyDefaultCurrency={companyDefaultCurrency} workspaceSlug={workspaceSlug} />}
+            {process.env.QC_INTELLIGENCE_DATA_EXPORT_QUALIFIED==='true'&&['owner','admin'].includes(_profile.role)&&<DataExport endpoint="/api/quote-data-export" fields={{id,revision:quote.updated_at}}/>}
             <DownloadSummaryPDFButton quoteNumber={quote.quote_number} customerName={quote.customer_name} isPractice={quoteUsesPracticePricing} />
           </>
         }

@@ -1,3 +1,4 @@
+import { replacementVisible } from '@/app/lib/quotes/component-replacement.server';
 import { redirect } from 'next/navigation';
 import { loadQuote, loadQuoteRoofAreas, loadQuoteComponents, loadAllEntriesForQuote, loadAllRoofAreaEntriesForQuote } from '../actions';
 import { loadComponentLibrary, loadComponentCollections } from '../../components/actions';
@@ -102,6 +103,7 @@ export default async function QuoteBuilderPage({
       initialRoofAreas={roofAreas}
       initialRoofAreaEntries={roofAreaEntries}
       initialComponents={components}
+      componentReplacementEnabled={await replacementVisible(quote.company_id,quote.id)}
       initialEntries={entries}
       libraryComponents={libraryComponents.filter(c => c.is_active !== false)}
       workspaceSlug={workspaceSlug}

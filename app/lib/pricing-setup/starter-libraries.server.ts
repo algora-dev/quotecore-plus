@@ -168,17 +168,12 @@ export async function createStarterLibraryDraftSession(slugs: string[], allowFor
   });
 }
 
-/** Capacity is informational; createComponent remains the server-side quota enforcement. */
+/** Capacity is informational; the custom billing database trigger is authoritative. */
 export async function getPricingComponentCapacity() {
   const { admin, profile } = await scopedContext();
-  const [billing, existing] = await Promise.all([
-    admin.from('company_custom_billing').select('purchased_entitlements').eq('company_id', profile.company_id).maybeSingle(),
-    admin.from('component_library').select('id', { count: 'exact', head: true }).eq('company_id', profile.company_id),
-  ]);
-  if (billing.error || existing.error) return { limit: null, used: null, available: null, reliable: false }; 
-  const entitlements = billing.data?.purchased_entitlements as Record<string, unknown> | null | undefined;
-  const rawLimit = entitlements?.componentLimit;
-  const limit = typeof rawLimit === 'number' && Number.isInteger(rawLimit) && rawLimit > 0 ? rawLimit : null;
-  const used = existing.count ?? 0;
-  return { limit, used, available: limit == null ? null : Math.max(0, limit - used), reliable: true }; 
+  try {
+    const { readComponentCapacity } = await import('../billing/component-capacity');
+    const { used, limit } = await readComponentCapacity(admin, profile.company_id);
+    return { limit, used, available: limit === null ? null : Math.max(0, limit - used), reliable: true };
+  } catch { return { limit: null, used: null, available: null, reliable: false }; }
 }

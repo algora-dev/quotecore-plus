@@ -1,5 +1,9 @@
 'use server';
 import { revalidatePath } from 'next/cache';
+import { headers } from 'next/headers';
+import { parseReviewedHandoffName } from '@/app/lib/intelligence/roofing/reviewed-handoff';
+import { authorizeReviewedImportMutation } from '@/app/lib/intelligence/roofing/reviewed-import-access.server';
+import { supportTrace } from '@/app/lib/intelligence/owner-pilot/diagnostics';
 import {
   scopedImportContext, fetchLibraryComponents,
   loadMeasurementImport, deleteMeasurementImport,
@@ -52,7 +56,9 @@ export async function loadImportReview(importId: string) {
 export async function updateMeasurementImportBasis(importId: string, basis: 'plan' | 'actual'): Promise<{ ok: true } | { ok: false; message: string }> {
   try {
     if (!uuid(importId) || !['plan', 'actual'].includes(basis)) return { ok: false, message: 'Invalid request.' };
-    const { profile, admin } = await scopedImportContext();
+    const {session}=await loadMeasurementImport(importId);
+    if(session.source_name.startsWith('Intelligence candidate '))throw Error('Change the source measurements in Intelligence before preparing the draft.');
+    const { profile, admin } = await scopedImportContext(session.quote_id);
     const { error } = await admin.from('quote_measurement_imports')
       .update({ default_basis: basis, updated_at: new Date().toISOString() })
       .eq('id', importId).eq('company_id', profile.company_id).eq('user_id', profile.id);
@@ -71,6 +77,7 @@ export async function rematchMeasurementImport(importId: string, libraryId: stri
     const components = await fetchLibraryComponents(admin, profile.company_id, libraryId);
     if (!components.length) return { ok: false, message: 'This library has no components yet.' };
     const { session, lines } = await loadMeasurementImport(importId);
+    if(session.source_name.startsWith('Intelligence candidate '))throw Error('Change components in Intelligence before preparing the draft.');
     const { error: libError } = await admin.from('quote_measurement_imports')
       .update({ library_id: libraryId, updated_at: new Date().toISOString() })
       .eq('id', importId).eq('company_id', profile.company_id).eq('user_id', profile.id);
@@ -100,7 +107,8 @@ export async function updateMeasurementLine(importId: string, lineId: string, ed
     if (!uuid(importId) || !uuid(lineId)) return { ok: false, message: 'Invalid line.' };
     const changes = editableLineSchema.parse(edited);
     const { profile, admin } = await scopedImportContext();
-    const { lines } = await loadMeasurementImport(importId);
+    const { session, lines } = await loadMeasurementImport(importId);
+    if(session.source_name.startsWith('Intelligence candidate '))throw Error('Change the estimate in Intelligence before preparing the draft.');
     const found = lines.find(l => l.id === lineId);
     if (!found) return { ok: false, message: 'This line no longer belongs to the import.' };
     if (found.status === 'imported') return { ok: false, message: 'This line was already added to the quote.' };
@@ -147,6 +155,7 @@ export async function swapMeasurementSplit(importId: string, lineId: string): Pr
     if (!uuid(importId) || !uuid(lineId)) return { ok: false, message: 'Invalid line.' };
     const { profile, admin } = await scopedImportContext();
     const { session, lines } = await loadMeasurementImport(importId);
+    if(session.source_name.startsWith('Intelligence candidate '))throw Error('Change the estimate in Intelligence before preparing the draft.');
     const found = lines.find(l => l.id === lineId);
     if (!found) return { ok: false, message: 'This line no longer belongs to the import.' };
     if (found.status === 'imported') return { ok: false, message: 'This line was already added to the quote.' };
@@ -175,11 +184,14 @@ export async function swapMeasurementSplit(importId: string, lineId: string): Pr
 export async function setMeasurementLineStatus(importId: string, lineId: string, status: 'selected' | 'skipped' | 'candidate'): Promise<{ ok: true } | { ok: false; message: string }> {
   try {
     if (!uuid(importId) || !uuid(lineId) || !['selected', 'skipped', 'candidate'].includes(status)) return { ok: false, message: 'Invalid request.' };
-    const { profile, admin } = await scopedImportContext();
-    const { error } = await admin.from('quote_measurement_import_lines')
+    const {session,lines}=await loadMeasurementImport(importId);
+    if(session.source_name.startsWith('Intelligence candidate ')&&lines.some(l=>l.status==='imported'||l.component_id))throw Error('This estimate was already transferred. Edit it in the quote builder.');
+    const { profile, admin } = await scopedImportContext(session.quote_id);
+    if(session.source_name.startsWith('Intelligence candidate ')){const trace=supportTrace(profile.company_id,(await headers()).get('host')??'','native-import-selection');trace.log('request','start');try{await authorizeReviewedImportMutation((await headers()).get('host')??'',profile.company_id,profile.id,'select');const r=await admin.rpc('qc_change_reviewed_roof_import',{c:profile.company_id,u:profile.id,i:importId,l:lineId,new_status:status});if(r.error)throw r.error;trace.log('complete','ok');return {ok:true};}catch(e){trace.log('execute','error',e);throw Error(trace.message('Selection could not be saved. Refresh the review and check access.'));}}
+    const { data, error } = await admin.from('quote_measurement_import_lines')
       .update({ status, updated_at: new Date().toISOString() })
-      .eq('id', lineId).eq('import_id', importId).eq('user_id', profile.id).eq('company_id', profile.company_id);
-    if (error) throw Error('Unable to update this line.');
+      .eq('id', lineId).eq('import_id', importId).eq('user_id', profile.id).eq('company_id', profile.company_id).neq('status','imported').is('component_id',null).select('id').maybeSingle();
+    if (error||!data) throw Error('Unable to update this line. Refresh the review.');
     return { ok: true };
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : 'Unable to update this line.' };
@@ -203,6 +215,17 @@ export async function confirmMeasurementImport(importId: string): Promise<
     if (!uuid(importId)) return { ok: false, message: 'Invalid import.' };
     const { profile, admin } = await scopedImportContext();
     const { session, lines } = await loadMeasurementImport(importId);
+    if(session.source_name.startsWith('Intelligence candidate ')){
+      const host=(await headers()).get('host')??'';const trace=supportTrace(profile.company_id,host,'roof-cost-handoff-confirm');trace.log('request','start');
+      try{
+        const {authorize,execute}=await import('@/app/lib/intelligence/owner-pilot/server');const owner=await authorize(host);
+        if(owner.company!==profile.company_id||owner.user!==profile.id)throw Error('Intelligence access changed');
+        const receipt=parseReviewedHandoffName(session.source_name);
+        const result=await execute(owner,host,{action:'roof-cost-handoff-confirm',id:receipt.jobId,revision:receipt.revision,source:receipt.source,approved:true,fingerprint:receipt.fingerprint,quoteId:session.quote_id,importId},trace,true);
+        if(!('nativeConfirmation' in result)||!result.nativeConfirmation)throw Error('Native confirmation result not verified');
+        trace.log('complete','ok');revalidatePath(`/[workspaceSlug]/quotes/${session.quote_id}`,'page');revalidatePath(`/[workspaceSlug]/quotes/${session.quote_id}/measurements/import`,'page');return result.nativeConfirmation;
+      }catch(e){trace.log('execute','error',e);return {ok:false,message:trace.message(e instanceof Error?e.message:'Could not verify the native draft. Refresh before retrying.')};}
+    }
     const targets = lines.filter(l => l.status === 'selected');
     if (!targets.length) return { ok: false, message: 'Tick the lines you want to add first.' };
 
@@ -230,6 +253,8 @@ export async function confirmMeasurementImport(importId: string): Promise<
       if (!component) { failures.push(`${label}: that component is not in your library.`); continue; }
 
       try {
+        const prior=await admin.from('quote_components').select('id').eq('quote_id',session.quote_id).eq('measurement_import_line_id',line.id).maybeSingle();
+        if(prior.error||prior.data)throw Error('Previous import attempt requires inspection in the quote builder before retrying.');
         const created = await addQuoteComponent(session.quote_id, {
           component_library_id: component.id,
           name: component.name,
@@ -245,8 +270,9 @@ export async function confirmMeasurementImport(importId: string): Promise<
         // Idempotency anchor + basis. Entries keep the builder's exact pricing
         // path: addComponentEntry applies pitch/waste/multipliers identically
         // to a manually-entered measurement.
-        await admin.from('quote_components').update({ measurement_import_line_id: line.id })
-          .eq('id', created.id).eq('company_id', profile.company_id);
+        const anchor=await admin.from('quote_components').update({ measurement_import_line_id: line.id })
+          .eq('id', created.id).eq('quote_id',session.quote_id).select('id').maybeSingle();
+        if(anchor.error||anchor.data?.id!==created.id)throw Error('Quote line was created but its import receipt could not be saved. Inspect the draft before retrying.');
         if (resolvedBasis(data, session.default_basis) === 'actual') {
           await updateComponentSettings(created.id, { input_mode: 'final' });
         }
@@ -275,7 +301,7 @@ export async function confirmMeasurementImport(importId: string): Promise<
     if (resetIds.length) {
       await admin.from('quote_measurement_import_lines')
         .update({ status: 'candidate', updated_at: new Date().toISOString() })
-        .in('id', resetIds).eq('import_id', importId).eq('user_id', profile.id).eq('company_id', profile.company_id);
+        .in('id', resetIds).eq('import_id', importId).eq('user_id', profile.id).eq('company_id', profile.company_id).neq('status','imported').is('component_id',null);
     }
     revalidatePath(`/[workspaceSlug]/quotes/${session.quote_id}`, 'page');
     revalidatePath(`/[workspaceSlug]/quotes/${session.quote_id}/measurements/import`, 'page');

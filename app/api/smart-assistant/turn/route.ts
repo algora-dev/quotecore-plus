@@ -3,6 +3,7 @@ import { usageError } from '@/app/lib/billing/custom/usage/contracts';
 import { withDemoAssistantTurn } from '@/app/lib/demo/assistant.server';
 import { NextRequest, NextResponse } from 'next/server';
 import { isUuid } from '@/app/lib/smart-assistant/v2/contracts';
+import { privateBipQuery } from '@/app/lib/smart-assistant/v2/private-bip-wire';
 import { isRecord } from '@/app/lib/smart-assistant/section-permissions';
 import { createSupabaseServerClient } from '@/app/lib/supabase/server';
 import { createAdminClient } from '@/app/lib/supabase/admin';
@@ -59,6 +60,9 @@ async function handlePost(req: NextRequest) {
       { status: 400 },
     );
   }
+
+  // A reserved private lookup must never enter persisted chat or model admission.
+  if (privateBipQuery(message) !== null) return NextResponse.json({ error: 'Use the private BIP lookup in the V2 text composer.' }, { status: 400, headers: { 'Cache-Control': 'no-store' } });
 
   let pageContext: { companyId: string; pathname: string | null } | undefined;
   if (payload.pageContext !== undefined) {

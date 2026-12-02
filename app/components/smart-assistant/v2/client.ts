@@ -6,9 +6,9 @@ export async function request(path: string, data?: unknown, signal?: AbortSignal
         headers: data === undefined ? undefined : { 'Content-Type': 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data) });
     const body: unknown = await res.json().catch(() => null);
     if (!isRecord(body))
-        throw new Error('The assistant returned an unreadable response. Please refresh.');
+        throw new Error('The assistant returned an unreadable response. Please refresh.'+(res.headers.get('X-QC-Support-Ref')?` (Support: ${res.headers.get('X-QC-Support-Ref')})`:''));
     if (!res.ok)
-        throw new Error(typeof body.error === 'string' ? body.error : 'The request could not be verified.');
+        throw new Error((typeof body.error === 'string' ? body.error : 'The request could not be verified.')+(res.headers.get('X-QC-Support-Ref')?` (Support: ${res.headers.get('X-QC-Support-Ref')})`:''));
     return body;
 }
 export async function capability(signal?: AbortSignal): Promise<Access | null> {

@@ -20,7 +20,7 @@ export async function loadBillingPlans(
   const admin = createAdminClient();
   const { data: allPlans } = await admin
     .from('subscription_plans')
-    .select('code, display_name, price_cents_monthly, price_cents_monthly_original, monthly_quote_limit, storage_limit_bytes, component_limit, flashing_limit, monthly_material_order_limit, monthly_invoice_limit, monthly_ai_tokens, ai_assist_points_limit, monthly_ai_parse_limit, included_seats, feat_digital_takeoff, feat_flashings, feat_material_orders, feat_followups, feat_email_send, feat_activity_card, feat_invoices, feat_message_center, tagline, feature_blurbs, coming_soon, stripe_price_id_live, stripe_price_id_test, sort_order, active')
+    .select('code, display_name, price_cents_monthly, price_cents_monthly_original, monthly_quote_limit, storage_limit_bytes, flashing_limit, monthly_material_order_limit, monthly_invoice_limit, monthly_ai_tokens, ai_assist_points_limit, monthly_ai_parse_limit, included_seats, feat_digital_takeoff, feat_flashings, feat_material_orders, feat_followups, feat_email_send, feat_activity_card, feat_invoices, feat_message_center, tagline, feature_blurbs, coming_soon, stripe_price_id_live, stripe_price_id_test, sort_order, active')
     .eq('active', true)
     .order('sort_order', { ascending: true });
 
@@ -31,7 +31,6 @@ export async function loadBillingPlans(
     price_cents_monthly_original: number | null;
     monthly_quote_limit: number;
     storage_limit_bytes: number;
-    component_limit: number | null;
     flashing_limit: number | null;
     monthly_material_order_limit: number | null;
     monthly_invoice_limit: number | null;
@@ -65,7 +64,7 @@ export async function loadBillingPlans(
       priceCentsMonthlyOriginal: p.price_cents_monthly_original,
       monthlyQuoteLimit: p.monthly_quote_limit,
       storageLimitBytes: p.storage_limit_bytes,
-      componentLimit: p.component_limit,
+      componentLimit: null,
       flashingLimit: p.flashing_limit,
       monthlyMaterialOrderLimit: p.monthly_material_order_limit,
       monthlyInvoiceLimit: p.monthly_invoice_limit,

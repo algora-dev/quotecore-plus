@@ -1,4 +1,8 @@
 import 'server-only';
+import {headers} from 'next/headers';
+import {ordinaryImportSourceName} from './reviewed-source';
+import {authorizeReviewedImportMutation} from '../intelligence/roofing/reviewed-import-access.server';
+import {supportTrace} from '@/app/lib/intelligence/owner-pilot/diagnostics';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createAdminClient } from '@/app/lib/supabase/admin';
 import { createSupabaseServerClient, requireCompanyContext, requireUser } from '@/app/lib/supabase/server';
@@ -107,7 +111,7 @@ export async function insertMeasurementImport(args: {
   if (!usable.length) throw Error('No measurement lines could be identified. Provide a clearer photo or document.');
   const { data: session, error } = await admin.from('quote_measurement_imports').insert({
     quote_id: args.quoteId, company_id: profile.company_id, user_id: profile.id,
-    source_kind: args.kind, source_name: args.name.slice(0, 180),
+    source_kind: args.kind, source_name: ordinaryImportSourceName(args.name),
     library_id: args.libraryId, default_basis: args.defaultBasis,
     extracted_count: usable.length,
   }).select('id').single();
@@ -137,6 +141,7 @@ export async function loadMeasurementImport(importId: string): Promise<{ session
   const { data: session, error } = await admin.from('quote_measurement_imports')
     .select('*').eq('id', importId).eq('company_id', profile.company_id).eq('user_id', profile.id).maybeSingle();
   if (error || !session) throw Error('Measurements import not found for this workspace.');
+  await scopedImportContext(session.quote_id);
   const { data: lines, error: linesError } = await admin.from('quote_measurement_import_lines')
     .select('id,source_index,source_excerpt,status,line_data,component_id')
     .eq('import_id', importId).eq('user_id', profile.id).eq('company_id', profile.company_id)
@@ -168,7 +173,10 @@ export async function listMeasurementImportsForQuote(quoteId: string): Promise<A
 }
 
 export async function deleteMeasurementImport(importId: string) {
-  const { profile, admin } = await scopedImportContext();
+  const {session,lines}=await loadMeasurementImport(importId);
+  if(session.source_name.startsWith('Intelligence candidate ')&&lines.some(l=>l.status==='imported'||l.component_id))throw Error('This Intelligence transfer is already recorded in the quote. Keep its import receipt.');
+  const { profile, admin } = await scopedImportContext(session.quote_id);
+  if(session.source_name.startsWith('Intelligence candidate ')){const trace=supportTrace(profile.company_id,(await headers()).get('host')??'','native-import-delete');trace.log('request','start');try{await authorizeReviewedImportMutation((await headers()).get('host')??'',profile.company_id,profile.id,'delete');const r=await admin.rpc('qc_change_reviewed_roof_import',{c:profile.company_id,u:profile.id,i:importId,l:null,new_status:'delete'});if(r.error)throw r.error;trace.log('complete','ok');return;}catch(e){trace.log('execute','error',e);throw Error(trace.message('Could not delete this review. Refresh or inspect the draft.'));}}
   const { error } = await admin.from('quote_measurement_imports').delete()
     .eq('id', importId).eq('company_id', profile.company_id).eq('user_id', profile.id);
   if (error) throw Error('Unable to delete this import.');

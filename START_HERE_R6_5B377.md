@@ -1,0 +1,3 @@
+# R6.5B3.7.7 — Connected owner pilot (applied source)
+
+This tree already contains all 24 prior cumulative patches plus the new owner-facing pilot. **Do not reapply the old patches.** Review AGENTS.md, reconcile with Gavin's deployed branch, and follow `docs/architecture/ai-intelligence/OWNER_PILOT_R6_5B377.md`. This is a limited, unqualified single-roof-page workflow, not a complete autonomous commercial estimator. It is a new separate isolated job store; it does not replace native quote/takeoff or alter commercial records. All current screens and API operations are implemented source, not design mockups. Live build, database migration and actual provider/browser qualification are mandatory.

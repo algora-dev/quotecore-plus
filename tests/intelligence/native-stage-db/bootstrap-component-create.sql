@@ -1,0 +1,12 @@
+-- Synthetic extension of native-stage fixture. No real customer database.
+ALTER TABLE public.companies ADD COLUMN billing_model text NOT NULL DEFAULT 'legacy', ADD COLUMN subscription_status text NOT NULL DEFAULT 'active', ADD COLUMN admin_paused boolean NOT NULL DEFAULT false;
+CREATE TABLE public.subscription_plans(id integer PRIMARY KEY,component_limit integer);
+INSERT INTO subscription_plans VALUES(1,1);
+CREATE TABLE public.company_custom_billing(company_id uuid PRIMARY KEY REFERENCES companies(id),purchased_entitlements jsonb,stripe_customer_id text,provider_status text,period_start timestamptz,period_end timestamptz);
+CREATE FUNCTION public.company_effective_plan_active(p_company_id uuid) RETURNS boolean LANGUAGE sql STABLE AS $$SELECT subscription_status='active' AND NOT admin_paused FROM public.companies WHERE id=p_company_id$$;
+ALTER TABLE public.component_library ADD COLUMN company_id uuid NOT NULL REFERENCES companies(id), ADD COLUMN collection_id uuid REFERENCES component_collections(id), ADD COLUMN name text NOT NULL, ADD COLUMN sku text, ADD COLUMN notes text,
+ ADD COLUMN component_type text NOT NULL DEFAULT 'main', ADD COLUMN measurement_type text NOT NULL DEFAULT 'area', ADD COLUMN sold_by text, ADD COLUMN cover_width_mm numeric,
+ ADD COLUMN quantity_spacing_m numeric, ADD COLUMN quantity_spacing_allowance_percent numeric NOT NULL DEFAULT 0, ADD COLUMN quantity_spacing_round_up integer NOT NULL DEFAULT 1, ADD COLUMN units_per_area_enabled boolean NOT NULL DEFAULT false, ADD COLUMN units_per_area numeric,
+ ADD COLUMN default_material_rate numeric(14,4) NOT NULL DEFAULT 0, ADD COLUMN default_labour_rate numeric(14,4) NOT NULL DEFAULT 0, ADD COLUMN default_waste_type text NOT NULL DEFAULT 'none', ADD COLUMN default_waste_percent numeric NOT NULL DEFAULT 0, ADD COLUMN default_waste_fixed numeric NOT NULL DEFAULT 0, ADD COLUMN default_pitch_type text NOT NULL DEFAULT 'none',
+ ADD COLUMN pricing_strategy text NOT NULL DEFAULT 'per_unit', ADD COLUMN pack_price numeric, ADD COLUMN pack_size numeric, ADD COLUMN waste_unit text NOT NULL DEFAULT 'percent', ADD COLUMN takeoff_slot text, ADD COLUMN eligible_for_orders boolean NOT NULL DEFAULT false,
+ ADD COLUMN is_active boolean NOT NULL DEFAULT true, ADD COLUMN is_system boolean NOT NULL DEFAULT false, ADD COLUMN is_takeoff_default boolean NOT NULL DEFAULT false, ADD COLUMN pricing_setup_practice boolean NOT NULL DEFAULT false;

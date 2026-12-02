@@ -70,6 +70,3 @@ v505-work/
 docs/**/validation/*.log
 
 scripts/harness/
-
-# Intelligence test harness artifacts (generated at test time, never committed)
-tests/convergence/r65a-manual-harness.generated.ts

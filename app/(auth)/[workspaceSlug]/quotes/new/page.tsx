@@ -1,4 +1,6 @@
 import Link from 'next/link';
+import { headers } from 'next/headers';
+import { ownerPilotEnabled } from '@/app/lib/intelligence/owner-pilot/access';
 import '@/app/components/ui/v2/qc-tooltip.css';
 import '@/app/components/quote-entry/quote-entry.css';
 import { requireCompanyContext, createSupabaseServerClient } from '@/app/lib/supabase/server';
@@ -51,6 +53,7 @@ export default async function NewQuotePage({
           <p>Your measurements. Your pricing. One place to build the quote.</p>
         </header>
 
+        {ownerPilotEnabled(profile.company_id,(await headers()).get('host')??'') && ['owner','admin'].includes(profile.role) && !('isImpersonating' in profile) && !('isBeingImpersonated' in profile) && <Link href={`/${workspaceSlug}/intelligence?new=1`} className="qce-path mb-4 min-h-0" aria-label="Start with Intelligence"><span className="qce-path-copy"><strong>Start with Intelligence</strong><span>Upload a PDF and describe your roofing scope. Review candidate measurements, materials and knowledge in an isolated test job.</span><small>Open Intelligence →</small></span></Link>}
         <QuoteDetailsForm
           workspaceSlug={workspaceSlug}
           templates={templates || []}

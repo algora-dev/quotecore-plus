@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createSupabaseServerClient } from '@/app/lib/supabase/server';
 import { createAdminClient } from '@/app/lib/supabase/admin';
+import { readComponentCapacity } from '@/app/lib/billing/component-capacity';
 import { resolveBillingType } from '@/app/lib/billing/company-type';
 
 /**
@@ -50,8 +51,14 @@ export async function GET() {
     const isFree = typeof grant?.stripe_subscription_id === 'string'
       && grant.stripe_subscription_id.startsWith('admin-free-');
 
+    if (resolved.kind !== 'legacy') {
+      try {
+        const capacity = await readComponentCapacity(admin, companyId);
+        if (capacity.limit !== null) push('components', capacity.used, capacity.limit);
+      } catch { /* A failed informational probe is not a write authorization. */ }
+    }
     if (resolved.kind === 'custom_admin_granted' && isFree && periodStart && periodEnd) {
-      const [ledgerRes, sendsRes, offcutsRes, compRes, quoteRes] = await Promise.all([
+      const [ledgerRes, sendsRes, offcutsRes, quoteRes] = await Promise.all([
         admin.from('qcp_usage_ledger').select('resource, units')
           .eq('company_id', companyId).eq('period_start', periodStart).neq('state', 'refunded'),
         admin.from('company_admin_grant_usage').select('id', { count: 'exact', head: true })
@@ -60,7 +67,6 @@ export async function GET() {
         admin.from('company_admin_grant_usage').select('id', { count: 'exact', head: true })
           .eq('company_id', companyId).eq('kind', 'offcut_generated')
           .gte('occurred_at', periodStart).lt('occurred_at', periodEnd),
-        admin.rpc('company_component_count', { p_company_id: companyId }),
         admin.from('quotes').select('id', { count: 'exact', head: true }).eq('company_id', companyId),
       ]);
       const used = { scan: 0, assistant: 0 } as Record<string, number>;
@@ -72,14 +78,8 @@ export async function GET() {
       push('scans', used.scan, Number(limits.scanTokens ?? 0));
       push('assistant', used.assistant, Number(limits.assistantTasks ?? 0));
       push('offcuts', offcutsRes.count ?? 0, Number(limits.offcutGenerations ?? 0));
-      push('components', Number(compRes.data ?? 0), Number(limits.componentLimit ?? 0));
     } else if (resolved.kind === 'custom_metered') {
-      // Paid capacity tiers cap components + sends (owner 2026-11-03).
-      const cap = Number(limits.componentLimit ?? 0);
-      if (cap > 0) {
-        const compRes = await admin.rpc('company_component_count', { p_company_id: companyId });
-        push('components', Number(compRes.data ?? 0), cap);
-      }
+      // Component capacity has already been checked above, separately from sends.
       const sendsCap = Number(limits.quoteSends ?? 0);
       if (sendsCap > 0 && periodStart && periodEnd) {
         const sendsRes = await admin.from('company_admin_grant_usage').select('id', { count: 'exact', head: true })

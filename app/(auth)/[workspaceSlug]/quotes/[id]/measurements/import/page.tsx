@@ -52,7 +52,8 @@ export default async function MeasurementImportPage({
   } catch { /* resolution failure must not block the review */ }
   const wanted = (await searchParams).import;
   let current: Awaited<ReturnType<typeof loadImportReview>> | null = null;
-  if (wanted) { try { current = await loadImportReview(wanted); } catch { current = null; } }
+  let initialError='';
+  if (wanted) { try { current = await loadImportReview(wanted); if(current.session.quote_id!==quoteId)throw Error('Wrong quote'); } catch { current = null;initialError='The requested review could not be opened for this quote. Check saved imports or return to Intelligence before trying again.'; } }
 
   return (
     <div data-qc-ui="v2" className="pa-page mi-page">
@@ -66,6 +67,7 @@ export default async function MeasurementImportPage({
         defaultTrade={company?.default_trade || 'roofing'}
         componentCap={componentCap}
         initialCurrent={current}
+        initialError={initialError}
         activeImports={activeImports.map(s => ({ id: s.id, sourceName: s.source_name, remaining: s.remaining }))}
       />
     </div>

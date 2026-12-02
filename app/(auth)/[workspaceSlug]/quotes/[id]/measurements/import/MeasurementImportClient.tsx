@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { QcButton } from '@/app/components/ui/v2/QcButton';
@@ -24,9 +24,10 @@ type ActiveImport = { id: string; sourceName: string; remaining: number };
 const KIND_LABEL: Record<string, string> = { area: 'Area', lineal: 'Length', quantity: 'Count' };
 const LINEAL_FAMILY = new Set(['lineal', 'linear', 'multi_lineal', 'curved_line', 'quantity_by_spacing']);
 
-export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, collections, initialCurrent, activeImports, measurementSystem, currency, defaultTrade, componentCap }: {
+export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, collections, initialCurrent, initialError, activeImports, measurementSystem, currency, defaultTrade, componentCap }: {
   workspaceSlug: string; quoteId: string; quoteLabel: string; collections: Collection[];
-  initialCurrent: Review | null; activeImports: ActiveImport[];
+  initialCurrent: Review | null;
+  initialError?:string; activeImports: ActiveImport[];
   measurementSystem: string; currency: string; defaultTrade: string;
   componentCap?: { atCap: boolean; used: number; limit: number };
 }) {
@@ -36,7 +37,9 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
   const [libraryId, setLibraryId] = useState(() => initialCurrent?.session.library_id
     ?? (collections.find(c => c.isBootstrap && c.count > 0) ?? collections.find(c => c.count > 0) ?? collections.find(c => c.isBootstrap) ?? collections[0])?.id ?? '');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const selectionLock=useRef(false);
+  const [reviewUnavailable,setReviewUnavailable]=useState(false);
+  const [error, setError] = useState(initialError??'');
   const [notice, setNotice] = useState('');
   const [addedNotice, setAddedNotice] = useState('');
   const [failures, setFailures] = useState<string[]>([]);
@@ -45,6 +48,7 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
   const [creatingFor, setCreatingFor] = useState<MeasurementImportLineRow | null>(null);
   const [leaveWarn, setLeaveWarn] = useState<number | null>(null);
 
+  const intelligenceReview=current?.session.source_name.startsWith('Intelligence candidate ')===true;
   const quoteHref = `/${workspaceSlug}/quotes/${quoteId}`;
   const pending = (current?.lines ?? []).filter(l => l.status !== 'imported' && l.status !== 'skipped');
   const selected = pending.filter(l => l.status === 'selected');
@@ -59,7 +63,8 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
 
   async function reload(importId: string) {
     const next = await loadImportReview(importId);
-    setCurrent(next);
+    if(next.session.quote_id!==quoteId)throw Error('This review belongs to another quote.');
+    setCurrent(next);setReviewUnavailable(false);
     if (next.session.library_id) setLibraryId(next.session.library_id);
     return next;
   }
@@ -112,10 +117,16 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
     if (!result.ok) { setError(result.message); await reload(current!.session.id); }
   }
 
+  async function changeSelection(rows: MeasurementImportLineRow[],status:'selected'|'skipped'|'candidate') {
+    if(!current||selectionLock.current||busy||reviewUnavailable)return;
+    selectionLock.current=true;setBusy(true);setError('');setLeaveWarn(null);
+    try {
+      for(const line of rows){if(line.status===status)continue;const result=await setMeasurementLineStatus(current.session.id,line.id,status);if(!result.ok)throw Error(result.message);}
+    }catch(e){setError(e instanceof Error?e.message:'Selection could not be saved.');}
+    finally{try{await reload(current.session.id);}catch{setError('Selection could not be verified. Reopen this review before adding lines.');setReviewUnavailable(true);}selectionLock.current=false;setBusy(false);}
+  }
   async function toggleStatus(line: MeasurementImportLineRow, status: 'selected' | 'skipped' | 'candidate') {
-    setCurrent(cur => cur ? { ...cur, lines: cur.lines.map(l => l.id === line.id ? { ...l, status } : l) } : cur);
-    const result = await setMeasurementLineStatus(current!.session.id, line.id, status);
-    if (!result.ok) { setError(result.message); await reload(current!.session.id); }
+    await changeSelection([line],status);
   }
 
   /** Owner 2026-11-24: one-tap swap of an ambiguous quantity/measurement split. */
@@ -155,7 +166,7 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
    * Owner 2026-11-22: but never silently – leaving with unprocessed candidate
    * lines needs one explicit acknowledgement first. */
   async function confirm() {
-    if (!current) return;
+    if (!current||busy||selectionLock.current||reviewUnavailable) return;
     const unprocessed = pending.filter(l => l.status === 'candidate').length;
     if (unprocessed > 0 && leaveWarn !== unprocessed) { setLeaveWarn(unprocessed); return; }
     setLeaveWarn(null);
@@ -208,6 +219,7 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
     }
   }
 
+  if (!current&&initialError) return <section className="pa-panel" role="alert"><h1>Review unavailable</h1><p>{error}</p><QcButton onClick={()=>window.location.reload()}>Try opening review again</QcButton> <Link href={quoteHref}>Return to quote</Link> <Link href={`/${workspaceSlug}/intelligence`}>Return to Intelligence</Link></section>;
   if (!current) {
     return (
       <section className="pa-panel pa-capture" aria-labelledby="mi-title">
@@ -215,7 +227,7 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
         <h1 id="mi-title" className="pa-section-heading" style={{ display: 'block' }}>Upload measurements for {quoteLabel}</h1>
         <p className="pa-panel-p">Photo of handwritten notes, PDF or spreadsheet. We read the measurement and quantity lines, match them to your pricing library, then you check everything before it is added.</p>
         {activeImports.length > 0 && <div className="pa-resume-list" style={{ marginBottom: 16 }}>
-          {activeImports.map(s => <Link key={s.id} href={`${quoteHref}/measurements/import?import=${s.id}`}>{s.sourceName} <small>({s.remaining} lines)</small></Link>)}
+          {activeImports.map(s => <Link key={s.id} href={`${quoteHref}/measurements/import?import=${s.id}`}>{s.sourceName.startsWith('Intelligence candidate ')?'Intelligence estimate review':s.sourceName} <small>({s.remaining} lines)</small></Link>)}
         </div>}
         <FileUploader appearance="v2" accept=".csv,.xlsx,.txt,.pdf,.png,.jpg,.jpeg,.webp" maxSize={8388608}
           onUpload={async f => { setFile(f); }} currentFileUrl={null}
@@ -244,7 +256,7 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
   return (
     <section className="pa-panel" aria-label="Review extracted measurements">
       <div className="pa-top"><Link href={quoteHref}>← Back to {quoteLabel}</Link>
-        <div className="pa-delete-import">{confirmDelete
+        <div className="pa-delete-import">{intelligenceReview&&importedCount>0?null:confirmDelete
           ? <div><span>Delete this import? Lines already added stay on the quote.</span>
               <QcButton size="sm" variant="danger" disabled={busy} onClick={removeImport}>Delete</QcButton>
               <QcButton size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>Keep</QcButton></div>
@@ -252,10 +264,11 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
         </div>
       </div>
       <div className="pa-section-heading">
-        <h2>{session.source_name}</h2>
+        <h2>{intelligenceReview?'Intelligence estimate review':session.source_name}</h2>
         <span>{lines.length} lines · {importedCount} added</span>
       </div>
 
+      {intelligenceReview?<p className="mi-master-help">Select the reviewed physical measurements to add to this draft. Changes to measurements or products belong in <Link href={`/${workspaceSlug}/intelligence`}>Intelligence</Link>. Once added, edit the draft normally. Unselected lines will be excluded from this transfer.</p>:<>
       <div className="mi-master">
         <div className="mi-segmented" role="group" aria-label="Measurement basis for this import">
           <button type="button" aria-pressed={session.default_basis === 'plan'} data-qc-tip="Plan measurements are a top-down view. Pitch calculation is added when the component uses pitch."
@@ -271,17 +284,17 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
           <QcButton size="sm" variant="ghost" disabled={busy || libraryId === session.library_id} onClick={rematch}>Re-match lines</QcButton>
         </div>
       </div>
-      <p className="mi-master-help">Applies to every line unless a line sets its own basis. Per-line override is in each line.</p>
+      <p className="mi-master-help">Applies to every line unless a line sets its own basis. Per-line override is in each line.</p></>}
 
-      <div className="pa-legend"><span><i className="pa-swatch pa-swatch-found" />Confident match</span><span><i className="pa-swatch pa-swatch-missing" />Needs your input</span></div>
+      {!intelligenceReview&&<div className="pa-legend"><span><i className="pa-swatch pa-swatch-found" />Confident match</span><span><i className="pa-swatch pa-swatch-missing" />Needs your input</span></div>}
 
-      {componentCap?.atCap && <div className="pa-alert mi-cap-banner" role="alert">
+      {!intelligenceReview&&componentCap?.atCap && <div className="pa-alert mi-cap-banner" role="alert">
         <span>Your plan's component limit is reached ({componentCap.used}/{componentCap.limit}). Existing components can still be matched; creating new ones needs an upgrade.</span>
         <Link href={`/${workspaceSlug}/account?tab=billing`}>View plans →</Link>
       </div>}
 
       <div className="mi-toolbar">
-        <button type="button" className="pa-text-link" onClick={() => pending.forEach(l => toggleStatus(l, l.status === 'selected' ? 'candidate' : 'selected'))}>
+        <button type="button" className="pa-text-link" disabled={busy||reviewUnavailable||pending.length===0} onClick={() => changeSelection(pending,selected.length===pending.length?'candidate':'selected')}>
           {pending.length > 0 && selected.length === pending.length ? 'Clear selection' : 'Select all'}
         </button>
         <strong>{selected.length} selected</strong>
@@ -289,23 +302,23 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
       </div>
 
       <div className="mi-lines">
-        {lines.map(line => <LineRow key={line.id} line={line} components={components} masterBasis={session.default_basis}
+        {lines.map(line => intelligenceReview?<div key={line.id} className="mi-line"><label><input type="checkbox" checked={line.status==='selected'||line.status==='imported'} disabled={busy||reviewUnavailable||importedCount>0||line.status==='skipped'} onChange={e=>void toggleStatus(line,e.target.checked?'selected':'candidate')}/> <strong>{line.line_data.label}</strong> — {line.line_data.entries.map(e=>e.value).join(' + ')} {line.line_data.unit}</label><p>{components.find(c=>c.id===line.line_data.matchedComponentId)?.name??'Component unavailable — return to Intelligence'} · {line.status==='imported'?'Added to draft':line.status==='skipped'?'Excluded':line.status==='selected'?'Selected':'Not selected'}</p></div>:<LineRow key={line.id} line={line} components={components} masterBasis={session.default_basis}
           drafts={drafts} onDraft={setEntry} onCommitEntry={commitEntry} onField={setField} onCommitField={commitField} onSave={saveLine} onToggle={toggleStatus}
           onSwap={swapSplit}
           currency={currency} measurementSystem={measurementSystem} onCreateComponent={setCreatingFor} disableCreate={componentCap?.atCap ?? false} />)}
       </div>
 
       {failures.length > 0 && <div className="pa-alert mi-failures" role="alert"><strong>Some lines need attention:</strong>{'\n'}{failures.slice(0, 8).join('\n')}</div>}
-      {error && <div className="pa-alert mi-failures" role="alert">{error}</div>}
+      {error && <div className="pa-alert mi-failures" role="alert">{error}</div>}{reviewUnavailable&&<QcButton disabled={busy} onClick={()=>void reload(session.id).catch(()=>setError('Review still unavailable. Return to the quote and reopen the review.'))}>Reload saved review</QcButton>}
       {notice && <div className="pa-success mi-failures" role="status">{notice}</div>}
 
       {leaveWarn !== null && leaveWarn > 0 && (
         <div className="pa-alert mi-leave-warn" role="alert">
           <strong>{leaveWarn} line{leaveWarn === 1 ? '' : 's'} still not added</strong>
-          <span> – each needs a component, unit or tick. They stay saved in this import until you add or skip them, so nothing is lost.</span>
+          <span>{intelligenceReview?' — these will be excluded from the transfer. Add omitted scope manually in the native draft.':' – each needs a component, unit or tick. They stay saved in this import until you add or skip them, so nothing is lost.'}</span>
           <div className="mi-leave-warn-actions">
             <QcButton size="sm" variant="ghost" onClick={() => setLeaveWarn(null)}>Keep reviewing</QcButton>
-            <QcButton size="sm" variant="primary" pending={busy} disabled={busy} onClick={confirm}>Continue to quote anyway →</QcButton>
+            <QcButton size="sm" variant="primary" pending={busy} disabled={busy||reviewUnavailable} onClick={confirm}>Continue to quote anyway →</QcButton>
           </div>
         </div>
       )}
@@ -314,7 +327,7 @@ export function MeasurementImportClient({ workspaceSlug, quoteId, quoteLabel, co
         <div className="pa-save-actions">
           <strong>{selected.length} selected</strong>
         </div>
-        <QcButton variant="primary" pending={busy} disabled={busy} onClick={confirm}>
+        <QcButton variant="primary" pending={busy} disabled={busy||reviewUnavailable} onClick={confirm}>
           {busy ? 'Adding…' : selected.length > 0 ? `Add ${selected.length} line${selected.length === 1 ? '' : 's'} to quote →` : 'Continue to quote →'}
         </QcButton>
       </div>

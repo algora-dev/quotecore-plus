@@ -1,0 +1,5 @@
+# DXF and topology versions exercised locally. IFC requires deployed qualification.
+ezdxf==1.4.4
+shapely==2.1.2
+
+pypdf==5.9.0

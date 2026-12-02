@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Synthetic disposable PostgreSQL only, no remote credentials or DB URL.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if command -v pg_config >/dev/null; then export PATH="$(pg_config --bindir):$PATH"; fi
+for bin in initdb pg_ctl psql; do command -v "$bin" >/dev/null || { echo "Missing PostgreSQL executable: $bin" >&2; exit 2; }; done
+if [[ $(id -u) == 0 ]]; then echo 'Run as a non-root local user.' >&2; exit 2; fi
+root=$(mktemp -d); trap 'pg_ctl -D "$root/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
+mkdir "$root/socket"
+initdb -D "$root/data" -A trust -U qc_fixture >/dev/null
+pg_ctl -D "$root/data" -l "$root/server.log" -o "-h '' -k '$root/socket' -p 55444" -w start >/dev/null
+p=(psql -X -v ON_ERROR_STOP=1 -h "$root/socket" -p 55444 -U qc_fixture -d postgres)
+"${p[@]}" -f tests/intelligence/component-replacement-db/bootstrap.sql -f supabase/migrations/20261202140000_native_component_replacement.sql -f tests/intelligence/component-replacement-db/qualify.sql

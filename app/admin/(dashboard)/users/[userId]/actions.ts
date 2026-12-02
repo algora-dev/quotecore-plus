@@ -1158,7 +1158,7 @@ export async function getCompanyQuotas(companyId: string): Promise<QuotaInfo[]> 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data: planRow } = await (admin as any)
     .from('subscription_plans')
-    .select('monthly_quote_limit, component_limit, flashing_limit, catalog_limit, attachment_limit, monthly_invoice_limit, monthly_material_order_limit')
+    .select('monthly_quote_limit, flashing_limit, catalog_limit, attachment_limit, monthly_invoice_limit, monthly_material_order_limit')
     .eq('code', planCode)
     .maybeSingle();
 
@@ -1203,7 +1203,7 @@ export async function getCompanyQuotas(companyId: string): Promise<QuotaInfo[]> 
     {
       label: 'Components (lifetime)',
       used: (compCountRes.data as number | null) ?? 0,
-      limit: p.component_limit ?? null,
+      limit: null, // Custom capacity is shown in the custom billing section.
       unit: 'components',
       resettable: false,
       key: 'components',

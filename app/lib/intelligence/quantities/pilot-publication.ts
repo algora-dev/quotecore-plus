@@ -59,7 +59,7 @@ export async function publishReviewedSnapshot(root:string,binding:PilotBinding,p
  const tmp=join(root,`.review-${randomUUID()}.tmp`);
  try{
   const handle=await open(tmp,'wx',0o600);try{await handle.writeFile(JSON.stringify(pointer)+'\n');await handle.sync();}finally{await handle.close();}
-  for(let i=0;;i++){try{await rename(tmp,join(root,POINTER));break;}catch(e){const c=(e as NodeJS.ErrnoException)?.code;if(c!=='EPERM'||i>=4)throw e;await new Promise(r=>setTimeout(r,20));}}const dir=await open(root,'r');try{try{await dir.sync();}catch(e){const c=(e as NodeJS.ErrnoException)?.code;if(c!=='EPERM'&&c!=='ENOTSUP'&&c!=='EINVAL')throw e;}}finally{await dir.close();}
+  await rename(tmp,join(root,POINTER));const dir=await open(root,'r');try{await dir.sync();}finally{await dir.close();}
  }finally{await unlink(tmp).catch(()=>undefined);}
  return pointer;
 }

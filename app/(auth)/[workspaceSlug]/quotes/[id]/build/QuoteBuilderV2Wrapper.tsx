@@ -26,6 +26,7 @@ interface Props {
   initialRoofAreas: QuoteRoofAreaRow[];
   initialRoofAreaEntries: Record<string, QuoteRoofAreaEntryRow[]>;
   initialComponents: QuoteComponentRow[];
+  componentReplacementEnabled?: boolean;
   initialEntries: Record<string, QuoteComponentEntryRow[]>;
   initialSharedMeasurements?: QuoteSharedMeasurementRow[];
   libraryComponents: ComponentLibraryRow[];

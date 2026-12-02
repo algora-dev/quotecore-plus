@@ -29,6 +29,7 @@ import { cache } from 'react';
 import { createAdminClient } from '@/app/lib/supabase/admin';
 import { customAccess, parsePurchasedLimits, ZERO_LIMITS, type AccessSnapshot } from './custom/contracts';
 import { resolveBillingType } from './company-type';
+import { readComponentCapacity } from './component-capacity';
 import { loadCustomUsage } from './custom/usage/store';
 import { customScope } from './custom/environment';
 import {
@@ -247,7 +248,6 @@ interface PlanRowRaw {
   monthly_quote_limit: number;
   storage_limit_bytes: number;
   included_seats: number;
-  component_limit: number | null;
   flashing_limit: number | null;
   catalog_limit: number | null;
   attachment_limit: number | null;
@@ -424,7 +424,7 @@ export const loadCompanyEntitlements = cache(
     const { data: planRowData, error: planErr } = await (admin as any)
       .from('subscription_plans')
       .select(
-        'code, monthly_quote_limit, storage_limit_bytes, included_seats, component_limit, flashing_limit, catalog_limit, attachment_limit, monthly_invoice_limit, monthly_material_order_limit, monthly_ai_tokens, ai_assist_points_limit, feat_digital_takeoff, feat_flashings, feat_material_orders, feat_followups, feat_email_send, feat_activity_card, feat_catalogs, feat_attachment_library, feat_invoices, feat_message_center',
+        'code, monthly_quote_limit, storage_limit_bytes, included_seats, flashing_limit, catalog_limit, attachment_limit, monthly_invoice_limit, monthly_material_order_limit, monthly_ai_tokens, ai_assist_points_limit, feat_digital_takeoff, feat_flashings, feat_material_orders, feat_followups, feat_email_send, feat_activity_card, feat_catalogs, feat_attachment_library, feat_invoices, feat_message_center',
       )
       .eq('code', effectivePlanCode)
       .limit(1)
@@ -441,19 +441,12 @@ export const loadCompanyEntitlements = cache(
 
     const plan = planRowData as PlanRowRaw;
 
-    const componentCount = (compCountResult.data as number | null) ?? 0;
-    const componentLimit = plan.component_limit;
-
-    // Lazy reconciliation: if the company has more active components than
-    // their plan allows (e.g. legacy trial expired, or cron hasn't run yet),
-    // reconcile immediately so enforcement is consistent.
-    if (company.billing_model === 'legacy' && componentLimit !== null && componentCount > componentLimit) {
-      try {
-        await admin.rpc('reconcile_company_component_limit', { p_company_id: companyId });
-      } catch {
-        // Non-fatal: the count may be stale by one cycle.
-      }
-    }
+    // Legacy plan limits are retired. Custom capacity is read from the same
+    // authority as the insert trigger; the legacy count RPC remains useful for onboarding.
+    const capacity = company.billing_model === 'custom_setup' && !customResult.error && customSnap
+      ? await readComponentCapacity(admin as unknown as Parameters<typeof readComponentCapacity>[0], companyId) : null;
+    const componentCount = capacity?.used ?? (compCountResult.data as number | null) ?? 0;
+    const componentLimit = capacity?.limit ?? null;
 
     return {
       companyId,
@@ -471,10 +464,8 @@ export const loadCompanyEntitlements = cache(
       isActive,
       monthlyQuoteLimit: customEnt ? customEnt.quotes : plan.monthly_quote_limit,
       monthlyQuoteUsed: paidUsage?.quotesUsed ?? (usageResult.data?.quotes_created as number | undefined) ?? 0,
-      // Custom-setup (V5) accounts carry no slot quotas (owner 2026-10-18):
-      // only quotes (creation count), storage, scan tokens and assistant
-      // tasks are metered. The DB-side require_*_slot RPCs match this rule.
-      componentLimit: customEnt ? null : componentLimit,
+      // Smart Components use the custom total-row limit only; other slot quotas retain their existing rules.
+      componentLimit,
       componentCount: componentCount,
       flashingLimit:  customEnt ? null : plan.flashing_limit,
       flashingCount:  (flashCountResult.data as number | null) ?? 0,
@@ -703,19 +694,8 @@ export async function entitlementsForClient(
   };
 }
 
-/**
- * Acquire one component-library slot for the given company. Wraps the SQL
- * function `require_component_slot` so the calling server action gets a
- * typed error instead of a raw Postgres exception.
- *
- * The SQL function does the actual count + cap check. We translate its
- * SQLSTATE into one of our domain errors so the UI can pattern-match.
- *
- * NOTE: this DOES NOT take an advisory lock. Two concurrent creates can
- * race the check; the small overshoot window is acceptable for now since
- * component creation is a low-frequency interactive action. Add a lock if
- * we ever see overshoot in practice.
- */
+/** Subscription and custom capacity preflight. No legacy numerical limit.
+ * Not a reservation: actual writes are serialized by the DB capacity trigger. */
 export async function requireComponentSlot(companyId: string): Promise<void> {
   const admin = createAdminClient();
   const { error } = await admin.rpc('require_component_slot', { p_company_id: companyId });
@@ -727,12 +707,9 @@ export async function requireComponentSlot(companyId: string): Promise<void> {
     throw new SubscriptionInactiveError(ent.subscriptionStatus);
   }
   if (code === 'P0010') {
-    const ent = await loadCompanyEntitlements(companyId);
-    throw new ComponentLimitReachedError({
-      used:     ent.componentCount,
-      limit:    ent.componentLimit ?? 0,
-      planCode: ent.effectivePlanCode,
-    });
+    const [ent, capacity] = await Promise.all([loadCompanyEntitlements(companyId), readComponentCapacity(admin as unknown as Parameters<typeof readComponentCapacity>[0], companyId)]);
+    if (capacity.limit === null) throw Error('Component capacity changed. Retry.');
+    throw new ComponentLimitReachedError({ used: capacity.used, limit: capacity.limit, planCode: ent.effectivePlanCode });
   }
   throw new Error(`require_component_slot failed: ${error.message}`);
 }

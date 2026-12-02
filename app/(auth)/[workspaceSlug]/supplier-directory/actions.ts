@@ -561,41 +561,18 @@ export async function importSupplierComponents(params: {
     return { ok: true, imported: 0, skipped: skippedCount, errors: [] };
   }
 
-  // 5. Check tier limit - verify room for all components being imported
+  // Preserve the subscription gate; use only custom total-row capacity for the batch.
   try {
-    // requireComponentSlot checks one slot at a time; for batch, verify the first
-    // then do a manual count check for the remaining
     await requireComponentSlot(profile.company_id);
-
-    // If importing more than 1, also verify total capacity
-    if (toImport.length > 1) {
-      const { loadCompanyEntitlements } = await import('@/app/lib/billing/entitlements');
-      const ent = await loadCompanyEntitlements(profile.company_id);
-      if (ent.componentLimit !== null && ent.componentCount + toImport.length > ent.componentLimit) {
-        return {
-          ok: false,
-          imported: 0,
-          skipped: skippedCount,
-          errors: [`Importing ${toImport.length} components would exceed your plan limit (${ent.componentCount}/${ent.componentLimit} on ${ent.effectivePlanCode} plan). Upgrade to import more.`],
-        };
-      }
-    }
+    const { createAdminClient } = await import('@/app/lib/supabase/admin');
+    const { readComponentCapacity, hasComponentCapacity } = await import('@/app/lib/billing/component-capacity');
+    const capacity = await readComponentCapacity(createAdminClient() as unknown as Parameters<typeof readComponentCapacity>[0], profile.company_id);
+    if (!hasComponentCapacity(capacity, toImport.length)) return { ok: false, imported: 0, skipped: skippedCount, errors: [`Importing ${toImport.length} components would exceed your custom capacity (${capacity.used}/${capacity.limit}).`] };
   } catch (err) {
-    if (err instanceof ComponentLimitReachedError) {
-      return {
-        ok: false,
-        imported: 0,
-        skipped: 0,
-        errors: [`Component limit reached (${err.used}/${err.limit} on ${err.planCode} plan). Upgrade to import more components.`],
-      };
-    }
-    if (err instanceof SubscriptionInactiveError) {
-      return { ok: false, imported: 0, skipped: 0, errors: ['Subscription inactive. Please reactivate to import components.'] };
-    }
-    if (isBillingError(err)) {
-      return { ok: false, imported: 0, skipped: 0, errors: [err.message] };
-    }
-    throw err;
+    if (err instanceof ComponentLimitReachedError) return { ok: false, imported: 0, skipped: skippedCount, errors: ['Smart Component capacity exhausted. Free a place or upgrade your custom plan.'] };
+    if (err instanceof SubscriptionInactiveError) return { ok: false, imported: 0, skipped: skippedCount, errors: ['Subscription inactive. Please reactivate to import components.'] };
+    if (isBillingError(err)) return { ok: false, imported: 0, skipped: skippedCount, errors: [err.message] };
+    return { ok: false, imported: 0, skipped: skippedCount, errors: ['Smart Component capacity could not be verified. Try again before importing.'] };
   }
 
   // 6. Get current max sort_order in target collection

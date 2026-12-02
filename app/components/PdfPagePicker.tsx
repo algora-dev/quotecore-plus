@@ -152,7 +152,7 @@ function PageThumb({
   );
 }
 
-export function usePdfPagePicker(options?: { onPdfSource?: (capture: PdfSourceCapture) => void; onPdfSourceUnavailable?: () => void; suggestRoofPages?:boolean }) {
+export function usePdfPagePicker(options?: { onPdfSource?: (capture: PdfSourceCapture) => void; onPdfSourceUnavailable?: () => void; suggestRoofPages?:boolean; onSelectedPage?: (page:number)=>void }) {
   const [state, setState] = useState<PdfPagePickerState>({ kind: 'idle' });
   const [selectedPage, setSelectedPage] = useState<number | null>(null);
   const [converting, setConverting] = useState(false);
@@ -236,7 +236,7 @@ export function usePdfPagePicker(options?: { onPdfSource?: (capture: PdfSourceCa
           try { if(sessionRef.current===session&&session.current)callbacks?.onPdfSourceUnavailable?.(); } catch { /* optional observer */ }
         }
       }
-      if (sessionRef.current===session && session.current && docRef.current === doc) finish(pngFile);
+      if (sessionRef.current===session && session.current && docRef.current === doc) {callbacks?.onSelectedPage?.(selectedPage);finish(pngFile);}
     } catch {
       if(sessionRef.current!==session||!session.current)return;
       convertingRef.current=false;setConverting(false);

@@ -10,6 +10,7 @@ import {assessRescans,noRescanEvidence,verifyRescanArtifacts,parseRescanPolicy,t
 import {resolveReviewSettings,type ReviewSettings} from './review-settings';
 import {buildRescanInvestigation} from './rescan-investigation';
 import {parseWorkstationRequest} from './workstation-boundary';
+import {reviewLedgerRoof} from '../roofing/ledger-review';
 import {runUnifiedReview,type ReviewInputs,type ReviewHost} from './unified-review';
 import type {LibraryCatalogItem} from '../../smart-assistant/library-workflow/contracts';
 export type QuoteScope=Extract<JobScope,{kind:'quote'}>;
@@ -133,6 +134,6 @@ export async function runAuthenticatedNativeReview(binding:PilotBinding,workspac
   const review=await runUnifiedReview(scope,host,request);
   ensure(captured,'snapshot not captured');
   ensure(settings,'settings not captured');
-  return {...review,repeatability,settings,originalAttachmentsVerified:!!ports.verifyOriginalAttachments,investigation:buildRescanInvestigation(scope,captured.ledger,captured.head,repeatability)};
+  return {...review,standardRoofing:reviewLedgerRoof(scope,captured.ledger,captured.head,settings.policy),repeatability,settings,originalAttachmentsVerified:!!ports.verifyOriginalAttachments,investigation:buildRescanInvestigation(scope,captured.ledger,captured.head,repeatability)};
  }finally{busy=false;}
 }

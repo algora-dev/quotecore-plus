@@ -36,6 +36,7 @@ import type { MeasurementSystem } from '@/app/lib/types';
 import { RoofAreaCard } from './quote-builder/RoofAreaCard';
 import { ExpandableComponent } from './quote-builder/ExpandableComponent';
 import { AddFromLibrary } from './quote-builder/AddFromLibrary';
+import { ComponentReplacement } from './quote-builder/ComponentReplacement';
 import { GuidedQuoteSetup } from './quote-builder/GuidedQuoteSetup';
 import { formatQuantity, formatPricedQuantity } from './quote-builder/helpers';
 import { ScrollIndicator } from '@/app/components/ui/ScrollIndicator';
@@ -63,6 +64,7 @@ interface Props {
   initialRoofAreas: QuoteRoofAreaRow[];
   initialRoofAreaEntries: Record<string, QuoteRoofAreaEntryRow[]>;
   initialComponents: QuoteComponentRow[];
+  componentReplacementEnabled?: boolean;
   initialEntries: Record<string, QuoteComponentEntryRow[]>;
   initialSharedMeasurements?: QuoteSharedMeasurementRow[];
   libraryComponents: ComponentLibraryRow[];
@@ -91,6 +93,7 @@ export function QuoteBuilder({
   initialRoofAreas,
   initialRoofAreaEntries,
   initialComponents,
+  componentReplacementEnabled = false,
   initialEntries,
   initialSharedMeasurements,
   libraryComponents,
@@ -156,6 +159,8 @@ export function QuoteBuilder({
   const [roofAreas, setRoofAreas] = useState(initialRoofAreas);
   const [roofAreaEntries, setRoofAreaEntries] = useState(initialRoofAreaEntries);
   const [components, setComponents] = useState(initialComponents);
+  const [replacementFor,setReplacementFor]=useState<string|null>(null);
+  const canReplace=componentReplacementEnabled&&quote.status==='draft';
   const [entries, setEntries] = useState(initialEntries);
   // Shared measurements (owner 2026-10-19): persistent quote-scoped share
   // offers - any eligible lineal component can reuse them in one click.
@@ -755,6 +760,8 @@ export function QuoteBuilder({
       )}
 
       <div className="qb-context-tools">
+      {canReplace&&components.some(c=>c.component_library_id)&&<div className="qb-tools"><QcButton variant="ghost" onClick={()=>setReplacementFor('')} disabled={reviewCompleting}>Change Smart Component</QcButton><p className="qc-help">Keep the measurements; change the product and pricing.</p></div>}
+      {replacementFor!==null&&canReplace&&<ComponentReplacement quoteId={quote.id} collectionId={quote.component_collection_id} components={components} library={localLibrary} areas={roofAreas} initialId={replacementFor} onClose={()=>setReplacementFor(null)} onSaved={(component,rows)=>{setComponents(old=>old.map(c=>c.id===component.id?component:c));setEntries(old=>({...old,[component.id]:rows}));}}/>}
       {/* Edit Digital Take-off - always visible above Plans & Files (2026-07-06) */}
       {((hasExistingTakeoff || planUrl) && (
         <div className="qb-tools">
@@ -1119,7 +1126,7 @@ export function QuoteBuilder({
                       {areaComps.map(c => (
                         <tr role="row" key={c.id} className="border-b border-slate-100">
                           <td role="cell" className="py-1.5 whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Component</span><span className="qb-review-cell-value">
-                            {c.name}
+                            {c.name}{canReplace&&c.component_library_id&&<QcButton size="sm" variant="ghost" onClick={()=>setReplacementFor(c.id)} disabled={reviewCompleting}>Change</QcButton>}
                             {(c.is_rate_overridden || c.is_waste_overridden) && (
                               <span className="qb-override" title="Overridden from template default" aria-label="Overridden from template default"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="4" /></svg></span>
                             )}
@@ -1170,7 +1177,7 @@ export function QuoteBuilder({
                  <tbody role="rowgroup">
                    {noAreaComps.map(c => (
                      <tr role="row" key={c.id} className="border-b border-slate-100">
-                       <td role="cell" className="py-1.5 whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Component</span><span className="qb-review-cell-value">{c.name}</span></td>
+                       <td role="cell" className="py-1.5 whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Component</span><span className="qb-review-cell-value">{c.name}{canReplace&&c.component_library_id&&<QcButton size="sm" variant="ghost" onClick={()=>setReplacementFor(c.id)} disabled={reviewCompleting}>Change</QcButton>}</span></td>
                        <td role="cell" className="py-1.5 text-right whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Entries</span><span className="qb-review-cell-value">{(entries[c.id] ?? []).length}</span></td>
                        <td role="cell" className="py-1.5 text-right whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Total Qty</span><span className="qb-review-cell-value">{formatPricedQuantity(c)}</span></td>
                        <td role="cell" className="py-1.5 text-right whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Item Cost</span><span className="qb-review-cell-value">{formatCurrency(c.material_cost ?? 0, effectiveCurrency)}</span></td>
@@ -1203,7 +1210,7 @@ export function QuoteBuilder({
                <tbody role="rowgroup">
                  {extraComps.map(c => (
                    <tr role="row" key={c.id} className="border-b border-amber-100">
-                     <td role="cell" className="py-1.5 whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Extra</span><span className="qb-review-cell-value">{c.name}</span></td>
+                     <td role="cell" className="py-1.5 whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Extra</span><span className="qb-review-cell-value">{c.name}{canReplace&&c.component_library_id&&<QcButton size="sm" variant="ghost" onClick={()=>setReplacementFor(c.id)} disabled={reviewCompleting}>Change</QcButton>}</span></td>
                      <td role="cell" className="py-1.5 text-right whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Entries</span><span className="qb-review-cell-value">{(entries[c.id] ?? []).length}</span></td>
                      <td role="cell" className="py-1.5 text-right whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Total Qty</span><span className="qb-review-cell-value">{formatPricedQuantity(c)}</span></td>
                      <td role="cell" className="py-1.5 text-right whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Item Cost</span><span className="qb-review-cell-value">{formatCurrency(c.material_cost ?? 0, effectiveCurrency)}</span></td>
