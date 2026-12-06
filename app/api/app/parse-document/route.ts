@@ -1,6 +1,7 @@
 import { rejectUnapprovedDemoPaidRoute } from '@/app/lib/demo/paid-route.server';
 import { NextRequest, NextResponse } from 'next/server';
 import OpenAI from 'openai';
+import { AI_MODELS } from '@/app/lib/ai/models';
 import { createSupabaseServerClient } from '@/app/lib/supabase/server';
 import { createAdminClient } from '@/app/lib/supabase/admin';
 
@@ -361,7 +362,7 @@ export async function POST(req: NextRequest) {
   // 6. Call OpenAI
   try {
     const completion = await openai.chat.completions.create({
-      model: 'gpt-4o-mini',
+      model: AI_MODELS.documentParse,
       messages,
       max_tokens: 2000,
       temperature: 0.1,

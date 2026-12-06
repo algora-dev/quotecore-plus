@@ -1036,10 +1036,32 @@ export async function removeQuoteComponent(id: string) {
   if (error) throw new Error(error.message);
 }
 
-export async function updateComponentSettings(id: string, updates: { input_mode?: InputMode; quote_roof_area_id?: string | null; use_custom_pitch?: boolean; custom_pitch_degrees?: number | null }) {
+export async function updateComponentSettings(
+  id: string,
+  updates: {
+    input_mode?: InputMode;
+    quote_roof_area_id?: string | null;
+    use_custom_pitch?: boolean;
+    custom_pitch_degrees?: number | null;
+  },
+  expectedLibraryId?: string | null,
+) {
   const profile = await requireCompanyContext();
   const supabase = await createSupabaseServerClient();
   await verifyComponentOwnership(supabase, id, profile.company_id);
+
+  // Optimistic concurrency guard: prevent a stale Quote Builder tab from
+  // overwriting a component after an atomic Smart Component replacement.
+  if (expectedLibraryId !== undefined) {
+    const { data: liveComp, error: liveErr } = await supabase
+      .from('quote_components')
+      .select('component_library_id')
+      .eq('id', id)
+      .maybeSingle();
+    if (liveErr || !liveComp || liveComp.component_library_id !== expectedLibraryId) {
+      throw new Error('This component was updated in another tab. Refresh the quote before editing.');
+    }
+  }
 
   // ── Calc audit: capture manual overrides before applying updates ──
   // When the user changes pitch settings, record what the previous value

@@ -1,33 +1,730 @@
 'use client';
-import {useState} from 'react';
-import {useRouter} from 'next/navigation';
-import {QcButton,QcLinkButton} from '../ui/v2/QcButton';
-import type {CostSelection,CostPreview,CostReview,costOptions} from '@/app/lib/intelligence/roofing/native-cost-review';
-import type {proposeMethod,methodStatus} from '@/app/lib/intelligence/roofing/company-methods';
-type Options=ReturnType<typeof costOptions>;
-type MethodProposal=ReturnType<typeof proposeMethod>;
-export type HandoffOptions={preview:CostPreview;destinations:{id:string;label:string}[]};
-export type HandoffResult={quoteId:string;importId:string;href:string;count:number;unresolved:number;commercialAuthorized:false};
-export type CostCommand=(action:string,fields:Record<string,unknown>)=>Promise<{options?:Options;preview?:CostPreview;methodProposal?:MethodProposal;methodStatus?:ReturnType<typeof methodStatus>;handoffOptions?:HandoffOptions;handoff?:HandoffResult}>;
-export function RoofCostReview({revision,sourceFingerprint,busy,run,command,saved,history,workspaceSlug,handoffEnabled=false}:{workspaceSlug:string;handoffEnabled?:boolean;revision:number;sourceFingerprint:string;busy:boolean;run:(label:string,work:()=>Promise<void>)=>unknown;command:CostCommand;saved?:CostReview;history?:CostReview[]}){
- const router=useRouter();
- const [transfer,setTransfer]=useState<HandoffOptions|null>(null),[destination,setDestination]=useState(''),[transferConfirmed,setTransferConfirmed]=useState(false),[handoff,setHandoff]=useState<HandoffResult|null>(null);
- const [options,setOptions]=useState<Options|null>(null),[selected,setSelected]=useState<Record<string,CostSelection>>({}),[preview,setPreview]=useState<CostPreview|null>(null),[confirmed,setConfirmed]=useState(false);
- const [methodRequirement,setMethodRequirement]=useState(''),[applicability,setApplicability]=useState(''),[methodProposal,setMethodProposal]=useState<MethodProposal|null>(null),[methodApproved,setMethodApproved]=useState(false),[revokeId,setRevokeId]=useState('');
- const resetMethod=()=>{setMethodProposal(null);setMethodApproved(false);};
- const current=options?.revision===revision&&options.fingerprint===sourceFingerprint?options:null;
- const update=(key:string,change:Partial<CostSelection>|null)=>{setSelected(old=>{const next={...old};if(change===null)delete next[key];else next[key]={...next[key],...change};return next;});setPreview(null);setConfirmed(false);resetMethod();};
- const input={sourceFingerprint,selections:Object.values(selected)};
- const money=(v:number,currency:string)=>`${currency} ${v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}`;
- const p=preview?.jobRevision===revision&&preview.sourceFingerprint===sourceFingerprint?preview:null;
- return <section className="qc-owner-card" aria-label="Conditional native cost review"><h3>Conditional native cost review</h3><p>Select current components for included scope. This uses candidate gross sloping areas and physical ridge/hip/valley lengths, not verified takeoff or purchase schedules. Native scalar material and measured-quantity labour rates only; no customer quote or orders.</p>
- {saved&&<><p role="status">{saved.revokedAt?'Previous review revoked':saved.jobRevision+1===revision&&saved.sourceFingerprint===sourceFingerprint?'Candidate review recorded; recheck current library before use':'Previous review is historical / job changed'}. Reviewed {saved.at} against job revision {saved.jobRevision}. No commercial authority.</p>{!saved.revokedAt&&<QcButton disabled={busy} onClick={()=>run('Revoking candidate review…',async()=>{await command('roof-cost-revoke',{approved:true});setOptions(null);setSelected({});setPreview(null);setConfirmed(false);resetMethod();setRevokeId('');})}>Revoke recorded review</QcButton>}</>}
- {handoffEnabled&&saved&&!saved.revokedAt&&saved.jobRevision+1===revision&&saved.sourceFingerprint===sourceFingerprint&&<section className="qc-owner-card" aria-label="Continue in native quote"><h4>Continue in the quote builder</h4><p>Transfer reviewed physical quantities and chosen components to an empty metric roofing draft. You will review the import, current pricing and remaining scope in QuoteCore+ before adding anything to the quote.</p><div className="qc-owner-actions"><QcButton variant="primary" disabled={busy} onClick={()=>run('Checking saved review and eligible native drafts…',async()=>{setTransfer(null);setDestination('');setTransferConfirmed(false);setHandoff(null);const result=await command('roof-cost-handoff-options',{});if(!result.handoffOptions)throw Error('Current handoff unavailable');setTransfer(result.handoffOptions);if(result.handoffOptions.destinations.length===1)setDestination(result.handoffOptions.destinations[0].id);})}>Continue to native draft</QcButton><QcLinkButton href={`/${workspaceSlug}/quotes/new`} target="_blank" rel="noopener noreferrer">Create an empty test draft</QcLinkButton></div>{transfer&&<><p>{transfer.preview.lines.length} candidate lines · {transfer.preview.unresolved.length} unpriced or unresolved requirements. Only selected physical measurements will transfer.</p>{transfer.preview.unresolved.length>0&&<details><summary>Remaining scope to review</summary>{transfer.preview.unresolved.map(r=><p key={r.id}>{r.label} — {r.applicability}</p>)}</details>}<label>Choose your empty native test draft<select className="qc-owner-input" value={destination} disabled={busy||!!handoff} onChange={e=>{setDestination(e.target.value);setTransferConfirmed(false);}}><option value="">Select a draft</option>{transfer.destinations.map(d=><option key={d.id} value={d.id}>{d.label}</option>)}</select></label>{!transfer.destinations.length&&<p>Create a manual metric roofing draft in this workspace, then refresh the choices above. It must use the reviewed currency and default collection.</p>}<label className="qc-owner-check"><input type="checkbox" checked={transferConfirmed} disabled={busy||!!handoff} onChange={e=>setTransferConfirmed(e.target.checked)}/> I reviewed these candidate measurements and will resolve missing scope, current prices and quantity accuracy in the native builder. This is not approval to send a quote.</label><QcButton variant="primary" disabled={busy||!destination||!transferConfirmed||!!handoff} onClick={()=>run('Preparing native measurement import…',async()=>{const result=await command('roof-cost-handoff',{quoteId:destination,fingerprint:transfer.preview.fingerprint,approved:true});if(!result.handoff||result.handoff.commercialAuthorized!==false)throw Error('Native import not verified');setHandoff(result.handoff);router.push(result.handoff.href);})}>Prepare and open quote review</QcButton></>}{handoff&&<><p role="status">{handoff.count} candidate lines staged. No quote components were added.</p><QcLinkButton variant="primary" href={handoff.href}>Open native measurement review</QcLinkButton></>}</section>}
- {!!history?.length&&<details><summary>Previous candidate review receipts ({history.length})</summary>{[...history].reverse().map((r,i)=><p key={i}>{r.at} · revision {r.jobRevision} · {r.source} · {r.revokedAt?'Revoked':'Superseded'} · {r.fingerprint}</p>)}</details>}
- <QcButton disabled={busy} onClick={()=>run('Loading current native component choices…',async()=>{setOptions(null);setSelected({});setPreview(null);setConfirmed(false);resetMethod();setRevokeId('');const r=await command('roof-cost-options',{});if(!r.options)throw Error('Cost review options unavailable');setOptions(r.options);setSelected(Object.fromEntries(r.options.suggestions.map(s=>[s.requirement,s])));})}>{current?'Refresh component choices':'Prepare component choices'}</QcButton>
- {current&&<>{current.suggestions.length>0&&<p role="status">{current.suggestions.length} candidate component choice(s) prepared from current company mappings or unambiguous library matches. Change any choice below; check applicability and confirm any zero rates before reviewing costs.</p>}{current.methods!==undefined&&<section className="qc-owner-card" aria-label="Approved company estimating methods"><h4>Approved company estimating methods</h4><p>Reusable component mappings only. No automatic scope, zero-rate or quantity approval. Library revisions must match; confirm applicability on each job. Company rules contain only the approved method and source identifiers, not rates.</p>{!current.methods.length&&<p>No active company methods.</p>}{current.methods.map(m=>{const r=current.requirements.find(r=>r.id===m.settings.requirement),item=r?.items.find(i=>i.id===m.settings.libraryId&&i.revision===m.settings.libraryRevision);const usable=!!r&&!!item&&!current.methodConflicts?.includes(m.settings.requirement)&&current.collectionRevision===m.settings.collectionRevision&&current.currency===m.settings.currency;return <div className="qc-owner-card" key={m.ref.id}><strong>{m.settings.requirement} · {item?.name??'Component unavailable or revised'}</strong><p>{m.settings.applicability}</p><p>{usable?'Current mapping available':'Held: scope, collection, currency, conflict or component revision changed'} · approved {new Date(m.atMs).toLocaleString()}</p><details><summary>Method provenance</summary><p>{m.ref.id} · {m.ref.revision} · source job {m.settings.source.jobId} revision {m.settings.source.jobRevision} · {m.settings.source.sourceHash} · {m.settings.source.costFingerprint}</p></details><QcButton disabled={busy||!usable} onClick={()=>{if(r&&item&&usable)update(r.id,{requirement:r.id,libraryId:item.id,libraryRevision:item.revision,reason:'',zeroMaterialApproved:false,zeroLabourApproved:false,method:m.ref});}}>Use mapping for this job</QcButton><label className="qc-owner-check"><input type="checkbox" disabled={busy} checked={revokeId===m.ref.id} onChange={e=>setRevokeId(e.target.checked?m.ref.id:'')}/> Revoke this company method (all future uses)</label><QcButton disabled={busy||revokeId!==m.ref.id} onClick={()=>run('Revoking company method…',async()=>{const x=await command('roof-cost-method-revoke',{method:m.ref,approved:true});if(!x.methodStatus)throw Error('Method revocation not verified');setOptions(null);setSelected({});setPreview(null);setConfirmed(false);resetMethod();setRevokeId('');})}>Revoke approved method</QcButton></div>;})}</section>}<p>Library: {current.collection} · {current.currency}. Review product applicability, supplier pricing, tax basis and overlap of scope. Only the default collection and supported native scalar methods are available.</p>{!current.requirements.length&&<p>No supported, included requirement with a usable physical quantity. Review scope and source first.</p>}
- {current.requirements.map(r=>{const s=selected[r.id],item=r.items.find(i=>i.id===s?.libraryId);return <div className="qc-owner-card" key={r.id}><strong>{r.label}</strong><p>{r.quantity.value?.toLocaleString(undefined,{maximumFractionDigits:3})} {r.quantity.unit} · {r.quantity.basis}</p><label>Native component<select className="qc-owner-input" disabled={busy} value={s?.libraryId??''} onChange={e=>{const i=r.items.find(i=>i.id===e.target.value);update(r.id,i?{requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'',zeroMaterialApproved:false,zeroLabourApproved:false,method:undefined}:null);}}><option value="">Not priced in this review</option>{r.items.map(i=><option key={i.id} value={i.id}>{i.name} · {String(i.strategy)}</option>)}</select></label>{s&&item&&<>{s.method&&<p>Using approved company mapping {s.method.id}. Confirm this job’s applicability independently.</p>}<p>Saved material rate: {String(item.materialRate)} · labour rate: {String(item.labourRate)}. Pack cost uses native pack settings where applicable.</p><label>Why this component and quantity basis apply (source / method)<textarea className="qc-owner-input" rows={2} maxLength={500} disabled={busy} value={s.reason} onChange={e=>update(r.id,{reason:e.target.value})}/></label><label className="qc-owner-check"><input type="checkbox" disabled={busy} checked={s.zeroMaterialApproved} onChange={e=>update(r.id,{zeroMaterialApproved:e.target.checked})}/> Explicitly confirm zero material / pack cost if applicable</label><label className="qc-owner-check"><input type="checkbox" disabled={busy} checked={s.zeroLabourApproved} onChange={e=>update(r.id,{zeroLabourApproved:e.target.checked})}/> Explicitly confirm zero labour rate if applicable</label></>}</div>;})}
- <QcButton variant="primary" disabled={busy||!input.selections.length||input.selections.some(s=>!s.reason.trim())} onClick={()=>run('Calculating conditional native costs…',async()=>{setPreview(null);setConfirmed(false);resetMethod();const r=await command('roof-cost-preview',{input});if(!r.preview)throw Error('Cost preview unavailable');setPreview(r.preview);})}>Calculate candidate costs</QcButton></>}
- {p&&<><p className="qc-owner-warning">Partial direct costs only. No tax, margins, customer total, quantity approval or order authorization. Other requirements remain unresolved or unpriced.</p><div className="qc-owner-table"><table><thead><tr><th>Requirement / component</th><th>Physical → native priced basis</th><th>Material</th><th>Labour</th></tr></thead><tbody>{p.lines.map(l=><tr key={l.requirement}><td>{l.requirement} · {l.name}<p>{l.wasteType} waste ({l.wastePercent}%)</p></td><td>{l.physical.value?.toLocaleString()} → {l.nativeQuantity.toLocaleString()} {l.physical.unit}{l.pricedQuantity!==null&&<p>{l.pricedQuantity} native pricing units / packs</p>}</td><td>{money(l.materialCost,p.currency)}</td><td>{money(l.labourCost,p.currency)}</td></tr>)}</tbody></table></div><p><strong>Conditional selected direct costs: {money(p.costs.direct,p.currency)}</strong></p><details><summary>Unpriced / unresolved requirements ({p.unresolved.length}) and evidence</summary>{p.unresolved.map(r=><p key={r.id}>{r.label}: {r.applicability} · {r.reason}</p>)}<p>{p.sourceLocator} · {p.sourceHash}</p>{p.lines.map(l=><p key={l.componentId}>{l.name} · {l.componentRevision} · {l.physical.features.join(', ')} · scope: {l.scopeDecision?.reason}</p>)}</details><label className="qc-owner-check"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the selected methods, scope, native rates, zero costs and candidate quantities. Save this exact conditional review, not a quote.</label><QcButton variant="primary" disabled={busy||!confirmed} onClick={()=>run('Recording and verifying candidate review…',async()=>{await command('roof-cost-confirm',{input,fingerprint:p.fingerprint,approved:true});setOptions(null);setSelected({});setPreview(null);setConfirmed(false);resetMethod();setRevokeId('');})}>Record reviewed candidate</QcButton>{current?.methods!==undefined&&<section className="qc-owner-card" aria-label="Approve reusable company method"><h4>Separately approve a reusable company method</h4><p>Choose one directly selected component from this cost preview. Explicitly state when the mapping applies. This is company-visible knowledge, including source job ID, revision, hashes and approval actor, not a quote or historical rate. Existing active method must be revoked first.</p><label>Requirement<select className="qc-owner-input" disabled={busy} value={methodRequirement} onChange={e=>{setMethodRequirement(e.target.value);resetMethod();}}><option value="">Choose requirement</option>{p.selections.filter(s=>!s.method&&!current.methods?.some(m=>m.settings.requirement===s.requirement)).map(s=><option key={s.requirement} value={s.requirement}>{s.requirement}</option>)}</select></label><label>Company applicability and evidence<textarea className="qc-owner-input" rows={3} maxLength={500} disabled={busy} value={applicability} onChange={e=>{setApplicability(e.target.value);resetMethod();}}/></label><QcButton disabled={busy||!p.selections.some(s=>s.requirement===methodRequirement&&!s.method)||!applicability.trim()} onClick={()=>run('Preparing exact company method…',async()=>{resetMethod();const x=await command('roof-cost-method-preview',{input,requirement:methodRequirement,applicability});if(!x.methodProposal)throw Error('Method preview unavailable');setMethodProposal(x.methodProposal);})}>Preview company method</QcButton>{methodProposal&&<><p>Mapping: {methodProposal.settings.requirement} → {p.lines.find(l=>l.requirement===methodProposal.settings.requirement)?.name} · {methodProposal.settings.libraryRevision}</p><p>{methodProposal.settings.applicability} · source revision {methodProposal.settings.source.jobRevision} · {methodProposal.settings.source.costFingerprint}</p><label className="qc-owner-check"><input type="checkbox" disabled={busy} checked={methodApproved} onChange={e=>setMethodApproved(e.target.checked)}/> I explicitly approve this company-visible reusable mapping and its source provenance, not automatic pricing, scope or quantities.</label><QcButton variant="primary" disabled={busy||!methodApproved} onClick={()=>run('Approving and verifying company method…',async()=>{const x=await command('roof-cost-method-approve',{input,requirement:methodRequirement,applicability,fingerprint:methodProposal.fingerprint,approved:true});if(!x.methodStatus)throw Error('Method activation not verified');setOptions(null);setSelected({});setPreview(null);setConfirmed(false);resetMethod();setMethodRequirement('');setApplicability('');})}>Approve company method</QcButton></>}</section>}</>}
- </section>;
+import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { QcButton, QcLinkButton } from '../ui/v2/QcButton';
+import type {
+  CostSelection,
+  CostPreview,
+  CostReview,
+  costOptions,
+} from '@/app/lib/intelligence/roofing/native-cost-review';
+import type { proposeMethod, methodStatus } from '@/app/lib/intelligence/roofing/company-methods';
+type Options = ReturnType<typeof costOptions>;
+type MethodProposal = ReturnType<typeof proposeMethod>;
+export type HandoffOptions = {
+  preview: CostPreview;
+  destinations: { id: string; label: string }[];
+};
+export type HandoffResult = {
+  quoteId: string;
+  importId: string;
+  href: string;
+  count: number;
+  unresolved: number;
+  commercialAuthorized: false;
+};
+export type CostCommand = (
+  action: string,
+  fields: Record<string, unknown>,
+) => Promise<{
+  options?: Options;
+  preview?: CostPreview;
+  methodProposal?: MethodProposal;
+  methodStatus?: ReturnType<typeof methodStatus>;
+  handoffOptions?: HandoffOptions;
+  handoff?: HandoffResult;
+}>;
+export function RoofCostReview({
+  revision,
+  sourceFingerprint,
+  busy,
+  run,
+  command,
+  saved,
+  history,
+  workspaceSlug,
+  handoffEnabled = false,
+}: {
+  workspaceSlug: string;
+  handoffEnabled?: boolean;
+  revision: number;
+  sourceFingerprint: string;
+  busy: boolean;
+  run: (label: string, work: () => Promise<void>) => unknown;
+  command: CostCommand;
+  saved?: CostReview;
+  history?: CostReview[];
+}) {
+  const router = useRouter();
+  const [transfer, setTransfer] = useState<HandoffOptions | null>(null),
+    [destination, setDestination] = useState(''),
+    [transferConfirmed, setTransferConfirmed] = useState(false),
+    [handoff, setHandoff] = useState<HandoffResult | null>(null);
+  const [options, setOptions] = useState<Options | null>(null),
+    [selected, setSelected] = useState<Record<string, CostSelection>>({}),
+    [preview, setPreview] = useState<CostPreview | null>(null),
+    [confirmed, setConfirmed] = useState(false);
+  const [methodRequirement, setMethodRequirement] = useState(''),
+    [applicability, setApplicability] = useState(''),
+    [methodProposal, setMethodProposal] = useState<MethodProposal | null>(null),
+    [methodApproved, setMethodApproved] = useState(false),
+    [revokeId, setRevokeId] = useState('');
+  const resetMethod = () => {
+    setMethodProposal(null);
+    setMethodApproved(false);
+  };
+  const current =
+    options?.revision === revision && options.fingerprint === sourceFingerprint ? options : null;
+  const update = (key: string, change: Partial<CostSelection> | null) => {
+    setSelected((old) => {
+      const next = { ...old };
+      if (change === null) delete next[key];
+      else next[key] = { ...next[key], ...change };
+      return next;
+    });
+    setPreview(null);
+    setConfirmed(false);
+    resetMethod();
+  };
+  const input = { sourceFingerprint, selections: Object.values(selected) };
+  const money = (v: number, currency: string) =>
+    `${currency} ${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const p =
+    preview?.jobRevision === revision && preview.sourceFingerprint === sourceFingerprint
+      ? preview
+      : null;
+  return (
+    <section className="qc-owner-card" aria-label="Conditional native cost review">
+      <h3>Conditional native cost review</h3>
+      <p>
+        Select current components for included scope. This uses candidate gross sloping areas and
+        physical ridge/hip/valley lengths, not verified takeoff or purchase schedules. Native scalar
+        material and measured-quantity labour rates only; no customer quote or orders.
+      </p>
+      {saved && (
+        <>
+          <p role="status">
+            {saved.revokedAt
+              ? 'Previous review revoked'
+              : saved.jobRevision + 1 === revision && saved.sourceFingerprint === sourceFingerprint
+                ? 'Candidate review recorded; recheck current library before use'
+                : 'Previous review is historical / job changed'}
+            . Reviewed {saved.at} against job revision {saved.jobRevision}. No commercial authority.
+          </p>
+          {!saved.revokedAt && (
+            <QcButton
+              disabled={busy}
+              onClick={() =>
+                run('Revoking candidate review…', async () => {
+                  await command('roof-cost-revoke', { approved: true });
+                  setOptions(null);
+                  setSelected({});
+                  setPreview(null);
+                  setConfirmed(false);
+                  resetMethod();
+                  setRevokeId('');
+                })
+              }
+            >
+              Revoke recorded review
+            </QcButton>
+          )}
+        </>
+      )}
+      {handoffEnabled &&
+        saved &&
+        !saved.revokedAt &&
+        saved.jobRevision + 1 === revision &&
+        saved.sourceFingerprint === sourceFingerprint && (
+          <section className="qc-owner-card" aria-label="Continue in native quote">
+            <h4>Continue in the quote builder</h4>
+            <p>
+              Transfer reviewed physical quantities and chosen components to an empty metric roofing
+              draft. You will review the import, current pricing and remaining scope in QuoteCore+
+              before adding anything to the quote.
+            </p>
+            <div className="qc-owner-actions">
+              <QcButton
+                variant="primary"
+                disabled={busy}
+                onClick={() =>
+                  run('Checking saved review and eligible native drafts…', async () => {
+                    setTransfer(null);
+                    setDestination('');
+                    setTransferConfirmed(false);
+                    setHandoff(null);
+                    const result = await command('roof-cost-handoff-options', {});
+                    if (!result.handoffOptions) throw Error('Current handoff unavailable');
+                    setTransfer(result.handoffOptions);
+                    if (result.handoffOptions.destinations.length === 1)
+                      setDestination(result.handoffOptions.destinations[0].id);
+                  })
+                }
+              >
+                Continue to native draft
+              </QcButton>
+              <QcLinkButton
+                href={`/${workspaceSlug}/quotes/new`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Create an empty test draft
+              </QcLinkButton>
+            </div>
+            {transfer && (
+              <>
+                <p>
+                  {transfer.preview.lines.length} candidate lines ·{' '}
+                  {transfer.preview.unresolved.length} unpriced or unresolved requirements. Only
+                  selected physical measurements will transfer.
+                </p>
+                {transfer.preview.unresolved.length > 0 && (
+                  <details>
+                    <summary>Remaining scope to review</summary>
+                    {transfer.preview.unresolved.map((r) => (
+                      <p key={r.id}>
+                        {r.label} — {r.applicability}
+                      </p>
+                    ))}
+                  </details>
+                )}
+                <label>
+                  Choose your empty native test draft
+                  <select
+                    className="qc-owner-input"
+                    value={destination}
+                    disabled={busy || !!handoff}
+                    onChange={(e) => {
+                      setDestination(e.target.value);
+                      setTransferConfirmed(false);
+                    }}
+                  >
+                    <option value="">Select a draft</option>
+                    {transfer.destinations.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!transfer.destinations.length && (
+                  <p>
+                    Create a manual metric roofing draft in this workspace, then refresh the choices
+                    above. It must use the reviewed currency and default collection.
+                  </p>
+                )}
+                <label className="qc-owner-check">
+                  <input
+                    type="checkbox"
+                    checked={transferConfirmed}
+                    disabled={busy || !!handoff}
+                    onChange={(e) => setTransferConfirmed(e.target.checked)}
+                  />{' '}
+                  I reviewed these candidate measurements and will resolve missing scope, current
+                  prices and quantity accuracy in the native builder. This is not approval to send a
+                  quote.
+                </label>
+                <QcButton
+                  variant="primary"
+                  disabled={busy || !destination || !transferConfirmed || !!handoff}
+                  onClick={() =>
+                    run('Preparing native measurement import…', async () => {
+                      const result = await command('roof-cost-handoff', {
+                        quoteId: destination,
+                        fingerprint: transfer.preview.fingerprint,
+                        approved: true,
+                      });
+                      if (!result.handoff || result.handoff.commercialAuthorized !== false)
+                        throw Error('Native import not verified');
+                      setHandoff(result.handoff);
+                      router.push(result.handoff.href);
+                    })
+                  }
+                >
+                  Prepare and open quote review
+                </QcButton>
+              </>
+            )}
+            {handoff && (
+              <>
+                <p role="status">
+                  {handoff.count} candidate lines staged. No quote components were added.
+                </p>
+                <QcLinkButton variant="primary" href={handoff.href}>
+                  Open native measurement review
+                </QcLinkButton>
+              </>
+            )}
+          </section>
+        )}
+      {!!history?.length && (
+        <details>
+          <summary>Previous candidate review receipts ({history.length})</summary>
+          {[...history].reverse().map((r, i) => (
+            <p key={i}>
+              {r.at} · revision {r.jobRevision} · {r.source} ·{' '}
+              {r.revokedAt ? 'Revoked' : 'Superseded'} · {r.fingerprint}
+            </p>
+          ))}
+        </details>
+      )}
+      <QcButton
+        disabled={busy}
+        onClick={() =>
+          run('Loading current native component choices…', async () => {
+            setOptions(null);
+            setSelected({});
+            setPreview(null);
+            setConfirmed(false);
+            resetMethod();
+            setRevokeId('');
+            const r = await command('roof-cost-options', {});
+            if (!r.options) throw Error('Cost review options unavailable');
+            setOptions(r.options);
+            setSelected(Object.fromEntries(r.options.suggestions.map((s) => [s.requirement, s])));
+          })
+        }
+      >
+        {current ? 'Refresh component choices' : 'Prepare component choices'}
+      </QcButton>
+      {current && (
+        <>
+          {current.suggestions.length > 0 && (
+            <p role="status">
+              {current.suggestions.length} candidate component choice(s) prepared from current
+              company mappings or unambiguous library matches. Change any choice below; check
+              applicability and confirm any zero rates before reviewing costs.
+            </p>
+          )}
+          {current.methods !== undefined && (
+            <section className="qc-owner-card" aria-label="Approved company estimating methods">
+              <h4>Approved company estimating methods</h4>
+              <p>
+                Reusable component mappings only. No automatic scope, zero-rate or quantity
+                approval. Library revisions must match; confirm applicability on each job. Company
+                rules contain only the approved method and source identifiers, not rates.
+              </p>
+              {!current.methods.length && <p>No active company methods.</p>}
+              {current.methods.map((m) => {
+                const r = current.requirements.find((r) => r.id === m.settings.requirement),
+                  item = r?.items.find(
+                    (i) =>
+                      i.id === m.settings.libraryId && i.revision === m.settings.libraryRevision,
+                  );
+                const usable =
+                  !!r &&
+                  !!item &&
+                  !current.methodConflicts?.includes(m.settings.requirement) &&
+                  current.collectionRevision === m.settings.collectionRevision &&
+                  current.currency === m.settings.currency;
+                return (
+                  <div className="qc-owner-card" key={m.ref.id}>
+                    <strong>
+                      {m.settings.requirement} · {item?.name ?? 'Component unavailable or revised'}
+                    </strong>
+                    <p>{m.settings.applicability}</p>
+                    <p>
+                      {usable
+                        ? 'Current mapping available'
+                        : 'Held: scope, collection, currency, conflict or component revision changed'}{' '}
+                      · approved {new Date(m.atMs).toLocaleString()}
+                    </p>
+                    <details>
+                      <summary>Method provenance</summary>
+                      <p>
+                        {m.ref.id} · {m.ref.revision} · source job {m.settings.source.jobId}{' '}
+                        revision {m.settings.source.jobRevision} · {m.settings.source.sourceHash} ·{' '}
+                        {m.settings.source.costFingerprint}
+                      </p>
+                    </details>
+                    <QcButton
+                      disabled={busy || !usable}
+                      onClick={() => {
+                        if (r && item && usable)
+                          update(r.id, {
+                            requirement: r.id,
+                            libraryId: item.id,
+                            libraryRevision: item.revision,
+                            reason: '',
+                            zeroMaterialApproved: false,
+                            zeroLabourApproved: false,
+                            method: m.ref,
+                          });
+                      }}
+                    >
+                      Use mapping for this job
+                    </QcButton>
+                    <label className="qc-owner-check">
+                      <input
+                        type="checkbox"
+                        disabled={busy}
+                        checked={revokeId === m.ref.id}
+                        onChange={(e) => setRevokeId(e.target.checked ? m.ref.id : '')}
+                      />{' '}
+                      Revoke this company method (all future uses)
+                    </label>
+                    <QcButton
+                      disabled={busy || revokeId !== m.ref.id}
+                      onClick={() =>
+                        run('Revoking company method…', async () => {
+                          const x = await command('roof-cost-method-revoke', {
+                            method: m.ref,
+                            approved: true,
+                          });
+                          if (!x.methodStatus) throw Error('Method revocation not verified');
+                          setOptions(null);
+                          setSelected({});
+                          setPreview(null);
+                          setConfirmed(false);
+                          resetMethod();
+                          setRevokeId('');
+                        })
+                      }
+                    >
+                      Revoke approved method
+                    </QcButton>
+                  </div>
+                );
+              })}
+            </section>
+          )}
+          <p>
+            Library: {current.collection} · {current.currency}. Review product applicability,
+            supplier pricing, tax basis and overlap of scope. Only the default collection and
+            supported native scalar methods are available.
+          </p>
+          {!current.requirements.length && (
+            <p>
+              No supported, included requirement with a usable physical quantity. Review scope and
+              source first.
+            </p>
+          )}
+          {current.requirements.map((r) => {
+            const s = selected[r.id],
+              item = r.items.find((i) => i.id === s?.libraryId);
+            return (
+              <div className="qc-owner-card" key={r.id}>
+                <strong>{r.label}</strong>
+                <p>
+                  {r.quantity.value?.toLocaleString(undefined, { maximumFractionDigits: 3 })}{' '}
+                  {r.quantity.unit} · {r.quantity.basis}
+                </p>
+                <label>
+                  Native component
+                  <select
+                    className="qc-owner-input"
+                    disabled={busy}
+                    value={s?.libraryId ?? ''}
+                    onChange={(e) => {
+                      const i = r.items.find((i) => i.id === e.target.value);
+                      update(
+                        r.id,
+                        i
+                          ? {
+                              requirement: r.id,
+                              libraryId: i.id,
+                              libraryRevision: i.revision,
+                              reason: '',
+                              zeroMaterialApproved: false,
+                              zeroLabourApproved: false,
+                              method: undefined,
+                            }
+                          : null,
+                      );
+                    }}
+                  >
+                    <option value="">Not priced in this review</option>
+                    {r.items.map((i) => (
+                      <option key={i.id} value={i.id}>
+                        {i.name} · {String(i.strategy)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {s && item && (
+                  <>
+                    {s.method && (
+                      <p>
+                        Using approved company mapping {s.method.id}. Confirm this job’s
+                        applicability independently.
+                      </p>
+                    )}
+                    <p>
+                      Saved material rate: {String(item.materialRate)} · labour rate:{' '}
+                      {String(item.labourRate)}. Pack cost uses native pack settings where
+                      applicable.
+                    </p>
+                    <label>
+                      Why this component and quantity basis apply (source / method)
+                      <textarea
+                        className="qc-owner-input"
+                        rows={2}
+                        maxLength={500}
+                        disabled={busy}
+                        value={s.reason}
+                        onChange={(e) => update(r.id, { reason: e.target.value })}
+                      />
+                    </label>
+                    <label className="qc-owner-check">
+                      <input
+                        type="checkbox"
+                        disabled={busy}
+                        checked={s.zeroMaterialApproved}
+                        onChange={(e) => update(r.id, { zeroMaterialApproved: e.target.checked })}
+                      />{' '}
+                      Explicitly confirm zero material / pack cost if applicable
+                    </label>
+                    <label className="qc-owner-check">
+                      <input
+                        type="checkbox"
+                        disabled={busy}
+                        checked={s.zeroLabourApproved}
+                        onChange={(e) => update(r.id, { zeroLabourApproved: e.target.checked })}
+                      />{' '}
+                      Explicitly confirm zero labour rate if applicable
+                    </label>
+                  </>
+                )}
+              </div>
+            );
+          })}
+          <QcButton
+            variant="primary"
+            disabled={
+              busy || !input.selections.length || input.selections.some((s) => !s.reason.trim())
+            }
+            onClick={() =>
+              run('Calculating conditional native costs…', async () => {
+                setPreview(null);
+                setConfirmed(false);
+                resetMethod();
+                const r = await command('roof-cost-preview', { input });
+                if (!r.preview) throw Error('Cost preview unavailable');
+                setPreview(r.preview);
+              })
+            }
+          >
+            Calculate candidate costs
+          </QcButton>
+        </>
+      )}
+      {p && (
+        <>
+          <p className="qc-owner-warning">
+            Partial direct costs only. No tax, margins, customer total, quantity approval or order
+            authorization. Other requirements remain unresolved or unpriced.
+          </p>
+          <div className="qc-owner-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Requirement / component</th>
+                  <th>Physical → native priced basis</th>
+                  <th>Material</th>
+                  <th>Labour</th>
+                </tr>
+              </thead>
+              <tbody>
+                {p.lines.map((l) => (
+                  <tr key={l.requirement}>
+                    <td>
+                      {l.requirement} · {l.name}
+                      <p>
+                        {l.wasteType} waste ({l.wastePercent}%)
+                      </p>
+                    </td>
+                    <td>
+                      {l.physical.value?.toLocaleString()} → {l.nativeQuantity.toLocaleString()}{' '}
+                      {l.physical.unit}
+                      {l.pricedQuantity !== null && (
+                        <p>{l.pricedQuantity} native pricing units / packs</p>
+                      )}
+                    </td>
+                    <td>{money(l.materialCost, p.currency)}</td>
+                    <td>{money(l.labourCost, p.currency)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p>
+            <strong>Conditional selected direct costs: {money(p.costs.direct, p.currency)}</strong>
+          </p>
+          <details>
+            <summary>
+              Unpriced / unresolved requirements ({p.unresolved.length}) and evidence
+            </summary>
+            {p.unresolved.map((r) => (
+              <p key={r.id}>
+                {r.label}: {r.applicability} · {r.reason}
+              </p>
+            ))}
+            <p>
+              {p.sourceLocator} · {p.sourceHash}
+            </p>
+            {p.lines.map((l) => (
+              <p key={l.componentId}>
+                {l.name} · {l.componentRevision} · {l.physical.features.join(', ')} · scope:{' '}
+                {l.scopeDecision?.reason}
+              </p>
+            ))}
+          </details>
+          <label className="qc-owner-check">
+            <input
+              type="checkbox"
+              disabled={busy}
+              checked={confirmed}
+              onChange={(e) => setConfirmed(e.target.checked)}
+            />{' '}
+            I reviewed the selected methods, scope, native rates, zero costs and candidate
+            quantities. Save this exact conditional review, not a quote.
+          </label>
+          <QcButton
+            variant="primary"
+            disabled={busy || !confirmed}
+            onClick={() =>
+              run('Recording and verifying candidate review…', async () => {
+                await command('roof-cost-confirm', {
+                  input,
+                  fingerprint: p.fingerprint,
+                  approved: true,
+                });
+                setOptions(null);
+                setSelected({});
+                setPreview(null);
+                setConfirmed(false);
+                resetMethod();
+                setRevokeId('');
+              })
+            }
+          >
+            Record reviewed candidate
+          </QcButton>
+          {current?.methods !== undefined && (
+            <section className="qc-owner-card" aria-label="Approve reusable company method">
+              <h4>Separately approve a reusable company method</h4>
+              <p>
+                Choose one directly selected component from this cost preview. Explicitly state when
+                the mapping applies. This is company-visible knowledge, including source job ID,
+                revision, hashes and approval actor, not a quote or historical rate. Existing active
+                method must be revoked first.
+              </p>
+              <label>
+                Requirement
+                <select
+                  className="qc-owner-input"
+                  disabled={busy}
+                  value={methodRequirement}
+                  onChange={(e) => {
+                    setMethodRequirement(e.target.value);
+                    resetMethod();
+                  }}
+                >
+                  <option value="">Choose requirement</option>
+                  {p.selections
+                    .filter(
+                      (s) =>
+                        !s.method &&
+                        !current.methods?.some((m) => m.settings.requirement === s.requirement),
+                    )
+                    .map((s) => (
+                      <option key={s.requirement} value={s.requirement}>
+                        {s.requirement}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
+                Company applicability and evidence
+                <textarea
+                  className="qc-owner-input"
+                  rows={3}
+                  maxLength={500}
+                  disabled={busy}
+                  value={applicability}
+                  onChange={(e) => {
+                    setApplicability(e.target.value);
+                    resetMethod();
+                  }}
+                />
+              </label>
+              <QcButton
+                disabled={
+                  busy ||
+                  !p.selections.some((s) => s.requirement === methodRequirement && !s.method) ||
+                  !applicability.trim()
+                }
+                onClick={() =>
+                  run('Preparing exact company method…', async () => {
+                    resetMethod();
+                    const x = await command('roof-cost-method-preview', {
+                      input,
+                      requirement: methodRequirement,
+                      applicability,
+                    });
+                    if (!x.methodProposal) throw Error('Method preview unavailable');
+                    setMethodProposal(x.methodProposal);
+                  })
+                }
+              >
+                Preview company method
+              </QcButton>
+              {methodProposal && (
+                <>
+                  <p>
+                    Mapping: {methodProposal.settings.requirement} →{' '}
+                    {
+                      p.lines.find((l) => l.requirement === methodProposal.settings.requirement)
+                        ?.name
+                    }{' '}
+                    · {methodProposal.settings.libraryRevision}
+                  </p>
+                  <p>
+                    {methodProposal.settings.applicability} · source revision{' '}
+                    {methodProposal.settings.source.jobRevision} ·{' '}
+                    {methodProposal.settings.source.costFingerprint}
+                  </p>
+                  <label className="qc-owner-check">
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={methodApproved}
+                      onChange={(e) => setMethodApproved(e.target.checked)}
+                    />{' '}
+                    I explicitly approve this company-visible reusable mapping and its source
+                    provenance, not automatic pricing, scope or quantities.
+                  </label>
+                  <QcButton
+                    variant="primary"
+                    disabled={busy || !methodApproved}
+                    onClick={() =>
+                      run('Approving and verifying company method…', async () => {
+                        const x = await command('roof-cost-method-approve', {
+                          input,
+                          requirement: methodRequirement,
+                          applicability,
+                          fingerprint: methodProposal.fingerprint,
+                          approved: true,
+                        });
+                        if (!x.methodStatus) throw Error('Method activation not verified');
+                        setOptions(null);
+                        setSelected({});
+                        setPreview(null);
+                        setConfirmed(false);
+                        resetMethod();
+                        setMethodRequirement('');
+                        setApplicability('');
+                      })
+                    }
+                  >
+                    Approve company method
+                  </QcButton>
+                </>
+              )}
+            </section>
+          )}
+        </>
+      )}
+    </section>
+  );
 }

@@ -6,6 +6,7 @@ import { withVoiceProviderBudget } from '@/app/lib/billing/custom/usage/voice-pr
 import { voiceActualMicroUsd, voiceCostRatesFromEnv } from '@/app/lib/billing/custom/usage/voice-cost';
 import { withDemoTranscription } from '@/app/lib/demo/assistant.server';
 import { NextRequest, NextResponse } from 'next/server';
+import { AI_MODELS } from '@/app/lib/ai/models';
 import { VOICE_UPLOAD_MAX_BYTES, voiceAudioMaxBytes } from '@/app/lib/smart-assistant/voice-policy';
 import { createSupabaseServerClient, requireCompanyContext } from '@/app/lib/supabase/server';
 import { smartAssistantFeatureAvailable } from '@/app/lib/smart-assistant/access.server';
@@ -13,7 +14,7 @@ import { smartAssistantFeatureAvailable } from '@/app/lib/smart-assistant/access
 export const runtime = 'nodejs';
 
 const MAX_BYTES = voiceAudioMaxBytes(); // Leaves multipart headroom below the deployment's request ceiling.
-const TRANSCRIPTION_MODEL = 'gpt-4o-mini-transcribe';
+const TRANSCRIPTION_MODEL = AI_MODELS.assistantTranscribe;
 
 function customVoiceReserveMicroUsd(): number {
   const value = Number(process.env.CUSTOM_VOICE_RESERVE_MICROUSD ?? '');

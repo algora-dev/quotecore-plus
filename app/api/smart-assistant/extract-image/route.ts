@@ -1,5 +1,6 @@
 import { customUsageMeteringApplies } from '@/app/lib/billing/custom/usage/store';
 import { NextRequest, NextResponse } from 'next/server';
+import { AI_MODELS } from '@/app/lib/ai/models';
 import {
   EXTRACTION_SYSTEM_PROMPT,
   EXTRACTION_USER_PROMPT,
@@ -16,7 +17,7 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 const MAX_BYTES = SA_IMAGE_UPLOAD_MAX_BYTES - SA_IMAGE_MULTIPART_HEADROOM_BYTES;
-const VISION_MODEL = 'gpt-4o-mini';
+const VISION_MODEL = AI_MODELS.assistantVision;
 
 /**
  * POST /api/smart-assistant/extract-image

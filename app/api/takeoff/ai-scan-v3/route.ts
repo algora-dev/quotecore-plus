@@ -23,6 +23,7 @@ import { isDemoCompany } from '@/app/lib/demo/context';
 import { servePreparedDemoScan } from '@/app/lib/demo/takeoff.server';
 import { NextRequest, NextResponse } from 'next/server';
 import OpenAI from 'openai';
+import { AI_MODELS } from '@/app/lib/ai/models';
 import sharp from 'sharp';
 import { createSupabaseServerClient, requireCompanyContext } from '@/app/lib/supabase/server';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
@@ -750,10 +751,10 @@ async function handleScanPost(req: NextRequest, customMetered = false) {
 
     // Model per quality level: Simple roof uses GPT-6 Luna; Medium+ roof uses GPT-6.1 Sol.
     const MODEL_BY_QUALITY: Record<string, string> = {
-      low: 'gpt-6-luna',
-      high: 'gpt-6.1-sol',
+      low: AI_MODELS.takeoffScanLow,
+      high: AI_MODELS.takeoffScanHigh,
     };
-    const model = MODEL_BY_QUALITY[qualityLevel] || process.env.AI_TAKEOFF_MODEL || 'gpt-5.6-luna';
+    const model = MODEL_BY_QUALITY[qualityLevel] || AI_MODELS.takeoffScanDefault;
 
     const effortMap = { low: 'low', high: 'low' } as const;
     const userReasoningEffort = effortMap[qualityLevel as keyof typeof effortMap] || 'low';

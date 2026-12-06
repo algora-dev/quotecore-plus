@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { AI_MODELS } from '@/app/lib/ai/models';
 import { TOOL_REGISTRY, findTools, type FreeTool } from '@/app/(public)/free-tools/tool-registry';
 import { checkRateLimit, getClientIP } from '@/app/lib/security/rateLimit';
 
@@ -56,7 +57,7 @@ function deterministicResponse(query: string) {
 async function aiRecommendations(query: string): Promise<AiRecommendation[] | null> {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
-  const model = process.env.FINDER_AI_MODEL || 'gpt-4o-mini';
+  const model = AI_MODELS.finderRecommend;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);

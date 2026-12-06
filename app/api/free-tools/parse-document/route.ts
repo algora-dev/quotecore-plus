@@ -2,6 +2,7 @@ import { normalizeExtractedDocument } from '@/app/lib/free-tools/documentExtract
 import { consumeFreeToolsQuota } from '@/app/lib/free-tools/consumeQuota';
 import { NextRequest, NextResponse } from 'next/server';
 import OpenAI from 'openai';
+import { AI_MODELS } from '@/app/lib/ai/models';
 import { createClient as createServiceClient } from '@supabase/supabase-js';
 import type { Database } from '@/app/lib/supabase/database.types';
 import { getClientIP } from '@/app/lib/security/rateLimit';
@@ -329,7 +330,7 @@ export async function POST(req: NextRequest) {
   // 8. Call OpenAI
   try {
     const completion = await openai.chat.completions.create({
-      model: 'gpt-4o-mini',
+      model: AI_MODELS.documentParse,
       messages,
       max_tokens: 2000,
       temperature: 0.1,

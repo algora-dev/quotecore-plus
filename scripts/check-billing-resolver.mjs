@@ -69,6 +69,8 @@ const ALLOWLIST = {
     'app/(auth)/[workspaceSlug]/quotes/[id]/takeoff/page.tsx',
     'app/admin/(dashboard)/users/[userId]/actions.ts',
     'app/lib/takeoff/pointCost.ts',
+    // Generated Supabase schema type declarations only (not a runtime caller).
+    'app/lib/supabase/database.types.ts',
   ],
 };
 

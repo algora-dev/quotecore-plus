@@ -133,6 +133,8 @@ export const RETENTION = {
 // Model selection (swappable behind llmClient - wired in Phase 1)
 // ---------------------------------------------------------------------------
 
+import { AI_MODELS } from '@/app/lib/ai/models';
+
 export const MODEL_CONFIG = {
   // Chat/reasoning model. Owner decision 2026-11-01: gpt-6-luna - the same
   // model the scan assist uses (faster, cheaper, better reasoning than the
@@ -140,7 +142,7 @@ export const MODEL_CONFIG = {
   // chat completions (required for function calling on GPT-6 Sol/Luna; see
   // llmClient gate). Env override ASSISTANT_CHAT_MODEL still wins (set to
   // gpt-6-luna on testing).
-  chatModel: process.env.ASSISTANT_CHAT_MODEL ?? 'gpt-6-luna',
+  chatModel: AI_MODELS.assistantChat,
   /** Embedding model for doc_chunks (Phase 0B). */
   embeddingModel: process.env.ASSISTANT_EMBEDDING_MODEL ?? 'text-embedding-3-small',
   /** Embedding vector dimensions (must match the doc_chunks column). */
