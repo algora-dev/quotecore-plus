@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { QcButton } from '../ui/v2/QcButton';
+import { CollapsibleSection } from './CollapsibleSection';
 import { RoofCostReview, type CostCommand } from './RoofCostReview';
 import type { CanonicalRoof, RoofSource } from '@/app/lib/intelligence/roofing/canonical-review';
 import type { RequirementRow } from '@/app/lib/intelligence/roofing/requirements';
@@ -151,45 +152,77 @@ export function RoofRequirementsReview({
     });
   const current =
     review?.roof.source === source && review.reviewRevision === revision ? review : null;
+  const measuredReqs = current
+    ? current.requirements.filter(
+        (r) => r.quantity && r.quantity.value !== null && r.quantity.value > 0,
+      )
+    : [];
+  const unmeasuredReqs = current
+    ? current.requirements.filter(
+        (r) => !r.quantity || r.quantity.value === null || r.quantity.value <= 0,
+      )
+    : [];
+  const quickSetScope = (row: RequirementRow, nextApp: 'applicable' | 'excluded') => {
+    if (!current) return;
+    const defaultReason =
+      nextApp === 'applicable'
+        ? 'Confirmed from extracted plan measurements'
+        : 'Excluded from this quote scope';
+    run(
+      nextApp === 'applicable' ? `Including ${row.label}…` : `Excluding ${row.label}…`,
+      async () => {
+        setReview(
+          await save(source, {
+            requirement: row.id,
+            applicability: nextApp,
+            reason: row.decision?.reason || defaultReason,
+            fingerprint: current.roof.inputFingerprint,
+            approved: true,
+          }),
+        );
+        setEdit(null);
+      },
+    );
+  };
   return (
-    <section className="qc-owner-card" aria-label="Roofing requirements review">
-      {current && exportFor?.(source)}
-      <div>
-        <h2>Roofing requirements</h2>
-        <p>
-          Review the complete roofing scope against one measurement source. Nothing is priced,
-          ordered or approved automatically.
-        </p>
+    <section className="qc-owner-card" aria-label="Roof scope and pricing">
+      <div className="qc-owner-line">
+        <div>
+          <h2>3. Scope, pricing &amp; Job Space</h2>
+          <p>
+            Confirm which measured items to include, match them to your pricing library, and open
+            your draft directly in Job Space.
+          </p>
+        </div>
+        <div className="qc-owner-actions">
+          {sources.length > 1 && (
+            <select
+              aria-label="Measurement source"
+              className="qc-owner-input"
+              style={{ width: 'auto' }}
+              value={source}
+              disabled={busy}
+              onChange={(e) => {
+                setSelected(e.target.value as RoofSource);
+                setReview(null);
+                setEdit(null);
+                setMatches(null);
+              }}
+            >
+              {sources.map((s) => (
+                <option key={s} value={s}>
+                  {labels[s]}
+                </option>
+              ))}
+            </select>
+          )}
+          <QcButton disabled={busy} onClick={load}>
+            {current ? 'Refresh' : 'Load scope & pricing'}
+          </QcButton>
+        </div>
       </div>
-      <label>
-        Measurement source
-        <select
-          className="qc-owner-input"
-          value={source}
-          disabled={busy}
-          onChange={(e) => {
-            setSelected(e.target.value as RoofSource);
-            setReview(null);
-            setEdit(null);
-            setMatches(null);
-          }}
-        >
-          {sources.map((s) => (
-            <option key={s} value={s}>
-              {labels[s]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <QcButton variant="primary" disabled={busy} onClick={load}>
-        {current ? 'Refresh requirements' : 'Prepare requirements'}
-      </QcButton>
       {current && (
         <>
-          <p>
-            Source: {current.roof.locator} · Job revision {revision} · Requirements v
-            {current.requirementsVersion}
-          </p>
           <div className="qc-owner-grid">
             {current.roof.quantities.map((q) => (
               <div key={q.basis}>
@@ -206,129 +239,207 @@ export function RoofRequirementsReview({
               </div>
             ))}
           </div>
-          <p>
-            {current.requirements.filter((r) => r.applicability === 'unknown').length} of{' '}
-            {current.requirements.length} scope decisions not established. All displayed
-            measurements remain candidates.
-          </p>
-          <details>
-            <summary>Measurement evidence and unresolved findings</summary>
-            <p>Original SHA-256: {current.roof.sourceHash}</p>
+
+          <h3>Measured roof items ({measuredReqs.length})</h3>
+          {measuredReqs.length === 0 ? (
+            <p>No measured items detected yet—check your plan scale or measurements above.</p>
+          ) : (
+            <div className="qc-owner-table">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Item</th>
+                    <th>Measured quantity</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {measuredReqs.map((r) => (
+                    <tr key={r.id} id={`qc-requirement-${r.id}`}>
+                      <td>
+                        <strong>{r.label}</strong>
+                        {inspectFeatures && source === 'pdf' && r.quantity?.features.length ? (
+                          <div>
+                            <a
+                              href="#qc-3d-measurement"
+                              className="underline"
+                              onClick={() => inspectFeatures(r.quantity!.features)}
+                            >
+                              Highlight in 3D
+                            </a>
+                          </div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <strong>
+                          {fmt(r.quantity!.value)}{' '}
+                          {r.quantity!.unit === 'm2' ? 'm²' : r.quantity!.unit}
+                        </strong>
+                      </td>
+                      <td>
+                        <span
+                          className="qc-intel-pill"
+                          data-tone={
+                            r.applicability === 'applicable'
+                              ? 'success'
+                              : r.applicability === 'excluded'
+                                ? 'neutral'
+                                : 'warning'
+                          }
+                        >
+                          {r.applicability === 'applicable'
+                            ? 'Included'
+                            : r.applicability === 'excluded'
+                              ? 'Excluded'
+                              : 'Confirm'}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="qc-owner-actions">
+                          {r.applicability !== 'applicable' && (
+                            <QcButton
+                              variant="primary"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => quickSetScope(r, 'applicable')}
+                            >
+                              Include
+                            </QcButton>
+                          )}
+                          {r.applicability !== 'excluded' && (
+                            <QcButton
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => quickSetScope(r, 'excluded')}
+                            >
+                              Exclude
+                            </QcButton>
+                          )}
+                          <QcButton
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => {
+                              setEdit(r);
+                              setApplicability(r.applicability);
+                              setReason(r.decision?.reason ?? '');
+                            }}
+                          >
+                            Note
+                          </QcButton>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {unmeasuredReqs.length > 0 && (
+            <CollapsibleSection
+              title={`Other roof items not measured on this plan (${unmeasuredReqs.length})`}
+              subtitle="Optional — you can add or adjust these directly in Job Space later"
+              badge="Optional"
+            >
+              <div className="qc-owner-table">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Item</th>
+                      <th>Note</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {unmeasuredReqs.map((r) => (
+                      <tr key={r.id} id={`qc-requirement-${r.id}`}>
+                        <td>
+                          <strong>{r.label}</strong>
+                        </td>
+                        <td>
+                          <small>{r.decision?.reason ?? r.reason}</small>
+                        </td>
+                        <td>
+                          <QcButton
+                            size="sm"
+                            disabled={busy}
+                            onClick={() => {
+                              setEdit(r);
+                              setApplicability(r.applicability);
+                              setReason(r.decision?.reason ?? '');
+                            }}
+                          >
+                            Add note
+                          </QcButton>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </CollapsibleSection>
+          )}
+
+          <CollapsibleSection
+            title="Technical measurement evidence & export"
+            subtitle="Raw geometry breakdown, library preview, scope log, and CSV/XLSX export"
+            badge="Details"
+          >
+            {exportFor?.(source)}
+            <div className="qc-owner-actions">
+              <QcButton
+                disabled={busy}
+                onClick={() =>
+                  run('Reading existing company component library…', async () =>
+                    setMatches(await libraries()),
+                  )
+                }
+              >
+                Preview library name matches
+              </QcButton>
+            </div>
+            {matches && (
+              <div>
+                {matches.map((m) => (
+                  <p key={m.label}>
+                    <strong>{m.label}:</strong>{' '}
+                    {m.items.map((i) => `${i.name} (${i.library})`).join(' · ') || 'No name match'}
+                  </p>
+                ))}
+              </div>
+            )}
             <p>
-              {current.roof.frame} · Repeatability tolerance {current.roof.repeatabilityTolerance}%
-              (not proof of accuracy)
+              <small>
+                Source: {current.roof.locator} · SHA-256: {current.roof.sourceHash} · Tolerance:{' '}
+                {current.roof.repeatabilityTolerance}%
+              </small>
             </p>
             {current.roof.findings.map((f, i) => (
-              <p key={i}>{f}</p>
+              <p key={i}>• {f}</p>
             ))}
             {current.roof.faces.map((f) => (
               <p key={f.id}>
                 {f.id}: {fmt(f.projected)} m² projected · {fmt(f.gross)} m² gross · {fmt(f.pitch)}°
-                · {f.sourceRefs.join(' · ')}
               </p>
             ))}
             {current.roof.edges.map((e) => (
               <p key={e.id}>
-                {e.id} · {e.kind} · {fmt(e.projected)} m projected · {fmt(e.physical)} m physical ·{' '}
-                {e.faces.join(', ')}
+                {e.id} · {e.kind} · {fmt(e.projected)} m projected · {fmt(e.physical)} m physical
               </p>
             ))}
-          </details>
-          {!!state.roofScopeHistory?.length && (
-            <details>
-              <summary>Job scope decision history ({state.roofScopeHistory.length})</summary>
-              <p>Decisions for other or changed measurement inputs do not apply to this review.</p>
-              {[...state.roofScopeHistory].reverse().map((d, i) => (
-                <p key={i}>
-                  {d.requirement} · {d.applicability} · {d.reason} · {d.at} · revision{' '}
-                  {d.jobRevision} ·{' '}
-                  {d.fingerprint === current.roof.inputFingerprint
-                    ? 'Current measurement input'
-                    : 'Other or superseded input'}
-                </p>
-              ))}
-            </details>
-          )}
-          <div className="qc-owner-actions">
-            <QcButton
-              disabled={busy}
-              onClick={() =>
-                run('Reading existing company component library…', async () =>
-                  setMatches(await libraries()),
-                )
-              }
-            >
-              Find possible library items
-            </QcButton>
-          </div>
-          {matches && (
-            <p>
-              Up to six name matches per concept; suggestions are not exhaustive. Confirm product,
-              unit, rate, effective date and quantity basis before pricing.
-            </p>
-          )}
-          <div className="qc-owner-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>Requirement</th>
-                  <th>Physical basis</th>
-                  <th>Scope</th>
-                </tr>
-              </thead>
-              <tbody>
-                {current.requirements.map((r) => (
-                  <tr key={r.id} id={`qc-requirement-${r.id}`}>
-                    <td>
-                      <strong>{r.label}</strong>
-                      <p>{r.detail}</p>
-                      {matches && (
-                        <p>
-                          {matches
-                            .find((m) => m.label === r.label)
-                            ?.items.map((i) => `${i.name} (${i.library}, ${i.type})`)
-                            .join(' · ') || 'No name match'}
-                        </p>
-                      )}
-                    </td>
-                    <td>
-                      {r.quantity
-                        ? `${fmt(r.quantity.value)} ${r.quantity.unit === 'm2' ? 'm²' : r.quantity.unit} · ${r.quantity.basis}`
-                        : 'Not established'}
-                      <p>{r.reason}</p>
-                      {inspectFeatures && source === 'pdf' && r.quantity?.features.length ? (
-                        <a
-                          href="#qc-3d-measurement"
-                          className="underline"
-                          onClick={() => inspectFeatures(r.quantity!.features)}
-                        >
-                          Inspect measured features in 3D
-                        </a>
-                      ) : null}
-                    </td>
-                    <td>
-                      {r.applicability === 'applicable'
-                        ? 'Included in scope'
-                        : r.applicability === 'excluded'
-                          ? 'Excluded'
-                          : 'Review scope'}
-                      {r.decision && <p>{r.decision.reason}</p>}
-                      <QcButton
-                        disabled={busy}
-                        onClick={() => {
-                          setEdit(r);
-                          setApplicability(r.applicability);
-                          setReason(r.decision?.reason ?? '');
-                        }}
-                      >
-                        Review
-                      </QcButton>
-                    </td>
-                  </tr>
+            {!!state.roofScopeHistory?.length && (
+              <details>
+                <summary>Scope decision log ({state.roofScopeHistory.length})</summary>
+                {[...state.roofScopeHistory].reverse().map((d, i) => (
+                  <p key={i}>
+                    {d.requirement} · {d.applicability} · {d.reason} ·{' '}
+                    {new Date(d.at).toLocaleString()}
+                  </p>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </details>
+            )}
+          </CollapsibleSection>
           {edit && (
             <section className="qc-owner-card">
               <h3>Review {edit.label}</h3>

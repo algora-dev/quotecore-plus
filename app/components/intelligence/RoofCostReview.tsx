@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { QcButton, QcLinkButton } from '../ui/v2/QcButton';
+import { CollapsibleSection } from './CollapsibleSection';
 import type {
   CostSelection,
   CostPreview,
@@ -21,6 +22,7 @@ export type HandoffResult = {
   href: string;
   count: number;
   unresolved: number;
+  committed?: boolean;
   commercialAuthorized: false;
 };
 export type CostCommand = (
@@ -94,184 +96,228 @@ export function RoofCostReview({
       ? preview
       : null;
   return (
-    <section className="qc-owner-card" aria-label="Conditional native cost review">
-      <h3>Conditional native cost review</h3>
-      <p>
-        Select current components for included scope. This uses candidate gross sloping areas and
-        physical ridge/hip/valley lengths, not verified takeoff or purchase schedules. Native scalar
-        material and measured-quantity labour rates only; no customer quote or orders.
-      </p>
-      {saved && (
-        <>
-          <p role="status">
-            {saved.revokedAt
-              ? 'Previous review revoked'
-              : saved.jobRevision + 1 === revision && saved.sourceFingerprint === sourceFingerprint
-                ? 'Candidate review recorded; recheck current library before use'
-                : 'Previous review is historical / job changed'}
-            . Reviewed {saved.at} against job revision {saved.jobRevision}. No commercial authority.
+    <section className="qc-owner-card" aria-label="Pricing and quote handoff">
+      <div className="qc-owner-line">
+        <div>
+          <h3>Pricing &amp; quote handoff</h3>
+          <p>
+            Match your measured roof items to your pricing library, review totals, then open as an
+            editable draft in Job Space.
           </p>
-          {!saved.revokedAt && (
-            <QcButton
-              disabled={busy}
-              onClick={() =>
-                run('Revoking candidate review…', async () => {
-                  await command('roof-cost-revoke', { approved: true });
-                  setOptions(null);
-                  setSelected({});
-                  setPreview(null);
-                  setConfirmed(false);
-                  resetMethod();
-                  setRevokeId('');
-                })
-              }
-            >
-              Revoke recorded review
-            </QcButton>
-          )}
-        </>
-      )}
+        </div>
+        {saved && !saved.revokedAt && (
+          <QcButton
+            disabled={busy}
+            onClick={() =>
+              run('Clearing saved pricing review…', async () => {
+                await command('roof-cost-revoke', { approved: true });
+                setOptions(null);
+                setSelected({});
+                setPreview(null);
+                setConfirmed(false);
+                resetMethod();
+                setRevokeId('');
+              })
+            }
+          >
+            Reset pricing review
+          </QcButton>
+        )}
+      </div>
       {handoffEnabled &&
         saved &&
         !saved.revokedAt &&
         saved.jobRevision + 1 === revision &&
         saved.sourceFingerprint === sourceFingerprint && (
-          <section className="qc-owner-card" aria-label="Continue in native quote">
-            <h4>Continue in the quote builder</h4>
-            <p>
-              Transfer reviewed physical quantities and chosen components to an empty metric roofing
-              draft. You will review the import, current pricing and remaining scope in QuoteCore+
-              before adding anything to the quote.
-            </p>
-            <div className="qc-owner-actions">
+          <div className="qc-intel-handoff-hero" aria-label="Open in Job Space">
+            <div className="qc-owner-line" style={{ borderBottom: 0, paddingBottom: 0 }}>
+              <div>
+                <h4>Ready for Job Space</h4>
+                <p>
+                  Create a real draft quote (metric or imperial) with your reviewed items loaded and
+                  editable in Quote Builder.
+                </p>
+              </div>
               <QcButton
                 variant="primary"
                 disabled={busy}
                 onClick={() =>
-                  run('Checking saved review and eligible native drafts…', async () => {
-                    setTransfer(null);
-                    setDestination('');
-                    setTransferConfirmed(false);
-                    setHandoff(null);
-                    const result = await command('roof-cost-handoff-options', {});
-                    if (!result.handoffOptions) throw Error('Current handoff unavailable');
-                    setTransfer(result.handoffOptions);
-                    if (result.handoffOptions.destinations.length === 1)
-                      setDestination(result.handoffOptions.destinations[0].id);
+                  run('Creating your draft quote and opening Job Space…', async () => {
+                    const result = await command('roof-cost-quick-draft', {});
+                    if (!result.handoff) throw Error('Could not create draft quote');
+                    setHandoff(result.handoff);
+                    router.push(result.handoff.href);
                   })
                 }
               >
-                Continue to native draft
+                Create Draft &amp; Open in Job Space →
               </QcButton>
-              <QcLinkButton
-                href={`/${workspaceSlug}/quotes/new`}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Create an empty test draft
-              </QcLinkButton>
             </div>
-            {transfer && (
-              <>
-                <p>
-                  {transfer.preview.lines.length} candidate lines ·{' '}
-                  {transfer.preview.unresolved.length} unpriced or unresolved requirements. Only
-                  selected physical measurements will transfer.
-                </p>
-                {transfer.preview.unresolved.length > 0 && (
-                  <details>
-                    <summary>Remaining scope to review</summary>
-                    {transfer.preview.unresolved.map((r) => (
-                      <p key={r.id}>
-                        {r.label} — {r.applicability}
-                      </p>
-                    ))}
-                  </details>
-                )}
-                <label>
-                  Choose your empty native test draft
-                  <select
-                    className="qc-owner-input"
-                    value={destination}
-                    disabled={busy || !!handoff}
-                    onChange={(e) => {
-                      setDestination(e.target.value);
-                      setTransferConfirmed(false);
-                    }}
-                  >
-                    <option value="">Select a draft</option>
-                    {transfer.destinations.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {!transfer.destinations.length && (
-                  <p>
-                    Create a manual metric roofing draft in this workspace, then refresh the choices
-                    above. It must use the reviewed currency and default collection.
-                  </p>
-                )}
-                <label className="qc-owner-check">
-                  <input
-                    type="checkbox"
-                    checked={transferConfirmed}
-                    disabled={busy || !!handoff}
-                    onChange={(e) => setTransferConfirmed(e.target.checked)}
-                  />{' '}
-                  I reviewed these candidate measurements and will resolve missing scope, current
-                  prices and quantity accuracy in the native builder. This is not approval to send a
-                  quote.
-                </label>
+            {handoff && (
+              <div className="qc-owner-actions">
+                <span className="qc-intel-pill" data-tone="success">
+                  {handoff.committed
+                    ? `${handoff.count} item(s) added to draft quote`
+                    : `${handoff.count} item(s) staged for review`}
+                </span>
+                <QcLinkButton variant="primary" href={handoff.href}>
+                  {handoff.committed ? 'Open in Job Space →' : 'Open measurement review →'}
+                </QcLinkButton>
+              </div>
+            )}
+            <CollapsibleSection
+              title="Attach to an existing empty draft instead"
+              subtitle="Optional — use if you already created a blank draft quote manually"
+              badge="Advanced"
+            >
+              <div className="qc-owner-actions">
                 <QcButton
-                  variant="primary"
-                  disabled={busy || !destination || !transferConfirmed || !!handoff}
+                  disabled={busy}
                   onClick={() =>
-                    run('Preparing native measurement import…', async () => {
-                      const result = await command('roof-cost-handoff', {
-                        quoteId: destination,
-                        fingerprint: transfer.preview.fingerprint,
-                        approved: true,
-                      });
-                      if (!result.handoff || result.handoff.commercialAuthorized !== false)
-                        throw Error('Native import not verified');
-                      setHandoff(result.handoff);
-                      router.push(result.handoff.href);
+                    run('Loading eligible empty drafts…', async () => {
+                      setTransfer(null);
+                      setDestination('');
+                      setTransferConfirmed(false);
+                      setHandoff(null);
+                      const result = await command('roof-cost-handoff-options', {});
+                      if (!result.handoffOptions) throw Error('Current handoff unavailable');
+                      setTransfer(result.handoffOptions);
+                      if (result.handoffOptions.destinations.length === 1)
+                        setDestination(result.handoffOptions.destinations[0].id);
                     })
                   }
                 >
-                  Prepare and open quote review
+                  Load existing empty drafts
                 </QcButton>
-              </>
-            )}
-            {handoff && (
-              <>
-                <p role="status">
-                  {handoff.count} candidate lines staged. No quote components were added.
-                </p>
-                <QcLinkButton variant="primary" href={handoff.href}>
-                  Open native measurement review
+                <QcLinkButton
+                  href={`/${workspaceSlug}/quotes/new`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  New empty draft (new tab)
                 </QcLinkButton>
-              </>
-            )}
-          </section>
+              </div>
+              {transfer && (
+                <>
+                  <p>
+                    {transfer.preview.lines.length} priced line(s) ready to transfer
+                    {transfer.preview.unresolved.length > 0
+                      ? ` · ${transfer.preview.unresolved.length} optional note(s) to finish in Job Space`
+                      : ''}
+                    .
+                  </p>
+                  {transfer.preview.unresolved.length > 0 && (
+                    <details>
+                      <summary>
+                        Optional items to finish in Job Space ({transfer.preview.unresolved.length})
+                      </summary>
+                      {transfer.preview.unresolved.map((r) => (
+                        <p key={r.id}>
+                          {r.label} — {r.applicability}
+                        </p>
+                      ))}
+                    </details>
+                  )}
+                  <label>
+                    Choose an empty roofing draft
+                    <select
+                      className="qc-owner-input"
+                      value={destination}
+                      disabled={busy || !!handoff}
+                      onChange={(e) => {
+                        setDestination(e.target.value);
+                        setTransferConfirmed(false);
+                      }}
+                    >
+                      <option value="">Select a draft</option>
+                      {transfer.destinations.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {!transfer.destinations.length && (
+                    <p>
+                      No empty drafts found—use &ldquo;Create Draft &amp; Open in Job Space&rdquo;
+                      above to create one automatically.
+                    </p>
+                  )}
+                  <label className="qc-owner-check">
+                    <input
+                      type="checkbox"
+                      checked={transferConfirmed}
+                      disabled={busy || !!handoff}
+                      onChange={(e) => setTransferConfirmed(e.target.checked)}
+                    />{' '}
+                    I will confirm quantities and pricing inside Job Space before sending.
+                  </label>
+                  <QcButton
+                    variant="primary"
+                    disabled={busy || !destination || !transferConfirmed || !!handoff}
+                    onClick={() =>
+                      run('Staging items into selected draft…', async () => {
+                        const result = await command('roof-cost-handoff', {
+                          quoteId: destination,
+                          fingerprint: transfer.preview.fingerprint,
+                          approved: true,
+                        });
+                        if (!result.handoff || result.handoff.commercialAuthorized !== false)
+                          throw Error('Native import not verified');
+                        setHandoff(result.handoff);
+                        router.push(result.handoff.href);
+                      })
+                    }
+                  >
+                    Stage into selected draft
+                  </QcButton>
+                </>
+              )}
+            </CollapsibleSection>
+          </div>
         )}
+      {saved && (
+        <p role="status">
+          <span
+            className="qc-intel-pill"
+            data-tone={
+              saved.revokedAt
+                ? 'neutral'
+                : saved.jobRevision + 1 === revision &&
+                    saved.sourceFingerprint === sourceFingerprint
+                  ? 'success'
+                  : 'warning'
+            }
+          >
+            {saved.revokedAt
+              ? 'Previous pricing reset'
+              : saved.jobRevision + 1 === revision && saved.sourceFingerprint === sourceFingerprint
+                ? 'Pricing review saved'
+                : 'Job changed since last pricing review'}
+          </span>{' '}
+          <small>Updated {new Date(saved.at).toLocaleString()}</small>
+        </p>
+      )}
       {!!history?.length && (
-        <details>
-          <summary>Previous candidate review receipts ({history.length})</summary>
+        <CollapsibleSection
+          title={`Previous pricing receipts (${history.length})`}
+          subtitle="Audit history of earlier pricing snapshots"
+        >
           {[...history].reverse().map((r, i) => (
             <p key={i}>
-              {r.at} · revision {r.jobRevision} · {r.source} ·{' '}
-              {r.revokedAt ? 'Revoked' : 'Superseded'} · {r.fingerprint}
+              {new Date(r.at).toLocaleString()} · rev {r.jobRevision} · {r.source} ·{' '}
+              {r.revokedAt ? 'Reset' : 'Superseded'}
             </p>
           ))}
-        </details>
+        </CollapsibleSection>
       )}
       <QcButton
+        variant={
+          saved && !saved.revokedAt && saved.jobRevision + 1 === revision ? 'ghost' : 'primary'
+        }
         disabled={busy}
         onClick={() =>
-          run('Loading current native component choices…', async () => {
+          run('Loading your pricing library matches…', async () => {
             setOptions(null);
             setSelected({});
             setPreview(null);
@@ -285,26 +331,25 @@ export function RoofCostReview({
           })
         }
       >
-        {current ? 'Refresh component choices' : 'Prepare component choices'}
+        {current ? 'Refresh pricing choices' : 'Match products & calculate pricing'}
       </QcButton>
       {current && (
         <>
           {current.suggestions.length > 0 && (
             <p role="status">
-              {current.suggestions.length} candidate component choice(s) prepared from current
-              company mappings or unambiguous library matches. Change any choice below; check
-              applicability and confirm any zero rates before reviewing costs.
+              <span className="qc-intel-pill" data-tone="accent">
+                {current.suggestions.length} product match(es) pre-selected
+              </span>{' '}
+              Adjust any component below, then preview and save to open in Job Space.
             </p>
           )}
           {current.methods !== undefined && (
-            <section className="qc-owner-card" aria-label="Approved company estimating methods">
-              <h4>Approved company estimating methods</h4>
-              <p>
-                Reusable component mappings only. No automatic scope, zero-rate or quantity
-                approval. Library revisions must match; confirm applicability on each job. Company
-                rules contain only the approved method and source identifiers, not rates.
-              </p>
-              {!current.methods.length && <p>No active company methods.</p>}
+            <CollapsibleSection
+              title="Saved company estimating methods"
+              subtitle="Reusable product mappings approved from earlier jobs"
+              badge={`${current.methods.length} saved`}
+            >
+              {!current.methods.length && <p>No saved company methods yet.</p>}
               {current.methods.map((m) => {
                 const r = current.requirements.find((r) => r.id === m.settings.requirement),
                   item = r?.items.find(
@@ -386,7 +431,7 @@ export function RoofCostReview({
                   </div>
                 );
               })}
-            </section>
+            </CollapsibleSection>
           )}
           <p>
             Library: {current.collection} · {current.currency}. Review product applicability,

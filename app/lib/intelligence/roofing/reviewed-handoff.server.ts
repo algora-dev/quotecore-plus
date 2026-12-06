@@ -1,5 +1,6 @@
 import 'server-only';
 import { assertComponentCompatibleWithQuote } from '@/app/lib/trades/assertCompatible';
+import { createQuoteAtomic } from '@/app/lib/billing/quote-creation';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { scopedImportContext } from '../../measurements-import/storage.server';
 import { measurementLineSchema } from '../../measurements-import/domain';
@@ -13,6 +14,7 @@ import type { supportTrace } from '../owner-pilot/diagnostics';
 const columns =
   'id,company_id,created_by_user_id,status,entry_mode,measurement_system,trade,currency,component_collection_id,customer_name,job_name,acceptance_token,accepted_at,withdrawn_at,declined_at';
 type Draft = Record<string, unknown>;
+const ALLOWED_SYSTEMS = ['metric', 'imperial_ft', 'imperial_rs'] as const;
 function eligible(q: Draft, p: CostPreview, access: Access) {
   return (
     typeof q.id === 'string' &&
@@ -21,7 +23,7 @@ function eligible(q: Draft, p: CostPreview, access: Access) {
     q.created_by_user_id === access.userId &&
     q.status === 'draft' &&
     q.entry_mode === 'manual' &&
-    q.measurement_system === 'metric' &&
+    ALLOWED_SYSTEMS.includes(q.measurement_system as (typeof ALLOWED_SYSTEMS)[number]) &&
     q.trade === 'roofing' &&
     q.currency === p.currency &&
     (q.component_collection_id === p.collectionId || q.component_collection_id === null) &&
@@ -69,7 +71,7 @@ export async function handoffDestinations(access: Access, p: CostPreview) {
     .eq('created_by_user_id', access.userId)
     .eq('status', 'draft')
     .eq('entry_mode', 'manual')
-    .eq('measurement_system', 'metric')
+    .in('measurement_system', [...ALLOWED_SYSTEMS])
     .eq('trade', 'roofing')
     .eq('currency', p.currency)
     .order('created_at', { ascending: false })
@@ -402,4 +404,95 @@ export async function confirmReviewedHandoff(
   );
   trace?.log('readback', 'ok');
   return verified;
+}
+
+/**
+ * 1-click Job Space draft creation (Sprint 3):
+ * Creates a real QuoteCore+ draft quote (metric or imperial per company settings),
+ * stages the reviewed Intelligence lines, and atomically commits them into
+ * quote_components so the user lands directly in Job Space Quote Builder.
+ * Falls back cleanly to the native measurement review URL if auto-commit holds.
+ */
+export async function createAndOpenReviewedDraft(
+  access: Access,
+  p: CostPreview,
+  jobTitle: string,
+  lib: CostLibrary,
+  rules: unknown[],
+  check: () => Promise<void>,
+  trace?: ReturnType<typeof supportTrace>,
+) {
+  await check();
+  const { admin } = await context(access);
+  const { data: companyRow } = await admin
+    .from('companies')
+    .select('default_measurement_system, default_tax_rate')
+    .eq('id', access.companyId)
+    .maybeSingle();
+
+  const rawSystem =
+    (companyRow as { default_measurement_system?: string | null } | null)
+      ?.default_measurement_system ?? 'metric';
+  const measurementSystem: (typeof ALLOWED_SYSTEMS)[number] = ALLOWED_SYSTEMS.includes(
+    rawSystem as (typeof ALLOWED_SYSTEMS)[number],
+  )
+    ? (rawSystem as (typeof ALLOWED_SYSTEMS)[number])
+    : 'metric';
+  const taxRate = Number(
+    (companyRow as { default_tax_rate?: number | null } | null)?.default_tax_rate ?? 0,
+  );
+  const safeTitle = (jobTitle || 'Intelligence Estimate').trim().slice(0, 120);
+
+  const quoteId = await createQuoteAtomic(access.companyId, access.userId, {
+    customerName: safeTitle,
+    jobName: safeTitle,
+    trade: 'roofing',
+    entryMode: 'manual',
+    measurementSystem,
+    currency: p.currency,
+    taxRate: Number.isFinite(taxRate) ? taxRate : 0,
+    componentCollectionId: p.collectionId,
+  });
+
+  const staged = await stageReviewedHandoff(access, p, quoteId, check, trace);
+
+  try {
+    const { data: lineRows, error: linesErr } = await admin
+      .from('quote_measurement_import_lines')
+      .select('id')
+      .eq('import_id', staged.importId)
+      .eq('company_id', access.companyId)
+      .eq('user_id', access.userId)
+      .order('source_index');
+
+    if (!linesErr && lineRows && lineRows.length > 0) {
+      for (const l of lineRows) {
+        const sel = await admin.rpc('qc_change_reviewed_roof_import', {
+          c: access.companyId,
+          u: access.userId,
+          i: staged.importId,
+          l: l.id,
+          new_status: 'selected',
+        });
+        if (sel.error) throw Error(sel.error.message);
+      }
+      await confirmReviewedHandoff(access, p, quoteId, staged.importId, lib, rules, check, trace);
+      return {
+        quoteId,
+        importId: staged.importId,
+        href: `/${access.workspaceSlug}/quotes/${quoteId}/build`,
+        count: staged.count,
+        unresolved: staged.unresolved,
+        committed: true as const,
+        commercialAuthorized: false as const,
+      };
+    }
+  } catch (err) {
+    trace?.log('quick-draft-commit-fallback', 'error', err);
+  }
+
+  return {
+    ...staged,
+    committed: false as const,
+  };
 }

@@ -79,6 +79,7 @@ import {
   handoffDestinations,
   stageReviewedHandoff,
   confirmReviewedHandoff,
+  createAndOpenReviewedDraft,
 } from '../roofing/reviewed-handoff.server';
 import { isRoofMethod } from '../roofing/company-methods';
 import { requestAccess, freshAccess } from '../../smart-assistant/v2/runtime.server';
@@ -1218,7 +1219,8 @@ export async function execute(
     if (
       action === 'roof-cost-handoff-options' ||
       action === 'roof-cost-handoff' ||
-      action === 'roof-cost-handoff-confirm'
+      action === 'roof-cost-handoff-confirm' ||
+      action === 'roof-cost-quick-draft'
     ) {
       const checkHandoff = async () => {
         await check();
@@ -1281,6 +1283,40 @@ export async function execute(
         };
       }
       const preview = await reviewed();
+      if (action === 'roof-cost-quick-draft') {
+        const readRuleSnapshot = async () => {
+          const { data, error } = await a.db
+            .from(rules)
+            .select('id,user_id,record,revoked_at')
+            .eq('company_id', a.company)
+            .order('id')
+            .limit(301);
+          if (error || !data || data.length > 300)
+            throw Error('Company knowledge changed or unavailable');
+          return data;
+        };
+        const ruleSnapshot = await readRuleSnapshot();
+        const libSnapshot = await ports.readLibrary();
+        const checkCurrent = async () => {
+          if (
+            (await reviewed()).fingerprint !== preview.fingerprint ||
+            canonicalJson(await readRuleSnapshot()) !== canonicalJson(ruleSnapshot)
+          ) {
+            throw Error('Reviewed candidate changed. Refresh and try again.');
+          }
+        };
+        return {
+          handoff: await createAndOpenReviewedDraft(
+            access,
+            preview,
+            s.title,
+            libSnapshot,
+            ruleSnapshot,
+            checkCurrent,
+            trace,
+          ),
+        };
+      }
       if (action === 'roof-cost-handoff-options') {
         if (Object.keys(command).length !== 3) throw Error('Invalid handoff request');
         const destinations = await handoffDestinations(access, preview);

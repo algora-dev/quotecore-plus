@@ -31,6 +31,10 @@ import type { CostPreview, costOptions } from '@/app/lib/intelligence/roofing/na
 import type { CanonicalRoof } from '@/app/lib/intelligence/roofing/canonical-review';
 import type { RequirementRow } from '@/app/lib/intelligence/roofing/requirements';
 import { PdfGeometryEvidence } from './PdfGeometryEvidence';
+import { CollapsibleSection } from './CollapsibleSection';
+import { IntelligenceDashboard } from './IntelligenceDashboard';
+import { IntelligenceDropzone } from './IntelligenceDropzone';
+import { IntelligenceLoadingOverlay } from './IntelligenceLoadingOverlay';
 type Row = { id: string; revision: number; state: State; updated_at: string };
 type Report = ReturnType<typeof report>;
 type Rule = { record: MemoryRecord; revokedAt: string | null };
@@ -346,11 +350,16 @@ export function OwnerIntelligence({
   }
   return (
     <div className="qc-owner" data-qc-ui="v2">
+      <IntelligenceLoadingOverlay message={busy} />
       <header className="qc-owner-head">
         <div>
-          <p className="qc-owner-kicker">Isolated test workspace</p>
-          <h1>Intelligence</h1>
-          <p>Upload drawings, review candidate takeoffs and teach your estimating rules.</p>
+          <p className="qc-owner-kicker">QuoteCore+ Intelligence</p>
+          <h1>{row ? (state?.title ?? 'Intelligence job') : 'Intelligence Dashboard'}</h1>
+          <p>
+            {row
+              ? 'Review measurements & pricing, then open directly as an editable draft in Job Space.'
+              : 'Upload drawings, review extracted takeoffs, and teach Intelligence how your business quotes.'}
+          </p>
         </div>
         <div className="qc-owner-actions">
           <QcButton
@@ -361,7 +370,7 @@ export function OwnerIntelligence({
               setError('');
             }}
           >
-            Estimate a job
+            Dashboard
           </QcButton>
           <QcButton
             variant={tab === 'teach' ? 'primary' : 'ghost'}
@@ -383,18 +392,13 @@ export function OwnerIntelligence({
               setError('');
             }}
           >
-            Improve my business
+            Business profile (BIP)
           </QcButton>
         </div>
       </header>
       {error && (
         <div className="qc-owner-warning" role="alert">
           {error}
-        </div>
-      )}
-      {busy && (
-        <div role="status" className="qc-owner-progress">
-          {busy}
         </div>
       )}
       {tab !== 'jobs' ? (
@@ -527,91 +531,44 @@ export function OwnerIntelligence({
       ) : (
         <>
           {!row ? (
-            <section className="qc-owner-card">
-              <div className="qc-owner-line">
-                <div>
-                  <h2>Your Intelligence jobs</h2>
-                  <p>Saved test jobs are separate from commercial quotes.</p>
-                </div>
-                <QcButton variant="primary" disabled={!!busy} onClick={() => setNewJob(true)}>
-                  New estimate
-                </QcButton>
-              </div>
-              {newJob && (
-                <form
-                  className="qc-owner-form"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    run('Creating test job…', async () => {
-                      if (!createId.current) createId.current = crypto.randomUUID();
-                      const r = await request({
-                        action: 'create',
-                        id: createId.current,
-                        title,
-                        scope,
-                      });
-                      if (!r.job) throw Error('Job not created');
-                      createId.current = '';
-                      await load(r.job.id, true);
-                    });
-                  }}
-                >
-                  <label>
-                    Job name
-                    <input
-                      required
-                      maxLength={120}
-                      className={input}
-                      value={title}
-                      onChange={(e) => setTitle(e.target.value)}
-                      placeholder="Lot 7"
-                    />
-                  </label>
-                  <label>
-                    What would you like measured?
-                    <textarea
-                      required
-                      maxLength={4000}
-                      className={input}
-                      rows={3}
-                      value={scope}
-                      onChange={(e) => setScope(e.target.value)}
-                    />
-                  </label>
-                  <QcButton type="submit" variant="primary" disabled={!!busy}>
-                    Create job
-                  </QcButton>
-                </form>
-              )}
-              {jobs.map((j) => (
-                <article className="qc-owner-line" key={j.id}>
-                  <div>
-                    <strong>{j.state.title}</strong>
-                    <p>
-                      {j.state.structured?.reviewedAt
-                        ? 'Model review recorded'
-                        : j.state.structured?.document?.faces.length
-                          ? 'Model faces extracted'
-                          : j.state.structured
-                            ? 'Model uploaded'
-                            : j.state.reviewedAt
-                              ? 'Review recorded'
-                              : j.state.plan
-                                ? 'Plan ready'
-                                : j.state.source
-                                  ? 'Drawing uploaded'
-                                  : 'Awaiting drawing'}
-                    </p>
-                  </div>
-                  <QcButton
-                    disabled={!!busy}
-                    onClick={() => run('Opening job…', () => load(j.id, true).then(() => {}))}
-                  >
-                    Open
-                  </QcButton>
-                </article>
-              ))}
-            </section>
+            <IntelligenceDashboard
+              workspaceSlug={workspaceSlug}
+              jobs={jobs}
+              busy={!!busy}
+              newJobOpen={newJob}
+              onToggleNewJob={setNewJob}
+              title={title}
+              scope={scope}
+              onTitleChange={setTitle}
+              onScopeChange={setScope}
+              onCreateJob={() =>
+                run('Creating Intelligence job…', async () => {
+                  if (!createId.current) createId.current = crypto.randomUUID();
+                  const r = await request({
+                    action: 'create',
+                    id: createId.current,
+                    title,
+                    scope,
+                  });
+                  if (!r.job) throw Error('Job not created');
+                  createId.current = '';
+                  setNewJob(false);
+                  await load(r.job.id, true);
+                })
+              }
+              onOpenJob={(id) => run('Opening job…', () => load(id, true).then(() => {}))}
+              onRefresh={() => run('Refreshing Intelligence jobs…', () => list())}
+              onOpenKnowledge={() => {
+                setTab('teach');
+                run('Loading company knowledge…', async () =>
+                  setRules((await request({ action: 'rules' })).rules ?? []),
+                );
+              }}
+              onOpenBip={() => {
+                setTab('improve');
+                setError('');
+              }}
+            />
           ) : (
             state && (
               <>
@@ -621,19 +578,50 @@ export function OwnerIntelligence({
                       <h2>{state.title}</h2>
                       <p>{state.scope}</p>
                     </div>
-                    <QcButton
-                      disabled={!!busy}
-                      onClick={() =>
-                        run('Loading saved jobs…', async () => {
-                          setRow(null);
-                          setPreview('');
-                          setNewJob(false);
-                          await list();
-                        })
-                      }
-                    >
-                      All jobs
-                    </QcButton>
+                    <div className="qc-owner-actions">
+                      {state.source && state.source.kind !== 'image' && (
+                        <QcButton
+                          disabled={!!busy}
+                          onClick={() =>
+                            run('Opening original PDF…', async () => {
+                              const link = await request({
+                                action: 'open',
+                                id: row.id,
+                                kind: 'pdf',
+                              });
+                              if (link.url) {
+                                const a = document.createElement('a');
+                                a.href = link.url;
+                                a.target = '_blank';
+                                a.rel = 'noopener noreferrer';
+                                a.click();
+                              }
+                            })
+                          }
+                        >
+                          View original PDF
+                        </QcButton>
+                      )}
+                      <QcButton
+                        disabled={!!busy}
+                        onClick={() => run('Refreshing job…', () => load(row.id).then(() => {}))}
+                      >
+                        Refresh
+                      </QcButton>
+                      <QcButton
+                        disabled={!!busy}
+                        onClick={() =>
+                          run('Returning to dashboard…', async () => {
+                            setRow(null);
+                            setPreview('');
+                            setNewJob(false);
+                            await list();
+                          })
+                        }
+                      >
+                        ← All jobs
+                      </QcButton>
+                    </div>
                   </div>
                   <ol className="qc-owner-steps">
                     <li data-done={!!(state.source || state.structured)}>1 · Drawings</li>
@@ -646,9 +634,8 @@ export function OwnerIntelligence({
                         )
                       }
                     >
-                      2 · Candidate measurements
+                      2 · Measurements
                     </li>
-                    <li data-done={!!state.roofScopeHistory?.length}>3 · Review scope</li>
                     <li
                       data-done={
                         !!state.roofCostReview &&
@@ -656,27 +643,10 @@ export function OwnerIntelligence({
                         state.roofCostReview.jobRevision + 1 === row.revision
                       }
                     >
-                      4 · Review costs
+                      3 · Scope &amp; Pricing
                     </li>
-                    <li>5 · Native draft review</li>
+                    <li>4 · Open in Job Space</li>
                   </ol>
-                  <p>
-                    Next:{' '}
-                    {!(state.source || state.structured)
-                      ? 'upload a drawing below.'
-                      : !(
-                            state.pdfEvidence?.selection ||
-                            state.structured?.document ||
-                            state.calibration
-                          )
-                        ? 'select the plan and measure using native PDF or CAD tools below.'
-                        : !state.roofCostReview ||
-                            state.roofCostReview.revokedAt ||
-                            state.roofCostReview.jobRevision + 1 !== row.revision
-                          ? 'review roofing requirements and calculate candidate costs below.'
-                          : 'open Roofing requirements to continue the saved review into a native draft.'}{' '}
-                    AI scans are optional; review original evidence before approving scope.
-                  </p>
                   <div className="qc-owner-actions">
                     <a
                       className="qc-button"
@@ -694,157 +664,68 @@ export function OwnerIntelligence({
                       {state.pdfEvidence?.selection ||
                       state.structured?.document ||
                       state.calibration
-                        ? 'Go to roofing review'
-                        : 'Go to drawings'}
+                        ? 'Jump to Scope & Pricing ↓'
+                        : 'Upload Drawings ↓'}
                     </a>
-                  </div>
-                  <div className="qc-owner-actions">
-                    <QcButton
-                      disabled={!!busy}
-                      onClick={() => run('Refreshing…', () => load(row.id).then(() => {}))}
-                    >
-                      Refresh saved progress
-                    </QcButton>
-                    {state.source && state.source.kind !== 'image' && (
-                      <QcButton
-                        disabled={!!busy}
-                        onClick={() =>
-                          run('Opening original…', async () => {
-                            const link = await request({ action: 'open', id: row.id, kind: 'pdf' });
-                            if (link.url) {
-                              const a = document.createElement('a');
-                              a.href = link.url;
-                              a.target = '_blank';
-                              a.rel = 'noopener noreferrer';
-                              a.click();
-                            }
-                          })
-                        }
-                      >
-                        Open original PDF
-                      </QcButton>
-                    )}
+                    <small>
+                      {!(state.source || state.structured)
+                        ? 'Next: drag & drop your PDF or plan image below.'
+                        : !(
+                              state.pdfEvidence?.selection ||
+                              state.structured?.document ||
+                              state.calibration
+                            )
+                          ? 'Next: confirm your roof plan page and measurements.'
+                          : !state.roofCostReview ||
+                              state.roofCostReview.revokedAt ||
+                              state.roofCostReview.jobRevision + 1 !== row.revision
+                            ? 'Next: confirm measured items and match pricing below.'
+                            : 'Ready: click "Create Draft & Open in Job Space" below.'}
+                    </small>
                   </div>
                 </section>
-                {scanRoutingEnabled && (
-                  <section className="qc-owner-card">
-                    <h2>Quick job verification</h2>
-                    <p>
-                      Review only the current source. Candidate geometry does not certify scope or
-                      accuracy. Product and price review uses existing native requirements and cost
-                      gates.
-                    </p>
-                    <div className="qc-owner-grid">
-                      <div>
-                        <strong>1. Plan and scale</strong>
-                        <p>
-                          {state.pdfEvidence?.document.topology
-                            ? 'Native plan candidate'
-                            : state.plan
-                              ? 'Image plan candidate'
-                              : 'Drawing needed'}
-                        </p>
-                        <a
-                          className="underline"
-                          href={
-                            state.pdfEvidence?.document.topology
-                              ? '#qc-native-plan'
-                              : state.plan
-                                ? '#qc-image-plan'
-                                : '#qc-drawing'
-                          }
-                        >
-                          Check drawing and scale
-                        </a>
-                      </div>
-                      <div>
-                        <strong>2. 3D model</strong>
-                        <p>Inspect roof coverage, missing sections and levels.</p>
-                        <a
-                          className="underline"
-                          href={
-                            state.pdfEvidence?.document.topology
-                              ? '#qc-native-3d'
-                              : state.plan
-                                ? '#qc-image-3d'
-                                : '#qc-drawing'
-                          }
-                        >
-                          Inspect reconstructed roof
-                        </a>
-                      </div>
-                      <div>
-                        <strong>3. Components and quantities</strong>
-                        <p>One current native source at a time.</p>
-                        <a className="underline" href="#qc-roof-review">
-                          Check roofing requirements
-                        </a>
-                      </div>
-                      <div>
-                        <strong>4. Products and pricing</strong>
-                        <p>
-                          {state.pdfEvidence?.selection || state.structured?.source.format === 'dxf'
-                            ? 'Review available company matches and authorized candidate costs.'
-                            : 'Image-only quantities and unresolved measurements may not qualify for native pricing.'}
-                        </p>
-                        <a className="underline" href="#qc-roof-review">
-                          Check products and prices
-                        </a>
-                      </div>
-                    </div>
-                  </section>
-                )}
                 <section className="qc-owner-card" id="qc-drawing">
-                  <h2>1. Upload your drawings</h2>
+                  <h2>1. Drawings &amp; plan</h2>
                   {state.source ? (
-                    <p>
-                      <strong>{state.source.name}</strong> ·{' '}
-                      {(state.source.bytes / 1048576).toFixed(1)} MB ·{' '}
-                      {state.source.kind === 'image'
-                        ? 'retained calibrated PNG source'
-                        : 'original retained'}
-                    </p>
+                    <div className="qc-owner-line" style={{ borderBottom: 0, paddingBottom: 0 }}>
+                      <div>
+                        <strong>{state.source.name}</strong>
+                        <p>
+                          {(state.source.bytes / 1048576).toFixed(1)} MB ·{' '}
+                          {state.source.kind === 'image'
+                            ? 'Plan image saved'
+                            : state.plan
+                              ? `PDF saved · Page ${state.plan.page} selected`
+                              : 'PDF saved'}
+                        </p>
+                      </div>
+                      <span className="qc-intel-pill" data-tone="success">
+                        Uploaded
+                      </span>
+                    </div>
                   ) : (
-                    <>
-                      <label className="qc-owner-upload">
-                        Select original PDF (up to 50 MB)
-                        <input
-                          type="file"
-                          accept="application/pdf,.pdf"
-                          disabled={!!busy}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            e.target.value = '';
-                            if (f) run('Uploading private PDF…', () => upload(row, 'pdf', f));
-                          }}
-                        />
-                      </label>
+                    <div className="qc-owner-grid">
+                      <IntelligenceDropzone
+                        label="Upload PDF drawings"
+                        hint="Architectural plan sets or roof plans (PDF up to 50 MB)"
+                        accept="application/pdf,.pdf"
+                        disabled={!!busy}
+                        onFile={(f) => run('Uploading PDF drawings…', () => upload(row, 'pdf', f))}
+                      />
                       {scanRoutingEnabled && (
-                        <>
-                          <label className="qc-owner-upload">
-                            Or select a PNG / JPEG plan (up to 12 MB)
-                            <input
-                              type="file"
-                              accept="image/png,image/jpeg,.png,.jpg,.jpeg"
-                              disabled={!!busy}
-                              onChange={(e) => {
-                                const f = e.target.files?.[0];
-                                e.target.value = '';
-                                if (f)
-                                  run('Preparing private plan image…', async () =>
-                                    upload(row, 'image', await scanIntakeImage(f), 1),
-                                  );
-                              }}
-                            />
-                          </label>
-                          <p>
-                            PNG is retained unchanged; JPEG is converted to a PNG for the existing
-                            image workflow. Keep your original JPEG separately. No AI is called on
-                            upload.
-                          </p>
-                        </>
+                        <IntelligenceDropzone
+                          label="Or upload a plan image"
+                          hint="PNG or JPEG screenshot / photo (up to 12 MB)"
+                          accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+                          disabled={!!busy}
+                          onFile={(f) =>
+                            run('Preparing plan image…', async () =>
+                              upload(row, 'image', await scanIntakeImage(f), 1),
+                            )
+                          }
+                        />
                       )}
-                    </>
+                    </div>
                   )}
                   {pending && (
                     <QcButton
@@ -855,73 +736,72 @@ export function OwnerIntelligence({
                     </QcButton>
                   )}
                   {scanRoutingEnabled && state.source?.kind !== 'image' && state.source && (
-                    <>
-                      <h3>ScanAssist · choose the best source</h3>
-                      {route && (
-                        <p role="status">
-                          {route.status === 'native-review'
-                            ? `Page ${route.page}: native vector candidates found — ${route.reason === 'limited-vector-candidates' ? 'some PDF paint operations need visual review; inspect original' : 'review scope and scale'}. No LLM used.`
-                            : route.status === 'choose-page'
-                              ? 'Choose the master roof plan below; multiple or unidentified pages need a selection.'
-                              : route.status === 'image-review'
-                                ? `Page ${route.page}: no supported connected vector roof cells found. Use Image ScanAssist or choose another page; this does not prove the file is raster-only.`
-                                : 'Native inspection unavailable or unsupported. Retained original can still be opened for Image ScanAssist.'}
-                        </p>
-                      )}
+                    <div className="qc-owner-actions">
                       {!state.pdfEvidence && (
                         <QcButton
+                          variant="primary"
                           disabled={!!busy}
-                          onClick={() => run('Inspecting PDF without AI…', () => routeDrawing(row))}
+                          onClick={() =>
+                            run('Extracting PDF roof geometry…', () => routeDrawing(row))
+                          }
                         >
-                          {route ? 'Retry native inspection' : 'Inspect original PDF (no AI)'}
+                          {route ? 'Retry PDF extraction' : 'Extract roof geometry from PDF'}
                         </QcButton>
                       )}
-                    </>
+                      {route && (
+                        <small role="status">
+                          {route.status === 'native-review'
+                            ? `Page ${route.page}: vector roof geometry ready to review.`
+                            : route.status === 'choose-page'
+                              ? 'Select your roof plan page below.'
+                              : route.status === 'image-review'
+                                ? `Page ${route.page}: no connected vector roof cells—try Image Scan below or another page.`
+                                : 'Vector extraction unavailable—use Image Scan below.'}
+                        </small>
+                      )}
+                    </div>
                   )}
                   {state.source && state.source.kind !== 'image' && !state.plan && (
-                    <details
-                      open={
+                    <CollapsibleSection
+                      title="Image Scan fallback (optional)"
+                      subtitle="Render a PDF page to an image if vector geometry wasn't found"
+                      badge="Optional"
+                      defaultOpen={
                         !scanRoutingEnabled ||
                         route?.status === 'image-review' ||
                         route?.status === 'native-unavailable'
                       }
                     >
-                      <summary>Image ScanAssist / secondary image comparison</summary>
-                      <p>
-                        Choose the original roof plan page to render a candidate image. AI
-                        interpretation is separately authorized below. A PDF can contain vectors,
-                        images or both.
-                      </p>
                       <QcButton
                         disabled={!!busy}
-                        onClick={() => run('Opening drawing picker…', () => choose(row))}
+                        onClick={() => run('Opening drawing page picker…', () => choose(row))}
                       >
-                        Choose roof plan image
+                        Choose roof plan page for image scan
                       </QcButton>
-                    </details>
-                  )}
-                  {state.plan && (
-                    <p>
-                      {state.source?.kind === 'image'
-                        ? 'Retained plan image'
-                        : `Page ${state.plan.page} · browser-rendered candidate image`}
-                    </p>
+                    </CollapsibleSection>
                   )}
                 </section>
                 {state.source && state.source.kind !== 'image' && (
-                  <DocumentEvidence
-                    key={row.id}
-                    dossier={state.dossier}
-                    enabled={geometryEnabled}
-                    busy={!!busy}
-                    page={state.plan?.page}
-                    extract={() =>
-                      run('Reading drawing-set evidence…', async () => {
-                        await mutate(row, 'pdf-dossier');
-                        await load(row.id);
-                      })
-                    }
-                  />
+                  <CollapsibleSection
+                    title="Drawing-set text & sheet index"
+                    subtitle="Extracted sheet titles, pitch callouts, and roof notes from the PDF"
+                    badge={state.dossier ? 'Extracted' : 'Optional'}
+                    badgeTone={state.dossier ? 'success' : 'neutral'}
+                  >
+                    <DocumentEvidence
+                      key={row.id}
+                      dossier={state.dossier}
+                      enabled={geometryEnabled}
+                      busy={!!busy}
+                      page={state.plan?.page}
+                      extract={() =>
+                        run('Reading drawing-set sheets & text…', async () => {
+                          await mutate(row, 'pdf-dossier');
+                          await load(row.id);
+                        })
+                      }
+                    />
+                  </CollapsibleSection>
                 )}
                 {roof3dEnabled && state.source && state.dossier && (
                   <DrawingSetPage
@@ -1046,25 +926,39 @@ export function OwnerIntelligence({
                       }
                     />
                   )}
-                <StructuredGeometry
-                  key={row.id}
-                  row={row}
-                  enabled={geometryEnabled}
-                  ifcEnabled={ifcEnabled}
-                  busy={!!busy}
-                  run={run}
-                  refresh={() => load(row.id)}
-                />
+                <CollapsibleSection
+                  title="CAD / BIM model upload (DXF / IFC)"
+                  subtitle="Optional — upload a CAD model instead of or alongside PDF drawings"
+                  badge={state.structured ? 'Uploaded' : 'Optional'}
+                  badgeTone={state.structured ? 'success' : 'neutral'}
+                  defaultOpen={!!state.structured}
+                >
+                  <StructuredGeometry
+                    key={row.id}
+                    row={row}
+                    enabled={geometryEnabled}
+                    ifcEnabled={ifcEnabled}
+                    busy={!!busy}
+                    run={run}
+                    refresh={() => load(row.id)}
+                  />
+                </CollapsibleSection>
                 {state.roofDefaultsOrigin && (
-                  <p className="qc-owner-card">
-                    Initialized from approved company settings:{' '}
-                    {state.roofDefaultsOrigin.settings.policy.limitPercent}% repeatability ·{' '}
-                    {state.roofDefaultsOrigin.settings.illustrativeWastePercent}% illustrative
-                    waste. Current job settings: {state.policy.limitPercent}% · {state.waste}%.
-                    Existing jobs are not changed by company default updates.
-                  </p>
+                  <small>
+                    Job defaults: {state.policy.limitPercent}% tolerance · {state.waste}% waste
+                    (from company defaults).
+                  </small>
                 )}
-                {scanRoutingEnabled && state.plan && <ImageScanMeasurementReview state={state} />}
+                {scanRoutingEnabled && state.plan && (
+                  <CollapsibleSection
+                    title="Image scan measurement review"
+                    subtitle="Compare calibrated image-based measurements"
+                    badge="Image"
+                    defaultOpen={state.source?.kind === 'image'}
+                  >
+                    <ImageScanMeasurementReview state={state} />
+                  </CollapsibleSection>
+                )}
                 <div id="qc-roof-review">
                   <RoofRequirementsReview
                     inspectFeatures={
@@ -1178,584 +1072,624 @@ export function OwnerIntelligence({
                     }}
                   />
                 </div>
-                <RevisionComparison
-                  key={`${row.id}:${row.revision}`}
-                  job={row}
-                  choices={jobs}
-                  busy={!!busy}
-                  compare={async (priorId) => {
-                    const out = await request({
-                      action: 'model-revision-compare',
-                      id: row.id,
-                      revision: row.revision,
-                      priorId,
-                      sameScope: true,
-                    });
-                    if (!out.revisionComparison) throw Error('Comparison unavailable');
-                    return out.revisionComparison;
-                  }}
-                />
+                <CollapsibleSection
+                  title="Compare with an earlier job revision"
+                  subtitle="Optional — diff roof quantities against a previous version of this project"
+                  badge="Optional"
+                >
+                  <RevisionComparison
+                    key={`${row.id}:${row.revision}`}
+                    job={row}
+                    choices={jobs}
+                    busy={!!busy}
+                    compare={async (priorId) => {
+                      const out = await request({
+                        action: 'model-revision-compare',
+                        id: row.id,
+                        revision: row.revision,
+                        priorId,
+                        sameScope: true,
+                      });
+                      if (!out.revisionComparison) throw Error('Comparison unavailable');
+                      return out.revisionComparison;
+                    }}
+                  />
+                </CollapsibleSection>
                 {state.plan && (
-                  <section className="qc-owner-card">
-                    <h2>Image ScanAssist — optional AI interpretation</h2>
-                    <p>
-                      OpenAI reads the selected page twice, independently. Native geometry measures
-                      the candidates. Only the retained plan image and approved rules are sent to
-                      OpenAI, after your explicit consent. Native PDF inspection does not require
-                      this step.
-                    </p>
-                    <p>
-                      Model: {model ?? 'Not configured'} · {state.attempts.length}/4 job attempts
-                      used · {ss.length}/2 completed · Workspace requests reserved:{' '}
-                      {budget ? `${budget.used}/${budget.cap}` : 'unknown'}
-                    </p>
-                    {!live && (
-                      <p className="qc-owner-warning">
-                        Live OpenAI is not configured. The drawing and teaching workspace remain
-                        available.
+                  <CollapsibleSection
+                    title="Image ScanAssist & scale calibration"
+                    subtitle="Optional AI vision interpretation and manual scale calibration for image plans"
+                    badge={ss.length ? `${ss.length} scan(s)` : 'Optional'}
+                    badgeTone={ss.length ? 'accent' : 'neutral'}
+                    defaultOpen={
+                      state.source?.kind === 'image' || !state.pdfEvidence?.document.topology
+                    }
+                  >
+                    <section className="qc-owner-card">
+                      <h2>Image ScanAssist — optional AI interpretation</h2>
+                      <p>
+                        OpenAI reads the selected page twice, independently. Native geometry
+                        measures the candidates. Only the retained plan image and approved rules are
+                        sent to OpenAI, after your explicit consent. Native PDF inspection does not
+                        require this step.
                       </p>
-                    )}
-                    {running ? (
-                      <>
-                        <p>
-                          A scan is running or awaiting confirmation. Refresh to check; no automatic
-                          retry.
+                      <p>
+                        Model: {model ?? 'Not configured'} · {state.attempts.length}/4 job attempts
+                        used · {ss.length}/2 completed · Workspace requests reserved:{' '}
+                        {budget ? `${budget.used}/${budget.cap}` : 'unknown'}
+                      </p>
+                      {!live && (
+                        <p className="qc-owner-warning">
+                          Live OpenAI is not configured. The drawing and teaching workspace remain
+                          available.
                         </p>
-                        <QcButton
-                          disabled={!!busy}
-                          onClick={() =>
-                            run('Checking interrupted scan…', async () => {
-                              await mutate(row, 'recover');
-                              await load(row.id);
-                            })
-                          }
-                        >
-                          Recover interrupted scan after 3 minutes
-                        </QcButton>
-                      </>
-                    ) : (
-                      ss.length < 2 &&
-                      state.attempts.length < 4 && (
+                      )}
+                      {running ? (
                         <>
-                          <label className="qc-owner-check">
+                          <p>
+                            A scan is running or awaiting confirmation. Refresh to check; no
+                            automatic retry.
+                          </p>
+                          <QcButton
+                            disabled={!!busy}
+                            onClick={() =>
+                              run('Checking interrupted scan…', async () => {
+                                await mutate(row, 'recover');
+                                await load(row.id);
+                              })
+                            }
+                          >
+                            Recover interrupted scan after 3 minutes
+                          </QcButton>
+                        </>
+                      ) : (
+                        ss.length < 2 &&
+                        state.attempts.length < 4 && (
+                          <>
+                            <label className="qc-owner-check">
+                              <input
+                                type="checkbox"
+                                checked={consent}
+                                onChange={(e) => setConsent(e.target.checked)}
+                              />{' '}
+                              I authorize up to {state.attempts.length === 0 ? 'two' : 'one'} new
+                              OpenAI request{state.attempts.length === 0 ? 's' : ''} for this
+                              private plan and company rules.
+                            </label>
+                            <QcButton
+                              variant="primary"
+                              disabled={
+                                !!busy ||
+                                !live ||
+                                !consent ||
+                                !budget ||
+                                budget.used >= budget.cap ||
+                                (state.source?.kind === 'image' && !scanRoutingEnabled)
+                              }
+                              onClick={() => doScan(row)}
+                            >
+                              {ss.length ? 'Run next scan' : 'Start Intelligence'}
+                            </QcButton>
+                          </>
+                        )
+                      )}
+                      {state.attempts.map((a) => (
+                        <p key={a.id} className="text-sm">
+                          {a.state} ·{' '}
+                          {a.scan
+                            ? `${a.scan.usage?.input ?? '?'} input / ${a.scan.usage?.output ?? '?'} output tokens`
+                            : `${a.message ?? 'Waiting'}${a.receipt?.usage ? ` (${a.receipt.usage.input} input / ${a.receipt.usage.output} output tokens)` : ''}`}
+                        </p>
+                      ))}
+                    </section>
+                    {preview && (
+                      <section className="qc-owner-card" id="qc-image-plan">
+                        <h2>Image ScanAssist: check plan and scale</h2>
+                        <p>
+                          Click two endpoints of a known printed dimension, or use the model's
+                          suggested endpoints after checking them on the drawing. Enter the actual
+                          span in metres. The overlay is a proposal, not accepted geometry.
+                        </p>
+                        <div className="qc-owner-actions">
+                          {ss.map((_, i) => (
+                            <QcButton
+                              key={i}
+                              variant={selection === i ? 'primary' : 'ghost'}
+                              disabled={!!busy}
+                              onClick={() => setSelection(i)}
+                            >
+                              Scan {i + 1}
+                            </QcButton>
+                          ))}
+                          <QcButton disabled={!!busy} onClick={() => setCalPoints([])}>
+                            Clear calibration points
+                          </QcButton>
+                          {scan?.geometry.dimension && (
+                            <QcButton
+                              disabled={!!busy}
+                              onClick={() => {
+                                setCalPoints(scan.geometry.dimension!.points);
+                                setMetres(String(scan.geometry.dimension!.metres));
+                              }}
+                            >
+                              Use suggested dimension: {scan.geometry.dimension.label}
+                            </QcButton>
+                          )}
+                        </div>
+                        <svg
+                          className="qc-owner-plan"
+                          viewBox={`0 0 ${state.plan.width} ${state.plan.height}`}
+                          role="img"
+                          aria-label="Roof plan with candidate measurements; select calibration endpoints"
+                          onClick={(e) => {
+                            if (busy) return;
+                            const matrix = e.currentTarget.getScreenCTM();
+                            if (!matrix) return;
+                            const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(
+                              matrix.inverse(),
+                            );
+                            if (
+                              p.x < 0 ||
+                              p.y < 0 ||
+                              p.x > state.plan!.width ||
+                              p.y > state.plan!.height
+                            )
+                              return;
+                            setCalPoints((old) =>
+                              old.length === 2
+                                ? [{ x: p.x, y: p.y }]
+                                : [...old, { x: p.x, y: p.y }],
+                            );
+                          }}
+                        >
+                          <image
+                            href={preview}
+                            width={state.plan.width}
+                            height={state.plan.height}
+                          />
+                          {scan?.geometry.faces.map((f, i) => (
+                            <polygon
+                              key={i}
+                              points={f.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                              fill="rgba(255,107,53,.16)"
+                              stroke="#e45a20"
+                              strokeWidth="3"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          ))}
+                          {scan?.geometry.edges.map((edge, i) => (
+                            <polyline
+                              key={i}
+                              points={edge.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                              fill="none"
+                              stroke={edge.kind === 'uncertain' ? '#be185d' : '#0369a1'}
+                              strokeWidth="2"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          ))}
+                          {calPoints.map((p, i) => (
+                            <circle
+                              key={i}
+                              cx={p.x}
+                              cy={p.y}
+                              r={Math.max(state.plan!.width, state.plan!.height) / 140}
+                              fill="#16a34a"
+                              stroke="white"
+                              strokeWidth="2"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          ))}
+                          {calPoints.length === 2 && (
+                            <line
+                              x1={calPoints[0].x}
+                              y1={calPoints[0].y}
+                              x2={calPoints[1].x}
+                              y2={calPoints[1].y}
+                              stroke="#16a34a"
+                              strokeWidth="3"
+                              vectorEffect="non-scaling-stroke"
+                            />
+                          )}
+                        </svg>
+                        <div className="qc-owner-actions">
+                          <label>
+                            Actual span (m)
                             <input
-                              type="checkbox"
-                              checked={consent}
-                              onChange={(e) => setConsent(e.target.checked)}
-                            />{' '}
-                            I authorize up to {state.attempts.length === 0 ? 'two' : 'one'} new
-                            OpenAI request{state.attempts.length === 0 ? 's' : ''} for this private
-                            plan and company rules.
+                              type="number"
+                              min="0.001"
+                              step="any"
+                              className={input}
+                              value={metres}
+                              onChange={(e) => setMetres(e.target.value)}
+                            />
                           </label>
                           <QcButton
                             variant="primary"
-                            disabled={
-                              !!busy ||
-                              !live ||
-                              !consent ||
-                              !budget ||
-                              budget.used >= budget.cap ||
-                              (state.source?.kind === 'image' && !scanRoutingEnabled)
+                            disabled={!!busy || calPoints.length !== 2 || !Number(metres)}
+                            onClick={() =>
+                              run('Saving calibration…', async () => {
+                                await mutate(row, 'calibrate', {
+                                  calibration: { points: calPoints, metres: Number(metres) },
+                                });
+                                await load(row.id);
+                              })
                             }
-                            onClick={() => doScan(row)}
                           >
-                            {ss.length ? 'Run next scan' : 'Start Intelligence'}
+                            Confirm dimension
                           </QcButton>
-                        </>
-                      )
-                    )}
-                    {state.attempts.map((a) => (
-                      <p key={a.id} className="text-sm">
-                        {a.state} ·{' '}
-                        {a.scan
-                          ? `${a.scan.usage?.input ?? '?'} input / ${a.scan.usage?.output ?? '?'} output tokens`
-                          : `${a.message ?? 'Waiting'}${a.receipt?.usage ? ` (${a.receipt.usage.input} input / ${a.receipt.usage.output} output tokens)` : ''}`}
-                      </p>
-                    ))}
-                  </section>
-                )}
-                {state.plan && preview && (
-                  <section className="qc-owner-card" id="qc-image-plan">
-                    <h2>Image ScanAssist: check plan and scale</h2>
-                    <p>
-                      Click two endpoints of a known printed dimension, or use the model's suggested
-                      endpoints after checking them on the drawing. Enter the actual span in metres.
-                      The overlay is a proposal, not accepted geometry.
-                    </p>
-                    <div className="qc-owner-actions">
-                      {ss.map((_, i) => (
-                        <QcButton
-                          key={i}
-                          variant={selection === i ? 'primary' : 'ghost'}
-                          disabled={!!busy}
-                          onClick={() => setSelection(i)}
-                        >
-                          Scan {i + 1}
-                        </QcButton>
-                      ))}
-                      <QcButton disabled={!!busy} onClick={() => setCalPoints([])}>
-                        Clear calibration points
-                      </QcButton>
-                      {scan?.geometry.dimension && (
-                        <QcButton
-                          disabled={!!busy}
-                          onClick={() => {
-                            setCalPoints(scan.geometry.dimension!.points);
-                            setMetres(String(scan.geometry.dimension!.metres));
-                          }}
-                        >
-                          Use suggested dimension: {scan.geometry.dimension.label}
-                        </QcButton>
-                      )}
-                    </div>
-                    <svg
-                      className="qc-owner-plan"
-                      viewBox={`0 0 ${state.plan.width} ${state.plan.height}`}
-                      role="img"
-                      aria-label="Roof plan with candidate measurements; select calibration endpoints"
-                      onClick={(e) => {
-                        if (busy) return;
-                        const matrix = e.currentTarget.getScreenCTM();
-                        if (!matrix) return;
-                        const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(
-                          matrix.inverse(),
-                        );
-                        if (
-                          p.x < 0 ||
-                          p.y < 0 ||
-                          p.x > state.plan!.width ||
-                          p.y > state.plan!.height
-                        )
-                          return;
-                        setCalPoints((old) =>
-                          old.length === 2 ? [{ x: p.x, y: p.y }] : [...old, { x: p.x, y: p.y }],
-                        );
-                      }}
-                    >
-                      <image href={preview} width={state.plan.width} height={state.plan.height} />
-                      {scan?.geometry.faces.map((f, i) => (
-                        <polygon
-                          key={i}
-                          points={f.points.map((p) => `${p.x},${p.y}`).join(' ')}
-                          fill="rgba(255,107,53,.16)"
-                          stroke="#e45a20"
-                          strokeWidth="3"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      ))}
-                      {scan?.geometry.edges.map((edge, i) => (
-                        <polyline
-                          key={i}
-                          points={edge.points.map((p) => `${p.x},${p.y}`).join(' ')}
-                          fill="none"
-                          stroke={edge.kind === 'uncertain' ? '#be185d' : '#0369a1'}
-                          strokeWidth="2"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      ))}
-                      {calPoints.map((p, i) => (
-                        <circle
-                          key={i}
-                          cx={p.x}
-                          cy={p.y}
-                          r={Math.max(state.plan!.width, state.plan!.height) / 140}
-                          fill="#16a34a"
-                          stroke="white"
-                          strokeWidth="2"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      ))}
-                      {calPoints.length === 2 && (
-                        <line
-                          x1={calPoints[0].x}
-                          y1={calPoints[0].y}
-                          x2={calPoints[1].x}
-                          y2={calPoints[1].y}
-                          stroke="#16a34a"
-                          strokeWidth="3"
-                          vectorEffect="non-scaling-stroke"
-                        />
-                      )}
-                    </svg>
-                    <div className="qc-owner-actions">
-                      <label>
-                        Actual span (m)
-                        <input
-                          type="number"
-                          min="0.001"
-                          step="any"
-                          className={input}
-                          value={metres}
-                          onChange={(e) => setMetres(e.target.value)}
-                        />
-                      </label>
-                      <QcButton
-                        variant="primary"
-                        disabled={!!busy || calPoints.length !== 2 || !Number(metres)}
-                        onClick={() =>
-                          run('Saving calibration…', async () => {
-                            await mutate(row, 'calibrate', {
-                              calibration: { points: calPoints, metres: Number(metres) },
-                            });
-                            await load(row.id);
-                          })
-                        }
-                      >
-                        Confirm dimension
-                      </QcButton>
-                    </div>
-                    <p>
-                      {state.calibration
-                        ? 'Calibration saved. Independent absolute accuracy is not established.'
-                        : 'No calibrated quantity yet.'}
-                    </p>
-                    {scan?.geometry.notes.map((n, i) => (
-                      <p key={i} className="text-sm">
-                        • {n}
-                      </p>
-                    ))}
-                  </section>
-                )}
-                {result && (
-                  <section className="qc-owner-card">
-                    <h2>4. Verify and calculate</h2>
-                    <p>
-                      Candidate quantities only. Comparison uses common calibration, so agreement is
-                      not absolute accuracy. Missing features, pitch, openings and scope remain
-                      unverified.
-                    </p>
-                    <details>
-                      <summary>Measurement and material settings</summary>
-                      <div className="qc-owner-grid">
-                        <label>
-                          Rescan tolerance (%)
-                          <input
-                            type="number"
-                            step="any"
-                            min="0"
-                            max="100"
-                            className={input}
-                            value={tolerance}
-                            onChange={(e) => setTolerance(e.target.value)}
-                          />
-                        </label>
-                        <label>
-                          Reason (required above 1%)
-                          <input
-                            className={input}
-                            maxLength={500}
-                            value={reason}
-                            onChange={(e) => setReason(e.target.value)}
-                          />
-                        </label>
-                        <label>
-                          Illustrative waste (%)
-                          <input
-                            type="number"
-                            step="any"
-                            min="0"
-                            max="100"
-                            className={input}
-                            value={waste}
-                            onChange={(e) => setWaste(e.target.value)}
-                          />
-                        </label>
-                      </div>
-                      <QcButton
-                        disabled={!!busy}
-                        onClick={() =>
-                          run('Applying settings…', async () => {
-                            await mutate(row, 'settings', {
-                              policy: {
-                                limitPercent: Number(tolerance),
-                                ...(reason.trim() ? { reason } : {}),
-                              },
-                              waste: Number(waste),
-                            });
-                            await load(row.id);
-                          })
-                        }
-                      >
-                        Apply settings
-                      </QcButton>
-                    </details>
-                    <div className="qc-owner-table">
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>Measurement</th>
-                            <th>Scan 1</th>
-                            <th>Scan 2</th>
-                            <th>Difference</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {result.rows.map((r) => (
-                            <tr key={r.label}>
-                              <td>{r.label}</td>
-                              <td>{fmt(r.a)}</td>
-                              <td>{fmt(r.b)}</td>
-                              <td>
-                                {r.within === null
-                                  ? 'Not assessed'
-                                  : `${fmt(r.difference)}% · ${r.within ? 'Within tolerance' : 'Investigate'}`}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    <h3>Material allowance comparison</h3>
-                    <p>Original conditional gross roof surface: {fmt(result.a.surface)} m²</p>
-                    <p>
-                      With {state.waste}% allowance: {fmt(result.material)} m² (not an order
-                      quantity).
-                    </p>
-                    <QcButton
-                      disabled={!!busy}
-                      onClick={() =>
-                        run('Checking pricing libraries…', async () =>
-                          setMatches((await request({ action: 'libraries', id: row.id })).matches),
-                        )
-                      }
-                    >
-                      Find candidate library items
-                    </QcButton>
-                    {matches?.map((m) => (
-                      <div key={m.label}>
-                        <strong>{m.label}</strong>
-                        {m.items.length ? (
-                          m.items.map((i, k) => (
-                            <p key={k}>
-                              {i.name} · {i.library} · {i.type}
-                            </p>
-                          ))
-                        ) : (
-                          <p>No simple name match — review missing requirement.</p>
-                        )}
-                      </div>
-                    ))}
-                    {ss.length === 2 && (
-                      <details>
-                        <summary>Compare native offcuts methods</summary>
+                        </div>
                         <p>
-                          Enter a real product profile and check every face's pitch and water
-                          direction. This runs the existing native per-lane and bank-first engines,
-                          using scan 1 candidate geometry only. It is not a purchase schedule.
+                          {state.calibration
+                            ? 'Calibration saved. Independent absolute accuracy is not established.'
+                            : 'No calibrated quantity yet.'}
                         </p>
-                        <div className="qc-owner-grid">
-                          {[
-                            { label: 'Effective cover (mm)', v: cover, set: setCover },
-                            { label: 'Maximum sheet length (mm)', v: maxLength, set: setMaxLength },
-                            { label: 'Length increment (mm)', v: increment, set: setIncrement },
-                            { label: 'Symmetric side allowance (mm)', v: sideLap, set: setSideLap },
-                            { label: 'End allowance (mm)', v: endAllowance, set: setEndAllowance },
-                            { label: 'Cut gap (mm)', v: cutGap, set: setCutGap },
-                          ].map((f) => (
-                            <label key={f.label}>
-                              {f.label}
+                        {scan?.geometry.notes.map((n, i) => (
+                          <p key={i} className="text-sm">
+                            • {n}
+                          </p>
+                        ))}
+                      </section>
+                    )}
+                    {result && (
+                      <section className="qc-owner-card">
+                        <h2>4. Verify and calculate</h2>
+                        <p>
+                          Candidate quantities only. Comparison uses common calibration, so
+                          agreement is not absolute accuracy. Missing features, pitch, openings and
+                          scope remain unverified.
+                        </p>
+                        <details>
+                          <summary>Measurement and material settings</summary>
+                          <div className="qc-owner-grid">
+                            <label>
+                              Rescan tolerance (%)
                               <input
-                                className={input}
                                 type="number"
                                 step="any"
                                 min="0"
-                                value={f.v}
-                                onChange={(e) => {
-                                  f.set(e.target.value);
-                                  setOffcutConfirm(false);
-                                  setOffcuts(undefined);
-                                }}
+                                max="100"
+                                className={input}
+                                value={tolerance}
+                                onChange={(e) => setTolerance(e.target.value)}
                               />
                             </label>
-                          ))}
-                        </div>
-                        {ss[0].geometry.faces.map((f, i) => (
-                          <div className="qc-owner-grid" key={i}>
-                            <strong>
-                              Face {i + 1} · {f.name}
-                            </strong>
                             <label>
-                              Pitch (°)
+                              Reason (required above 1%)
                               <input
                                 className={input}
-                                type="number"
-                                min="0"
-                                max="75"
-                                value={
-                                  directions[i]?.pitch ?? (f.pitch === null ? '' : String(f.pitch))
-                                }
-                                onChange={(e) => {
-                                  setDirections((old) => ({
-                                    ...old,
-                                    [i]: { pitch: e.target.value, angle: old[i]?.angle ?? '' },
-                                  }));
-                                  setOffcutConfirm(false);
-                                  setOffcuts(undefined);
-                                }}
+                                maxLength={500}
+                                value={reason}
+                                onChange={(e) => setReason(e.target.value)}
                               />
                             </label>
                             <label>
-                              Downhill direction on plan
-                              <select
+                              Illustrative waste (%)
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                max="100"
                                 className={input}
-                                value={directions[i]?.angle ?? ''}
-                                onChange={(e) => {
-                                  setDirections((old) => ({
-                                    ...old,
-                                    [i]: {
-                                      pitch:
-                                        old[i]?.pitch ?? (f.pitch === null ? '' : String(f.pitch)),
-                                      angle: e.target.value,
-                                    },
-                                  }));
-                                  setOffcutConfirm(false);
-                                  setOffcuts(undefined);
-                                }}
-                              >
-                                <option value="">Select direction</option>
-                                {[0, 45, 90, 135, 180, 225, 270, 315].map((a, k) => (
-                                  <option value={a} key={a}>
-                                    {
-                                      [
-                                        'Right',
-                                        'Down-right',
-                                        'Down',
-                                        'Down-left',
-                                        'Left',
-                                        'Up-left',
-                                        'Up',
-                                        'Up-right',
-                                      ][k]
-                                    }
-                                  </option>
-                                ))}
-                              </select>
+                                value={waste}
+                                onChange={(e) => setWaste(e.target.value)}
+                              />
                             </label>
                           </div>
-                        ))}
-                        <label className="qc-owner-check">
-                          <input
-                            type="checkbox"
-                            checked={endForEnd}
-                            onChange={(e) => {
-                              setEndForEnd(e.target.checked);
-                              setOffcutConfirm(false);
-                              setOffcuts(undefined);
-                            }}
-                          />{' '}
-                          Product permits end-for-end reuse
-                        </label>
-                        <label className="qc-owner-check">
-                          <input
-                            type="checkbox"
-                            checked={offcutConfirm}
-                            onChange={(e) => setOffcutConfirm(e.target.checked)}
-                          />{' '}
-                          I have reviewed the face directions, pitch and product assumptions for
-                          this conditional calculation.
-                        </label>
+                          <QcButton
+                            disabled={!!busy}
+                            onClick={() =>
+                              run('Applying settings…', async () => {
+                                await mutate(row, 'settings', {
+                                  policy: {
+                                    limitPercent: Number(tolerance),
+                                    ...(reason.trim() ? { reason } : {}),
+                                  },
+                                  waste: Number(waste),
+                                });
+                                await load(row.id);
+                              })
+                            }
+                          >
+                            Apply settings
+                          </QcButton>
+                        </details>
+                        <div className="qc-owner-table">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Measurement</th>
+                                <th>Scan 1</th>
+                                <th>Scan 2</th>
+                                <th>Difference</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {result.rows.map((r) => (
+                                <tr key={r.label}>
+                                  <td>{r.label}</td>
+                                  <td>{fmt(r.a)}</td>
+                                  <td>{fmt(r.b)}</td>
+                                  <td>
+                                    {r.within === null
+                                      ? 'Not assessed'
+                                      : `${fmt(r.difference)}% · ${r.within ? 'Within tolerance' : 'Investigate'}`}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <h3>Material allowance comparison</h3>
+                        <p>Original conditional gross roof surface: {fmt(result.a.surface)} m²</p>
+                        <p>
+                          With {state.waste}% allowance: {fmt(result.material)} m² (not an order
+                          quantity).
+                        </p>
                         <QcButton
-                          variant="secondary"
-                          disabled={
-                            !!busy ||
-                            !offcutConfirm ||
-                            !cover ||
-                            !maxLength ||
-                            ss[0].geometry.faces.some(
-                              (f, i) =>
-                                !directions[i]?.angle ||
-                                (directions[i]?.pitch ??
-                                  (f.pitch === null ? '' : String(f.pitch))) === '',
+                          disabled={!!busy}
+                          onClick={() =>
+                            run('Checking pricing libraries…', async () =>
+                              setMatches(
+                                (await request({ action: 'libraries', id: row.id })).matches,
+                              ),
                             )
                           }
-                          onClick={() =>
-                            run('Calculating native offcuts…', async () => {
-                              const r = await request({
-                                action: 'offcuts',
-                                id: row.id,
-                                revision: row.revision,
-                                input: {
-                                  coverMm: Number(cover),
-                                  maxLengthMm: Number(maxLength),
-                                  incrementMm: Number(increment),
-                                  sideLapMm: Number(sideLap),
-                                  endAllowanceMm: Number(endAllowance),
-                                  cutGapMm: Number(cutGap),
-                                  allowEndForEnd: endForEnd,
-                                  confirmed: true,
-                                  directions: ss[0].geometry.faces.map((f, i) => ({
-                                    pitch: Number(directions[i]?.pitch ?? f.pitch),
-                                    angle: Number(directions[i]?.angle),
-                                  })),
-                                },
-                              });
-                              setOffcuts(r.offcuts);
-                            })
-                          }
                         >
-                          Compare material layouts
+                          Find candidate library items
                         </QcButton>
-                        {offcuts?.rows.map((r) => (
-                          <div key={r.mode}>
-                            <strong>{r.mode}</strong>
-                            {r.held ? (
-                              <p>{r.held.join(' · ')}</p>
+                        {matches?.map((m) => (
+                          <div key={m.label}>
+                            <strong>{m.label}</strong>
+                            {m.items.length ? (
+                              m.items.map((i, k) => (
+                                <p key={k}>
+                                  {i.name} · {i.library} · {i.type}
+                                </p>
+                              ))
                             ) : (
-                              <p>
-                                Gross surface {fmt(r.projectedGross)} m² · supplied cover{' '}
-                                {fmt(r.suppliedCover)} m² · {fmt(r.lineal)} lineal m · {r.sheets}{' '}
-                                sheets
-                              </p>
+                              <p>No simple name match — review missing requirement.</p>
                             )}
                           </div>
                         ))}
-                      </details>
+                        {ss.length === 2 && (
+                          <details>
+                            <summary>Compare native offcuts methods</summary>
+                            <p>
+                              Enter a real product profile and check every face's pitch and water
+                              direction. This runs the existing native per-lane and bank-first
+                              engines, using scan 1 candidate geometry only. It is not a purchase
+                              schedule.
+                            </p>
+                            <div className="qc-owner-grid">
+                              {[
+                                { label: 'Effective cover (mm)', v: cover, set: setCover },
+                                {
+                                  label: 'Maximum sheet length (mm)',
+                                  v: maxLength,
+                                  set: setMaxLength,
+                                },
+                                { label: 'Length increment (mm)', v: increment, set: setIncrement },
+                                {
+                                  label: 'Symmetric side allowance (mm)',
+                                  v: sideLap,
+                                  set: setSideLap,
+                                },
+                                {
+                                  label: 'End allowance (mm)',
+                                  v: endAllowance,
+                                  set: setEndAllowance,
+                                },
+                                { label: 'Cut gap (mm)', v: cutGap, set: setCutGap },
+                              ].map((f) => (
+                                <label key={f.label}>
+                                  {f.label}
+                                  <input
+                                    className={input}
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    value={f.v}
+                                    onChange={(e) => {
+                                      f.set(e.target.value);
+                                      setOffcutConfirm(false);
+                                      setOffcuts(undefined);
+                                    }}
+                                  />
+                                </label>
+                              ))}
+                            </div>
+                            {ss[0].geometry.faces.map((f, i) => (
+                              <div className="qc-owner-grid" key={i}>
+                                <strong>
+                                  Face {i + 1} · {f.name}
+                                </strong>
+                                <label>
+                                  Pitch (°)
+                                  <input
+                                    className={input}
+                                    type="number"
+                                    min="0"
+                                    max="75"
+                                    value={
+                                      directions[i]?.pitch ??
+                                      (f.pitch === null ? '' : String(f.pitch))
+                                    }
+                                    onChange={(e) => {
+                                      setDirections((old) => ({
+                                        ...old,
+                                        [i]: { pitch: e.target.value, angle: old[i]?.angle ?? '' },
+                                      }));
+                                      setOffcutConfirm(false);
+                                      setOffcuts(undefined);
+                                    }}
+                                  />
+                                </label>
+                                <label>
+                                  Downhill direction on plan
+                                  <select
+                                    className={input}
+                                    value={directions[i]?.angle ?? ''}
+                                    onChange={(e) => {
+                                      setDirections((old) => ({
+                                        ...old,
+                                        [i]: {
+                                          pitch:
+                                            old[i]?.pitch ??
+                                            (f.pitch === null ? '' : String(f.pitch)),
+                                          angle: e.target.value,
+                                        },
+                                      }));
+                                      setOffcutConfirm(false);
+                                      setOffcuts(undefined);
+                                    }}
+                                  >
+                                    <option value="">Select direction</option>
+                                    {[0, 45, 90, 135, 180, 225, 270, 315].map((a, k) => (
+                                      <option value={a} key={a}>
+                                        {
+                                          [
+                                            'Right',
+                                            'Down-right',
+                                            'Down',
+                                            'Down-left',
+                                            'Left',
+                                            'Up-left',
+                                            'Up',
+                                            'Up-right',
+                                          ][k]
+                                        }
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              </div>
+                            ))}
+                            <label className="qc-owner-check">
+                              <input
+                                type="checkbox"
+                                checked={endForEnd}
+                                onChange={(e) => {
+                                  setEndForEnd(e.target.checked);
+                                  setOffcutConfirm(false);
+                                  setOffcuts(undefined);
+                                }}
+                              />{' '}
+                              Product permits end-for-end reuse
+                            </label>
+                            <label className="qc-owner-check">
+                              <input
+                                type="checkbox"
+                                checked={offcutConfirm}
+                                onChange={(e) => setOffcutConfirm(e.target.checked)}
+                              />{' '}
+                              I have reviewed the face directions, pitch and product assumptions for
+                              this conditional calculation.
+                            </label>
+                            <QcButton
+                              variant="secondary"
+                              disabled={
+                                !!busy ||
+                                !offcutConfirm ||
+                                !cover ||
+                                !maxLength ||
+                                ss[0].geometry.faces.some(
+                                  (f, i) =>
+                                    !directions[i]?.angle ||
+                                    (directions[i]?.pitch ??
+                                      (f.pitch === null ? '' : String(f.pitch))) === '',
+                                )
+                              }
+                              onClick={() =>
+                                run('Calculating native offcuts…', async () => {
+                                  const r = await request({
+                                    action: 'offcuts',
+                                    id: row.id,
+                                    revision: row.revision,
+                                    input: {
+                                      coverMm: Number(cover),
+                                      maxLengthMm: Number(maxLength),
+                                      incrementMm: Number(increment),
+                                      sideLapMm: Number(sideLap),
+                                      endAllowanceMm: Number(endAllowance),
+                                      cutGapMm: Number(cutGap),
+                                      allowEndForEnd: endForEnd,
+                                      confirmed: true,
+                                      directions: ss[0].geometry.faces.map((f, i) => ({
+                                        pitch: Number(directions[i]?.pitch ?? f.pitch),
+                                        angle: Number(directions[i]?.angle),
+                                      })),
+                                    },
+                                  });
+                                  setOffcuts(r.offcuts);
+                                })
+                              }
+                            >
+                              Compare material layouts
+                            </QcButton>
+                            {offcuts?.rows.map((r) => (
+                              <div key={r.mode}>
+                                <strong>{r.mode}</strong>
+                                {r.held ? (
+                                  <p>{r.held.join(' · ')}</p>
+                                ) : (
+                                  <p>
+                                    Gross surface {fmt(r.projectedGross)} m² · supplied cover{' '}
+                                    {fmt(r.suppliedCover)} m² · {fmt(r.lineal)} lineal m ·{' '}
+                                    {r.sheets} sheets
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </details>
+                        )}
+                        <p className="qc-owner-warning">
+                          Physical sloping edge lengths, labour, exact product coverage and
+                          completeness still require qualified inputs. No pricing or ordering is
+                          enabled.
+                        </p>
+                        <label>
+                          Review notes / proposed corrections
+                          <textarea
+                            className={input}
+                            rows={3}
+                            maxLength={4000}
+                            value={note}
+                            onChange={(e) => setNote(e.target.value)}
+                          />
+                        </label>
+                        <div className="qc-owner-actions">
+                          <QcButton
+                            variant="primary"
+                            disabled={!!busy || ss.length !== 2 || !note.trim()}
+                            onClick={() =>
+                              run('Recording review…', async () => {
+                                await mutate(row, 'review', { note });
+                                await load(row.id);
+                              })
+                            }
+                          >
+                            Save review notes
+                          </QcButton>
+                          <QcButton
+                            disabled={!!busy || !note.trim()}
+                            onClick={() => {
+                              setSubject('Correction from ' + state.title);
+                              setTeaching(note);
+                              setTab('teach');
+                              run('Loading knowledge…', async () =>
+                                setRules((await request({ action: 'rules' })).rules ?? []),
+                              );
+                            }}
+                          >
+                            Teach from correction
+                          </QcButton>
+                        </div>
+                        {state.reviewedAt && (
+                          <p role="status">Review notes saved. Quantities remain candidates.</p>
+                        )}
+                      </section>
                     )}
-                    <p className="qc-owner-warning">
-                      Physical sloping edge lengths, labour, exact product coverage and completeness
-                      still require qualified inputs. No pricing or ordering is enabled.
-                    </p>
-                    <label>
-                      Review notes / proposed corrections
-                      <textarea
-                        className={input}
-                        rows={3}
-                        maxLength={4000}
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                      />
-                    </label>
-                    <div className="qc-owner-actions">
-                      <QcButton
-                        variant="primary"
-                        disabled={!!busy || ss.length !== 2 || !note.trim()}
-                        onClick={() =>
-                          run('Recording review…', async () => {
-                            await mutate(row, 'review', { note });
-                            await load(row.id);
-                          })
-                        }
-                      >
-                        Save review notes
-                      </QcButton>
-                      <QcButton
-                        disabled={!!busy || !note.trim()}
-                        onClick={() => {
-                          setSubject('Correction from ' + state.title);
-                          setTeaching(note);
-                          setTab('teach');
-                          run('Loading knowledge…', async () =>
-                            setRules((await request({ action: 'rules' })).rules ?? []),
-                          );
-                        }}
-                      >
-                        Teach from correction
-                      </QcButton>
-                    </div>
-                    {state.reviewedAt && (
-                      <p role="status">Review notes saved. Quantities remain candidates.</p>
-                    )}
-                  </section>
+                  </CollapsibleSection>
                 )}
               </>
             )
