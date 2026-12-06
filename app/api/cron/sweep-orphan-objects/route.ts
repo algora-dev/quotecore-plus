@@ -1,6 +1,7 @@
 import { cleanupUnregisteredCustomObject } from '@/app/lib/billing/custom/usage/storage';
 import { isCustomUsageCompany } from '@/app/lib/billing/custom/usage/store';
 import { NextResponse } from 'next/server';
+import { skipIsolatedCron } from '@/app/lib/cron/guard';
 import { createAdminClient } from '@/app/lib/supabase/admin';
 import { BUCKETS } from '@/app/lib/storage/buckets';
 
@@ -41,6 +42,8 @@ export const dynamic = 'force-dynamic';
  *   - Logs every deletion so we have an audit trail.
  */
 export async function GET(request: Request) {
+  const skipped = skipIsolatedCron();
+  if (skipped) return skipped;
   const secret = process.env.CRON_SECRET;
   if (!secret) {
     console.error('[cron/sweep-orphan-objects] CRON_SECRET is not configured');

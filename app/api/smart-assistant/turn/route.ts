@@ -76,10 +76,11 @@ async function handlePost(req: NextRequest) {
   const wantsStream = payload.stream === true && process.env.SA_STREAMING_ENABLED === 'true';
   const requestStarted = performance.now();
   const supabase = await createSupabaseServerClient();
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session) {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   }
+  const session = { user };
 
   // The host must not admit a live customer's task through a test-mode server.
   // This verifies identity/environment, not remaining quota. The SQL admission

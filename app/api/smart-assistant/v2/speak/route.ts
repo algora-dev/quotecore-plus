@@ -27,8 +27,8 @@ async function handlePost(req: NextRequest) {
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session) {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   }
 

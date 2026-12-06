@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { skipIsolatedCron } from '@/app/lib/cron/guard';
 import { createAdminClient } from '@/app/lib/supabase/admin';
 import { alertEnabled, emailAlertEnabled } from '@/app/lib/alerts/prefs';
 import { notifyQuoteExpired } from '@/app/lib/email/notify';
@@ -24,6 +25,8 @@ export const dynamic = 'force-dynamic';
  * Runs hourly. Capped at 200 quotes per run to bound execution time.
  */
 export async function GET(request: Request) {
+  const skipped = skipIsolatedCron();
+  if (skipped) return skipped;
   const secret = process.env.CRON_SECRET;
   if (!secret) {
     console.error('[cron/expire-quotes] CRON_SECRET is not configured');

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { skipIsolatedCron } from '@/app/lib/cron/guard';
 import { createAdminClient } from '@/app/lib/supabase/admin';
 import { sendEmail } from '@/app/lib/email/send';
 
@@ -60,6 +61,8 @@ function escapeHtml(value: string): string {
 }
 
 export async function GET(request: Request) {
+  const skipped = skipIsolatedCron();
+  if (skipped) return skipped;
   const secret = process.env.CRON_SECRET;
   if (!secret) {
     console.error('[cron/process-billing-lifecycle] CRON_SECRET is not configured');

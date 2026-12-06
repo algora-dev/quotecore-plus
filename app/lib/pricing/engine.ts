@@ -168,13 +168,20 @@ type MaterialPurchaseArgs = {
   packCoverageM2: number | null;
   coverBasis?: CoverPurchasingBasis;
 };
+function coverQuantityMatches(totalQuantity: number, coverBasis: CoverPurchasingBasis): boolean {
+  const expected = coverBasis.areaM2 / (coverBasis.widthMm / 1000);
+  // Allow 1e-4 tolerance to match Postgres numeric(*,4) storage rounding without
+  // failing on exact IEEE-754 bit mismatches.
+  return Math.abs(totalQuantity - expected) <= 1e-4;
+}
+
 /** One calculation supplies both stored costs and the audit purchase count. */
 export function computeMaterialPurchase(args: MaterialPurchaseArgs): MaterialCostResult & { packCount: number } {
   const { strategy, totalQuantity, materialRate, packPrice, packSize, packCoverageM2, coverBasis } = args;
   const invalid = { cost: 0, packDataMissing: true, packCount: 0 };
   // A cover conversion has a different source dimension. Support the existing
   // lineal purchasing contract only, not area/volume packs on a lineal row.
-  if (coverBasis && (!Number.isFinite(coverBasis.areaM2) || coverBasis.areaM2 < 0 || !Number.isFinite(coverBasis.widthMm) || coverBasis.widthMm <= 0 || !['per_unit','per_pack_length'].includes(strategy) || !Number.isFinite(totalQuantity) || (coverBasis.areaM2 > 0 && totalQuantity <= 0) || totalQuantity !== coverBasis.areaM2 / (coverBasis.widthMm / 1000))) return invalid;
+  if (coverBasis && (!Number.isFinite(coverBasis.areaM2) || coverBasis.areaM2 < 0 || !Number.isFinite(coverBasis.widthMm) || coverBasis.widthMm <= 0 || !['per_unit','per_pack_length'].includes(strategy) || !Number.isFinite(totalQuantity) || (coverBasis.areaM2 > 0 && totalQuantity <= 0) || !coverQuantityMatches(totalQuantity, coverBasis))) return invalid;
 
   if (totalQuantity === 0) return { cost: 0, packDataMissing: false, packCount: 0 };
   if (strategy === 'per_unit') {
@@ -207,7 +214,7 @@ function packCountOrNull({ strategy, totalQuantity, packSize, packCoverageM2, co
   if (!Number.isFinite(totalQuantity) || totalQuantity < 0 || capacity === null || !Number.isFinite(capacity) || capacity <= 0) return null;
   try {
     if (coverBasis) {
-      if (strategy !== 'per_pack_length' || totalQuantity !== coverBasis.areaM2 / (coverBasis.widthMm / 1000)) return null;
+      if (strategy !== 'per_pack_length' || !coverQuantityMatches(totalQuantity, coverBasis)) return null;
       return decimalCoverPackCount(coverBasis.areaM2, coverBasis.widthMm, capacity);
     }
     return decimalPackCount(totalQuantity, capacity);

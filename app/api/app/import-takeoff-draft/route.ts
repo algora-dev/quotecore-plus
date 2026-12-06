@@ -64,9 +64,9 @@ export async function GET(req: NextRequest) {
   }
 
   const supabase = await createSupabaseServerClient();
-  const { data: { session } } = await supabase.auth.getSession();
+  const { data: { user } } = await supabase.auth.getUser();
 
-  if (!session) {
+  if (!user) {
     const loginUrl = new URL('/login', req.url);
     loginUrl.searchParams.set('redirect', `/api/app/import-takeoff-draft?draft=${draftId}`);
     return NextResponse.redirect(loginUrl);
@@ -76,7 +76,7 @@ export async function GET(req: NextRequest) {
   const { data: profile } = await admin
     .from('users')
     .select('company_id')
-    .eq('id', session.user.id)
+    .eq('id', user.id)
     .maybeSingle();
 
   if (!profile?.company_id) {
@@ -162,7 +162,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const quoteId = await createQuoteAtomic(companyId, session.user.id, {
+    const quoteId = await createQuoteAtomic(companyId, user.id, {
       customerName: 'Roof Takeoff',
       jobName: 'Free tool takeoff',
       entryMode: 'digital',

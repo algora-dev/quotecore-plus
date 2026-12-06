@@ -233,12 +233,12 @@ async function incrementParseUsage(
 export async function POST(req: NextRequest) {
   const demoDenied = await rejectUnapprovedDemoPaidRoute();
   if (demoDenied) return demoDenied;
-  // 1. Authentication - require a valid Supabase session
+  // 1. Authentication - require a verified Supabase user
   const supabase = await createSupabaseServerClient();
   const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  if (!session) {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   }
 
@@ -246,7 +246,7 @@ export async function POST(req: NextRequest) {
   const { data: profile } = await supabase
     .from('users')
     .select('company_id')
-    .eq('id', session.user.id)
+    .eq('id', user.id)
     .maybeSingle();
 
   if (!profile?.company_id) {

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { skipIsolatedCron } from '@/app/lib/cron/guard';
 import { runDueScheduledMessages } from '@/app/lib/messages/scheduled';
 import { sweepWelcomeEmails } from '@/app/lib/email/welcomeQueue';
 
@@ -24,6 +25,8 @@ export const dynamic = 'force-dynamic';
  * to platform-fired cron invocations.
  */
 export async function GET(request: Request) {
+  const skipped = skipIsolatedCron();
+  if (skipped) return skipped;
   const secret = process.env.CRON_SECRET;
   if (!secret) {
     console.error('[cron/dispatch-scheduled-messages] CRON_SECRET is not configured');

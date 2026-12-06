@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { skipIsolatedCron } from '@/app/lib/cron/guard';
 import { createAdminClient } from '@/app/lib/supabase/admin';
 
 export const runtime = 'nodejs';
@@ -21,6 +22,8 @@ export const dynamic = 'force-dynamic';
  * cheapest scheduled invocation we have. Closes Gerald audit M-01.
  */
 export async function GET(request: Request) {
+  const skipped = skipIsolatedCron();
+  if (skipped) return skipped;
   const secret = process.env.CRON_SECRET;
   if (!secret) {
     console.error('[cron/prune-rate-limits] CRON_SECRET is not configured');

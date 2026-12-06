@@ -10,12 +10,15 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { skipIsolatedCron } from '@/app/lib/cron/guard';
 import { processScanQueue } from '@/app/lib/takeoff/scan-worker';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60; // Vercel hobby max
 
 export async function POST(req: NextRequest) {
+  const skipped = skipIsolatedCron();
+  if (skipped) return skipped;
   // Auth: check CRON_SECRET (set in Vercel env). Fail CLOSED: a missing
   // secret is a server misconfiguration (500), never an open endpoint.
   const secret = process.env.CRON_SECRET;

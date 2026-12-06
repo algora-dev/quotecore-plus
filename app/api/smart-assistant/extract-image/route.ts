@@ -32,8 +32,8 @@ const VISION_MODEL = 'gpt-4o-mini';
  */
 export async function POST(req: NextRequest) {
   const supabase = await createSupabaseServerClient();
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
 
   const profile = await requireCompanyContext();
   try {

@@ -46,9 +46,9 @@ export async function GET(req: NextRequest) {
 
   // Check if user is authenticated to the app
   const supabase = await createSupabaseServerClient();
-  const { data: { session } } = await supabase.auth.getSession();
+  const { data: { user } } = await supabase.auth.getUser();
 
-  if (!session) {
+  if (!user) {
     // Not logged in - redirect to login with return path
     const loginUrl = new URL('/login', req.url);
     loginUrl.searchParams.set('redirect', `/api/app/import-free-document?draft=${draftId}`);
@@ -60,7 +60,7 @@ export async function GET(req: NextRequest) {
   const { data: profile } = await supabase
     .from('users')
     .select('company_id')
-    .eq('id', session.user.id)
+    .eq('id', user.id)
     .maybeSingle();
 
   if (!profile?.company_id) {
@@ -82,9 +82,9 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   // Create entity from draft data (called by dashboard client component after restoring draft)
   const supabase = await createSupabaseServerClient();
-  const { data: { session } } = await supabase.auth.getSession();
+  const { data: { user } } = await supabase.auth.getUser();
 
-  if (!session) {
+  if (!user) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   }
 
@@ -101,7 +101,7 @@ export async function POST(req: NextRequest) {
   const { data: profile } = await admin
     .from('users')
     .select('company_id')
-    .eq('id', session.user.id)
+    .eq('id', user.id)
     .maybeSingle();
 
   if (!profile?.company_id) {
@@ -123,7 +123,7 @@ export async function POST(req: NextRequest) {
 
   try {
     if (documentType === 'quote') {
-      const result = await createQuoteFromDraft(admin, companyId, session.user.id, documentData);
+      const result = await createQuoteFromDraft(admin, companyId, user.id, documentData);
       return NextResponse.json({
         success: true,
         redirectUrl: `/${slug}/quotes/${result.quoteId}/blank-build`,

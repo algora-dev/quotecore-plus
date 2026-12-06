@@ -16,16 +16,16 @@ export const runtime = 'nodejs';
 export async function POST(req: NextRequest) {
   const supabase = await createSupabaseServerClient();
   const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  if (!session) {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   }
 
   const { data: profile } = await supabase
     .from('users')
     .select('company_id')
-    .eq('id', session.user.id)
+    .eq('id', user.id)
     .maybeSingle();
   if (!profile?.company_id) {
     return NextResponse.json({ error: 'No company context' }, { status: 403 });
@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
     .from('takeoff_diagnostics')
     .insert({
       company_id: profile.company_id,
-      user_id: session.user.id,
+      user_id: user.id,
       user_agent: typeof snapshot.userAgent === 'string' ? snapshot.userAgent.slice(0, 1024) : '',
       payload: {
         events: snapshot.events,

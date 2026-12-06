@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { skipIsolatedCron } from '@/app/lib/cron/guard';
 import { sendEmail } from '@/app/lib/email/send';
 import { getFreeScanServiceClient } from '@/app/lib/free-tools/aiScanGate';
 
@@ -46,6 +47,8 @@ function emailBody(scans: number, cap: number, capped: boolean): { html: string;
 }
 
 export async function GET(req: Request) {
+  const skipped = skipIsolatedCron();
+  if (skipped) return skipped;
   const secret = process.env.CRON_SECRET;
   if (!secret) {
     console.error('[cron/free-ai-scan-budget] CRON_SECRET is not configured');

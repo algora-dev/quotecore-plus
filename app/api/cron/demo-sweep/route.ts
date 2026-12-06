@@ -1,11 +1,14 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
+import { skipIsolatedCron } from '@/app/lib/cron/guard';
 import { createAdminClient } from '@/app/lib/supabase/admin';
 import { cleanupDemoSession } from '@/app/lib/demo/cleanup';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 export const maxDuration = 120;
 export async function GET(request: NextRequest) {
+  const skipped = skipIsolatedCron();
+  if (skipped) return skipped;
   const secret = process.env.CRON_SECRET;
   const supplied = Buffer.from(request.headers.get('authorization') ?? ''); const expected = Buffer.from(`Bearer ${secret ?? ''}`);
   if (!secret || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

@@ -8,12 +8,15 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { skipIsolatedCron } from '@/app/lib/cron/guard';
 import { processNextExport } from '@/app/lib/integrations/execution/dispatch';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 55; // Stay under Vercel's 60s timeout
 
 export async function GET(request: NextRequest) {
+  const skipped = skipIsolatedCron();
+  if (skipped) return skipped;
   // Verify cron secret
   const authHeader = request.headers.get('authorization');
   const cronSecret = process.env.CRON_SECRET;

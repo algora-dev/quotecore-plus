@@ -30,8 +30,8 @@ function customVoiceReserveMicroUsd(): number {
  */
 async function handlePost(req: NextRequest) {
   const supabase = await createSupabaseServerClient();
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
 
   const profile = await requireCompanyContext();
   let custom = false;

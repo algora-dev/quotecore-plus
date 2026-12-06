@@ -15,15 +15,15 @@ function getCurrentPeriodStart(): string {
 /** GET /api/app/ai-quota - returns the company's AI document parse quota status */
 export async function GET(_req: NextRequest) {
   const supabase = await createSupabaseServerClient();
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session) {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   }
 
   const { data: profile } = await supabase
     .from('users')
     .select('company_id')
-    .eq('id', session.user.id)
+    .eq('id', user.id)
     .maybeSingle();
 
   if (!profile?.company_id) {
