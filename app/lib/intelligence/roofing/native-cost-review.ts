@@ -30,32 +30,25 @@ function libraryCheck(company: string, lib: CostLibrary) {
     /^[A-Z]{3}$/.test(lib.currency) &&
       isUuid(lib.collection.id) &&
       lib.collection.company_id === company &&
-      lib.collection.is_bootstrap === true &&
       (lib.collection.currency == null || lib.collection.currency === lib.currency),
-    'native workspace currency and default collection',
+    'native workspace currency and active collection',
   );
   ensure(
-    lib.rows.length <= 1000 &&
-      lib.rows.every(
-        (r) =>
-          r.company_id === company &&
-          r.collection_id === lib.collection.id &&
-          r.is_active === true &&
-          isUuid(r.id),
-      ),
+    lib.rows.length <= 5000 &&
+      lib.rows.every((r) => r.company_id === company && r.is_active === true && isUuid(r.id)),
     'native library scope',
   );
   unique(lib.rows, (r) => String(r.id), 'native library identities');
 }
-const scalar = (r: Row) =>
-  ['area', 'lineal', 'linear'].includes(String(r.measurement_type)) &&
+const eligibleComponent = (r: Row) =>
+  ['area', 'lineal', 'linear', 'each', 'count'].includes(String(r.measurement_type)) &&
   r.pricing_setup_practice === false &&
-  (r.sold_by == null || r.sold_by === 'area') &&
-  r.units_per_area_enabled !== true &&
-  (r.quantity_spacing_m == null || r.quantity_spacing_m === 0) &&
-  ['none', 'percent'].includes(String(r.default_waste_type)) &&
+  (r.sold_by == null || r.sold_by === 'area' || r.sold_by === 'lineal') &&
+  ['none', 'percent', 'fixed', 'fixed_per_segment'].includes(
+    String(r.default_waste_type ?? 'none'),
+  ) &&
   ['per_unit', 'per_pack_area', 'per_pack_length', 'per_pack_coverage'].includes(
-    String(r.pricing_strategy),
+    String(r.pricing_strategy ?? 'per_unit'),
   );
 export function costOptions(
   company: string,
@@ -68,8 +61,9 @@ export function costOptions(
   const roof = canonicalRoof(job.state, source);
   ensure(
     roof.source === 'pdf' ||
+      roof.source === 'scan' ||
       (roof.source === 'model' && job.state.structured?.source.format === 'dxf'),
-    'native PDF or DXF only for this cost review',
+    'PDF, DXF or calibrated image scan required for cost review',
   );
   const requirements = requirementReview(roof, job.state.roofScopeHistory).filter(
     (r) =>
@@ -88,9 +82,9 @@ export function costOptions(
     items: lib.rows
       .filter(
         (l) =>
-          scalar(l) &&
+          eligibleComponent(l) &&
           (r.quantity!.unit === 'm2'
-            ? l.measurement_type === 'area'
+            ? l.measurement_type === 'area' || l.sold_by === 'lineal'
             : ['lineal', 'linear'].includes(String(l.measurement_type))),
       )
       .map((l) => ({
@@ -675,7 +669,7 @@ export function nativeHandoffPlan(p: CostPreview, lib: CostLibrary) {
   const inputs = p.lines.map((l) => {
     const row = lib.rows.find((x) => x.id === l.componentId);
     ensure(
-      row && scalar(row) && digest(row) === l.componentRevision,
+      row && eligibleComponent(row) && digest(row) === l.componentRevision,
       'current reviewed native component',
     );
     return {

@@ -37,7 +37,7 @@ export type StructuredState = {
   reviewedAt?: string;
   reconstruction?: import('./reconstruct').Reconstruction;
 };
-export const MAX_MODEL = 20 * 1024 * 1024;
+export const MAX_MODEL = 50 * 1024 * 1024;
 const EPS = 1e-6,
   MAX_VERTICES = 1200;
 const obj = (x: unknown) => {

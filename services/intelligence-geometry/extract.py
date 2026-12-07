@@ -10,7 +10,7 @@ from shapely.geometry.polygon import orient
 from linework import planar_dxf,SUPPORTED
 from ifc_evidence import occurrence_evidence
 
-MAX_BYTES=20*1024*1024
+MAX_BYTES=50*1024*1024
 MAX_TRIANGLES=30000
 MAX_RINGS=80
 MAX_VERTICES=1200

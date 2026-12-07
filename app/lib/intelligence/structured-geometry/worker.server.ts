@@ -24,7 +24,7 @@ async function worker(
   timeoutMs = 90000,
 ) {
   if (bytes.length > MAX_MODEL || !bytes.length)
-    throw Error('Native processor supports files up to 20 MiB');
+    throw Error('Native processor supports files up to 50 MiB');
   if (!geometryWorkerConfigured())
     throw Error('Native model processor is not configured. Your original is retained.');
   if (format === 'ifc' && !ifcWorkerQualified())

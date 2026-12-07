@@ -500,6 +500,7 @@ export function RoofRequirementsReview({
           )}
           {current.costReviewEnabled &&
             (source === 'pdf' ||
+              source === 'scan' ||
               (source === 'model' && state.structured?.source.format === 'dxf')) && (
               <RoofCostReview
                 workspaceSlug={workspaceSlug}
