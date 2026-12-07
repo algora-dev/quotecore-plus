@@ -489,10 +489,17 @@ export function RoofCostReview({
                 {s && item && (
                   <>
                     {s.method && (
-                      <p>
-                        Using approved company mapping {s.method.id}. Confirm this job’s
-                        applicability independently.
-                      </p>
+                      <div className="qc-owner-actions" style={{ marginTop: 4 }}>
+                        <span className="qc-intel-pill" data-tone="accent">
+                          Applied from your company rule
+                        </span>
+                        <QcButton
+                          disabled={busy}
+                          onClick={() => update(r.id, { method: undefined, reason: '' })}
+                        >
+                          Override for this job
+                        </QcButton>
+                      </div>
                     )}
                     <p>
                       Saved material rate: {String(item.materialRate)} · labour rate:{' '}

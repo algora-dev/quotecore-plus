@@ -13,7 +13,7 @@ import {
   createSupabaseServerClient,
 } from '../../supabase/server';
 import { isDemoCompany } from '../../demo/context';
-import { ownerPilotEnabled } from './access';
+import { intelligenceAccessEnabled } from './access';
 import {
   boundedText,
   num,
@@ -28,6 +28,7 @@ import {
   geometrySchema,
   report,
   effectiveRules,
+  selectRelevantRules,
   type State,
   type Attempt,
 } from './core';
@@ -113,10 +114,11 @@ import { loadCompanyEntitlements } from '../../billing/entitlements';
 import { readComponentCapacity } from '../../billing/component-capacity';
 const bucket = 'intelligence-owner-private',
   jobs = 'intelligence_owner_jobs',
-  rules = 'intelligence_owner_rules';
+  rules = 'intelligence_owner_rules',
+  bipTable = 'company_intelligence_profiles';
 const modelBucket = 'intelligence-geometry-private';
 const modelPath = (a: Access, row: Row, format: 'ifc' | 'dxf') =>
-  `${a.company}/${a.user}/${row.id}/source.${format}`;
+  `${a.company}/${row.user_id ?? a.user}/${row.id}/source.${format}`;
 const digest = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const uuid = (x: unknown): string => {
   if (
@@ -126,38 +128,62 @@ const uuid = (x: unknown): string => {
     throw Error('Invalid job identity');
   return x;
 };
-type Row = { id: string; revision: number; state: State; updated_at: string };
+type Row = { id: string; user_id?: string; revision: number; state: State; updated_at: string };
 export async function authorize(host: string) {
   const user = await requireUser(),
     p = await requireCompanyContext();
   if (
     !p.company_id ||
-    !ownerPilotEnabled(p.company_id, host) ||
     user.is_anonymous ||
     p.id !== user.id ||
     !['owner', 'admin'].includes(p.role) ||
     'isImpersonating' in p ||
     'isBeingImpersonated' in p ||
-    (await isDemoCompany(p.company_id)) ||
-    !(await loadCompanyEntitlements(p.company_id)).isActive
+    (await isDemoCompany(p.company_id))
+  )
+    throw Error('Intelligence access unavailable');
+  const entitlements = await loadCompanyEntitlements(p.company_id);
+  if (
+    !entitlements.isActive ||
+    !intelligenceAccessEnabled(p.company_id, host, entitlements.intelligenceJobsLimit)
   )
     throw Error('Intelligence access unavailable');
   return {
     company: p.company_id,
     user: p.id,
+    jobsLimit: entitlements.intelligenceJobsLimit,
+    jobsUsed: entitlements.intelligenceJobsUsed,
     db: createAdminClient() as unknown as SupabaseClient,
   };
+}
+async function chargeJobCredit(a: Access, jobId: string) {
+  if (a.jobsLimit <= 0) return;
+  const { data, error } = await a.db.rpc('claim_intelligence_job_credit', {
+    p_company_id: a.company,
+    p_job_id: jobId,
+    p_jobs_limit: a.jobsLimit,
+  });
+  if (error) return;
+  const row = (Array.isArray(data) ? data[0] : data) as
+    | { allowed?: boolean; jobs_used?: number; jobs_limit?: number }
+    | undefined;
+  if (row && row.allowed === false) {
+    throw Error(
+      `Monthly Intelligence job allowance reached (${row.jobs_used ?? a.jobsUsed}/${row.jobs_limit ?? a.jobsLimit}). Upgrade your Intelligence tier to process more jobs this month.`,
+    );
+  }
 }
 type Access = Awaited<ReturnType<typeof authorize>>;
 const query = (a: Access) =>
   a.db
     .from(jobs)
-    .select('id,revision,state,updated_at')
+    .select('id,user_id,revision,state,updated_at')
     .eq('company_id', a.company)
-    .eq('user_id', a.user)
     .neq('id', bipId(a.company, a.user));
 async function get(a: Access, id: unknown): Promise<Row> {
-  const { data, error } = await query(a).eq('id', uuid(id)).maybeSingle();
+  const safeId = uuid(id);
+  if (safeId[14] === '8') throw Error('Job unavailable');
+  const { data, error } = await query(a).eq('id', safeId).maybeSingle();
   if (error || !data) throw Error('Job unavailable');
   return data as Row;
 }
@@ -167,15 +193,14 @@ async function save(a: Access, row: Row, state: State): Promise<Row> {
     .update({ state, revision: row.revision + 1, updated_at: new Date().toISOString() })
     .eq('id', row.id)
     .eq('company_id', a.company)
-    .eq('user_id', a.user)
     .eq('revision', row.revision)
-    .select('id,revision,state,updated_at')
+    .select('id,user_id,revision,state,updated_at')
     .maybeSingle();
   if (error || !data) throw Error('Job changed. Refresh to continue.');
   return data as Row;
 }
 const path = (a: Access, row: Row, kind: 'pdf' | 'png') =>
-  `${a.company}/${a.user}/${row.id}/source.${kind}`;
+  `${a.company}/${row.user_id ?? a.user}/${row.id}/source.${kind}`;
 async function bytes(a: Access, row: Row, kind: 'pdf' | 'png') {
   const { data, error } = await a.db.storage.from(bucket).download(path(a, row, kind));
   const max = kind === 'pdf' ? MAX_PDF : MAX_PNG;
@@ -275,7 +300,11 @@ async function scan(a: Access, row: Row, host: string, consent: unknown) {
     source = s.source?.kind === 'image' ? image : await bytes(a, row, 'pdf');
   if (digest(source) !== s.source!.hash || digest(image) !== s.plan!.hash)
     throw Error('Source changed. Start a new job.');
-  const memory = effectiveRules(
+  const dossierContext = s.dossier
+    ? s.dossier.pages.flatMap((p) => p.hits.map((h) => h.excerpt)).join(' ')
+    : '';
+  const jobContext = `${s.title} ${s.scope} ${dossierContext}`;
+  const memory = selectRelevantRules(
     (await visibleRules(a))
       .filter(
         (r) =>
@@ -285,9 +314,10 @@ async function scan(a: Access, row: Row, host: string, consent: unknown) {
           activeMemory(r.record, { companyId: a.company, userId: a.user, nowMs: Date.now() }),
       )
       .map((r) => r.record),
+    jobContext,
+    14000,
+    30,
   );
-  if (memory.length > 30 || memory.reduce((n, m) => n + m.content.length, 0) > 16000)
-    throw Error('Too many active rules. Review knowledge first.');
   const previous = scans(s)[0];
   const ruleVersions = memory.map((m) => `${m.id}:${m.version}`).sort();
   if (
@@ -305,7 +335,7 @@ async function scan(a: Access, row: Row, host: string, consent: unknown) {
   };
   const { data: claim, error: claimError } = await a.db.rpc('claim_intelligence_owner_scan', {
     p_company: a.company,
-    p_user: a.user,
+    p_user: row.user_id ?? a.user,
     p_job: row.id,
     p_revision: row.revision,
     p_cap: callCap(),
@@ -313,6 +343,7 @@ async function scan(a: Access, row: Row, host: string, consent: unknown) {
   });
   if (claimError || !Array.isArray(claim) || claim.length !== 1)
     throw Error('Scan not started. Refresh job or check workspace request allowance.');
+  await chargeJobCredit(a, row.id);
   const claimed = claim[0] as Row;
   let result: Attempt, receipt: Attempt['receipt'];
   try {
@@ -445,33 +476,72 @@ function bipPorts(a: Access, trace?: ReturnType<typeof supportTrace>): BipPorts 
   return {
     async read(id) {
       const { data, error } = await a.db
+        .from(bipTable)
+        .select('revision,state,updated_at')
+        .eq('company_id', a.company)
+        .maybeSingle();
+      if (error) throw Error('BIP storage unavailable');
+      if (data) {
+        return {
+          id,
+          revision: data.revision,
+          state: data.state,
+          updated_at: data.updated_at,
+        } as BipRow;
+      }
+      // Seamless backwards-compatible fallback from legacy per-user BIP row in intelligence_owner_jobs.
+      const { data: legacy, error: legacyErr } = await a.db
         .from(jobs)
         .select(select)
         .eq('id', id)
         .eq('company_id', a.company)
-        .eq('user_id', a.user)
         .maybeSingle();
-      if (error) throw Error('BIP storage unavailable');
-      return data as BipRow | null;
+      if (legacyErr) throw Error('BIP storage unavailable');
+      if (legacy) {
+        await a.db
+          .from(bipTable)
+          .insert({
+            company_id: a.company,
+            revision: legacy.revision,
+            state: legacy.state,
+            updated_by: a.user,
+            updated_at: legacy.updated_at,
+          })
+          .then(
+            () => undefined,
+            () => undefined,
+          );
+        return legacy as BipRow;
+      }
+      return null;
     },
-    async insert(id, state) {
+    async insert(_id, state) {
       const { error } = await a.db
-        .from(jobs)
-        .insert({ id, company_id: a.company, user_id: a.user, state });
+        .from(bipTable)
+        .insert({ company_id: a.company, state, updated_by: a.user });
       if (error && error.code !== '23505') throw Error('BIP could not be created');
     },
     async cas(row, state) {
       const { data, error } = await a.db
-        .from(jobs)
-        .update({ state, revision: row.revision + 1, updated_at: new Date().toISOString() })
-        .eq('id', row.id)
+        .from(bipTable)
+        .update({
+          state,
+          revision: row.revision + 1,
+          updated_by: a.user,
+          updated_at: new Date().toISOString(),
+        })
         .eq('company_id', a.company)
-        .eq('user_id', a.user)
         .eq('revision', row.revision)
-        .select(select)
+        .select('revision,state,updated_at')
         .maybeSingle();
       if (error) throw Error('BIP write unavailable');
-      return data as BipRow | null;
+      if (!data) return null;
+      return {
+        id: row.id,
+        revision: data.revision,
+        state: data.state,
+        updated_at: data.updated_at,
+      } as BipRow;
     },
     async mint(path) {
       const target = storageBucket(path),
@@ -832,16 +902,20 @@ export async function execute(
     });
   }
   if (action === 'list') {
-    const { data, error } = await query(a).order('updated_at', { ascending: false }).limit(50);
+    const { data, error } = await query(a).order('updated_at', { ascending: false }).limit(60);
     if (error)
       throw Error(
         'Intelligence database is not configured. Ask the installer to apply the pilot migration.',
       );
+    const visibleJobs = (data ?? [])
+      .filter((r) => typeof r.id === 'string' && r.id[14] !== '8')
+      .slice(0, 50);
     return {
-      jobs: data ?? [],
+      jobs: visibleJobs,
       live: ready(),
       model: process.env.QC_INTELLIGENCE_VISION_MODEL ?? null,
       budget: await budget(a),
+      monthlyUsage: { used: a.jobsUsed, limit: a.jobsLimit },
     };
   }
   if (action === 'rules')
@@ -982,6 +1056,7 @@ export async function execute(
       scanRoutingEnabled: scanRoutingQualified(),
       ifcEnabled: ifcWorkerQualified(),
       budget: await budget(a),
+      monthlyUsage: { used: a.jobsUsed, limit: a.jobsLimit },
     };
   }
   if (action === 'libraries') {
@@ -1460,6 +1535,7 @@ export async function execute(
   if (action === 'scan-route') {
     if (!scanRoutingQualified() || !s.source || s.source.kind === 'image' || s.pdfEvidence)
       throw Error('New vector routing unavailable; retain existing measurement evidence');
+    await chargeJobCredit(a, row.id);
     const original = await bytes(a, row, 'pdf');
     if (digest(original) !== s.source.hash) throw Error('Original PDF changed');
     let dossier = s.dossier?.sourceHash === s.source.hash ? s.dossier : undefined;

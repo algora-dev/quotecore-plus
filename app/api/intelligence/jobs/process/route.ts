@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createAdminClient } from '@/app/lib/supabase/admin';
+import { loadCompanyEntitlements } from '@/app/lib/billing/entitlements';
 import type { State } from '@/app/lib/intelligence/owner-pilot/core';
 import { MAX_MODEL } from '@/app/lib/intelligence/structured-geometry/core';
 import {
@@ -106,6 +107,22 @@ async function processClaimedJob(
 
     const row = jobData as JobRow;
     const s = row.state;
+    const ent = await loadCompanyEntitlements(item.company_id);
+    if (ent.intelligenceJobsLimit > 0) {
+      const { data: creditData } = await db.rpc('claim_intelligence_job_credit', {
+        p_company_id: item.company_id,
+        p_job_id: item.job_id,
+        p_jobs_limit: ent.intelligenceJobsLimit,
+      });
+      const credit = (Array.isArray(creditData) ? creditData[0] : creditData) as
+        | { allowed?: boolean; jobs_used?: number; jobs_limit?: number }
+        | undefined;
+      if (credit && credit.allowed === false) {
+        return failOrRequeue(
+          `Monthly Intelligence job allowance reached (${credit.jobs_used ?? ent.intelligenceJobsUsed}/${credit.jobs_limit ?? ent.intelligenceJobsLimit})`,
+        );
+      }
+    }
     let nextState: State = s;
     let detail = 'ready';
 

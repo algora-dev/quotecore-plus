@@ -96,6 +96,7 @@ interface Props {
   onRefresh: () => void;
   onOpenKnowledge: () => void;
   onOpenBip: () => void;
+  monthlyUsage?: { used: number; limit: number } | null;
 }
 
 /**
@@ -117,6 +118,7 @@ export function IntelligenceDashboard({
   onRefresh,
   onOpenKnowledge,
   onOpenBip,
+  monthlyUsage,
 }: Props) {
   const id = useId();
   const [search, setSearch] = useState('');
@@ -199,7 +201,18 @@ export function IntelligenceDashboard({
       <div className="qc-owner-card">
         <div className="qc-owner-line">
           <div>
-            <h2 id={`${id}-dash`}>Intelligence jobs</h2>
+            <h2 id={`${id}-dash`}>
+              Intelligence jobs{' '}
+              {monthlyUsage && monthlyUsage.limit > 0 && (
+                <span
+                  className="qc-intel-pill"
+                  data-tone={monthlyUsage.used >= monthlyUsage.limit ? 'warning' : 'accent'}
+                  style={{ verticalAlign: 'middle', marginLeft: 6 }}
+                >
+                  {monthlyUsage.used} / {monthlyUsage.limit} jobs this month
+                </span>
+              )}
+            </h2>
             <p>
               Upload plans, confirm measurements &amp; pricing, then open directly in Job Space.
             </p>

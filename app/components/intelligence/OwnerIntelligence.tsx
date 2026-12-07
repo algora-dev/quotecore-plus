@@ -33,6 +33,7 @@ import type { RequirementRow } from '@/app/lib/intelligence/roofing/requirements
 import { PdfGeometryEvidence } from './PdfGeometryEvidence';
 import { CollapsibleSection } from './CollapsibleSection';
 import { IntelligenceDashboard } from './IntelligenceDashboard';
+import { FeedbackTeachCard } from './FeedbackTeachCard';
 import { IntelligenceDropzone } from './IntelligenceDropzone';
 import { IntelligenceLoadingOverlay } from './IntelligenceLoadingOverlay';
 type Row = { id: string; revision: number; state: State; updated_at: string };
@@ -71,6 +72,7 @@ type Result = BipResult & {
   error?: string;
   offcuts?: ReturnType<typeof trialOffcuts>;
   budget?: { used: number; cap: number };
+  monthlyUsage?: { used: number; limit: number };
   matches?: { label: string; items: { name: string; library: string; type: string }[] }[];
 };
 async function request(body: Record<string, unknown>): Promise<Result> {
@@ -139,6 +141,7 @@ export function OwnerIntelligence({
     [note, setNote] = useState(''),
     [matches, setMatches] = useState<Result['matches']>(),
     [budget, setBudget] = useState<Result['budget']>(),
+    [monthlyUsage, setMonthlyUsage] = useState<Result['monthlyUsage'] | null>(null),
     [offcuts, setOffcuts] = useState<Result['offcuts']>(),
     [directions, setDirections] = useState<Record<number, { pitch: string; angle: string }>>({}),
     [cover, setCover] = useState(''),
@@ -199,6 +202,7 @@ export function OwnerIntelligence({
     setLive(!!r.live);
     setModel(r.model ?? null);
     setBudget(r.budget);
+    if (r.monthlyUsage) setMonthlyUsage(r.monthlyUsage);
   }
   async function load(id: string, init = false) {
     const r = await request({ action: 'get', id });
@@ -212,6 +216,7 @@ export function OwnerIntelligence({
     setLive(!!r.live);
     setModel(r.model ?? null);
     setBudget(r.budget);
+    if (r.monthlyUsage) setMonthlyUsage(r.monthlyUsage);
     if (init) {
       setTolerance(String(r.job.state.policy.limitPercent));
       setReason(r.job.state.policy.reason ?? '');
@@ -568,6 +573,7 @@ export function OwnerIntelligence({
                 setTab('improve');
                 setError('');
               }}
+              monthlyUsage={monthlyUsage}
             />
           ) : (
             state && (
@@ -1660,7 +1666,7 @@ export function OwnerIntelligence({
                         <div className="qc-owner-actions">
                           <QcButton
                             variant="primary"
-                            disabled={!!busy || ss.length !== 2 || !note.trim()}
+                            disabled={!!busy || ss.length < 1 || !note.trim()}
                             onClick={() =>
                               run('Recording review…', async () => {
                                 await mutate(row, 'review', { note });
@@ -1691,6 +1697,22 @@ export function OwnerIntelligence({
                     )}
                   </CollapsibleSection>
                 )}
+                <FeedbackTeachCard
+                  jobTitle={state.title}
+                  busy={!!busy}
+                  onTeach={async ({ subject: ruleSubject, content, scope: ruleScope }) => {
+                    await run('Saving company learning rule…', async () => {
+                      const res = await request({
+                        action: 'teach',
+                        subject: ruleSubject,
+                        content,
+                        scope: ruleScope,
+                        approved: true,
+                      });
+                      if (res.rules) setRules(res.rules);
+                    });
+                  }}
+                />
               </>
             )
           )}

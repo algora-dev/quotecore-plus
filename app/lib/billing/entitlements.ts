@@ -171,6 +171,10 @@ export interface CompanyEntitlements {
   aiAssistPointsRemaining: number;
   /** True when the plan doesn't include AI Assist at all (NULL limit). */
   aiAssistBlocked: boolean;
+  /** Tier 3 Intelligence monthly jobs allowance (0 = not enabled on plan). */
+  intelligenceJobsLimit: number;
+  /** Tier 3 Intelligence jobs credited in the current UTC month. */
+  intelligenceJobsUsed: number;
   storageLimitBytes: number;
   storageUsedBytes: number;
   storageTopupBytes: number;
@@ -319,6 +323,7 @@ export const loadCompanyEntitlements = cache(
       usageResult,
       aiPointsResult,
       customResult,
+      intelUsageResult,
     ] = await Promise.all([
       // billing_model is not yet in the supplied generated DB types.
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -357,6 +362,18 @@ export const loadCompanyEntitlements = cache(
         .select('stripe_account_id, stripe_mode, stripe_subscription_id, stripe_customer_id, purchased_entitlements, provider_status, monthly_cents, period_start, period_end')
         .eq('company_id', companyId)
         .maybeSingle(),
+      // Tier 3 Intelligence monthly job usage (additive table, fail-safe read).
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (admin as any)
+        .from('intelligence_job_usage')
+        .select('jobs_used, jobs_limit')
+        .eq('company_id', companyId)
+        .eq('period_start', periodStart)
+        .maybeSingle()
+        .then(
+          (res: { data?: { jobs_used?: number; jobs_limit?: number } | null }) => res?.data ?? null,
+          () => null,
+        ),
     ]);
 
     if (companyResult.error) {
@@ -448,6 +465,15 @@ export const loadCompanyEntitlements = cache(
     const componentCount = capacity?.used ?? (compCountResult.data as number | null) ?? 0;
     const componentLimit = capacity?.limit ?? null;
 
+    const intelRow = intelUsageResult as { jobs_used?: number; jobs_limit?: number } | null;
+    const pilotFallbackLimit =
+      process.env.QC_INTELLIGENCE_OWNER_PILOT === 'true' &&
+      process.env.QC_INTELLIGENCE_OWNER_COMPANY === companyId
+        ? Math.max(1, Number(process.env.QC_INTELLIGENCE_MONTHLY_LIMIT ?? '50') || 50)
+        : 0;
+    const intelligenceJobsLimit = Math.max(Number(intelRow?.jobs_limit ?? 0), pilotFallbackLimit);
+    const intelligenceJobsUsed = Math.max(0, Number(intelRow?.jobs_used ?? 0));
+
     return {
       companyId,
       billingModel: company.billing_model,
@@ -484,6 +510,8 @@ export const loadCompanyEntitlements = cache(
         ? Math.max(0, customEnt.scanTokens - (paidUsage?.scanTokensUsed ?? 0))
         : ((aiPointsResult?.data as { remaining?: number }[] | null)?.[0]?.remaining) ?? 0,
       aiAssistBlocked: customEnt ? (customRestricted || customEnt.scanTokens === 0) : ((aiPointsResult?.data as { is_blocked?: boolean }[] | null)?.[0]?.is_blocked) ?? true,
+      intelligenceJobsLimit,
+      intelligenceJobsUsed,
       storageLimitBytes: (customEnt ? customEnt.storageBytes : plan.storage_limit_bytes) + company.storage_topup_bytes,
       storageUsedBytes: paidUsage?.storageUsedBytes ?? company.storage_used_bytes,
       storageTopupBytes: company.storage_topup_bytes,

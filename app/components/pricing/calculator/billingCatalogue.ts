@@ -142,3 +142,63 @@ export function buildSubscriptionItemChanges(snapshot: CompleteSubscriptionItems
   for (const next of wanted) if (!current.lines.some(r => r.productKey === next.productKey)) changes.push({ price: map[next.code], quantity: 1 });
   return changes;
 }
+
+/**
+ * QuoteCore+ 3-Tier Commercial Model descriptor (additive — leaves the 14-item
+ * V4 Stripe price map completely intact).
+ *   Tier 1: Manual Estimating & Quoting (Core + Capacity + optional Digital Takeoff)
+ *   Tier 2: AI-Assisted (Manual + Roof Scan Assist + Smart Assistant)
+ *   Tier 3: Intelligence Layer (Metered by monthly jobs processed: 20 / 50 / 100)
+ */
+export const PRODUCT_TIERS = [
+  {
+    key: 'manual',
+    tier: 1,
+    name: 'Manual Estimating',
+    summary: 'Full manual estimating, quoting, Job Space, and optional Digital Takeoff.',
+  },
+  {
+    key: 'ai_assisted',
+    tier: 2,
+    name: 'AI-Assisted',
+    summary: 'Everything in Manual plus Roof Scan Assist and Smart Assistant.',
+  },
+  {
+    key: 'intelligence',
+    tier: 3,
+    name: 'QuoteCore+ Intelligence',
+    summary: 'End-to-end automated intake, vector/AI extraction, native pricing handoff, and company learning — metered per job processed each month.',
+  },
+] as const;
+
+export interface IntelligenceAddonTier {
+  code: 'intelligence_20' | 'intelligence_50' | 'intelligence_100';
+  label: string;
+  monthlyJobs: number;
+  lookupKey: (currency: 'USD' | 'NZD') => string;
+  description: string;
+}
+
+export const INTELLIGENCE_TIERS: readonly IntelligenceAddonTier[] = [
+  {
+    code: 'intelligence_20',
+    label: 'Intelligence · 20 jobs / month',
+    monthlyJobs: 20,
+    lookupKey: (currency) => `qcp_intelligence_20_${currency.toLowerCase()}_monthly_v1`,
+    description: 'Process up to 20 roofing jobs per month through QuoteCore+ Intelligence.',
+  },
+  {
+    code: 'intelligence_50',
+    label: 'Intelligence · 50 jobs / month',
+    monthlyJobs: 50,
+    lookupKey: (currency) => `qcp_intelligence_50_${currency.toLowerCase()}_monthly_v1`,
+    description: 'Process up to 50 roofing jobs per month through QuoteCore+ Intelligence.',
+  },
+  {
+    code: 'intelligence_100',
+    label: 'Intelligence · 100 jobs / month',
+    monthlyJobs: 100,
+    lookupKey: (currency) => `qcp_intelligence_100_${currency.toLowerCase()}_monthly_v1`,
+    description: 'Process up to 100 roofing jobs per month through QuoteCore+ Intelligence.',
+  },
+] as const;

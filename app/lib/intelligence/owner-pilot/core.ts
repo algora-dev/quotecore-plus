@@ -278,6 +278,61 @@ export function effectiveRules(records: MemoryRecord[]): MemoryRecord[] {
   }
   return [...bySubject.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
+/** Relevance-ranked rule selector so companies can accumulate 100+ rules without hitting prompt walls. */
+export function selectRelevantRules(
+  records: MemoryRecord[],
+  contextText: string,
+  maxChars = 14000,
+  maxCount = 30,
+): MemoryRecord[] {
+  const active = effectiveRules(records);
+  if (
+    active.length <= maxCount &&
+    active.reduce((sum, r) => sum + r.content.length, 0) <= maxChars
+  ) {
+    return active;
+  }
+  const tokenize = (s: string) =>
+    new Set(
+      s
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .split(' ')
+        .filter((w) => w.length >= 3),
+    );
+  const ctxTokens = tokenize(contextText);
+  const scored = active.map((r) => {
+    const tagMatch = r.subject.match(/\[([^\]]+)\]/);
+    const explicitTags = tagMatch
+      ? tagMatch[1]
+          .split(/[,|/]/)
+          .map((t) => t.trim().toLowerCase())
+          .filter(Boolean)
+      : [];
+    const ruleTokens = tokenize(`${r.subject} ${r.content}`);
+    let overlap = 0;
+    for (const w of ruleTokens) {
+      if (ctxTokens.has(w)) overlap += 1;
+    }
+    const tagHits = explicitTags.filter((t) =>
+      [...tokenize(t)].some((w) => ctxTokens.has(w)),
+    ).length;
+    const isGeneral = explicitTags.length === 0;
+    const score =
+      tagHits * 10 + overlap * 2 + (isGeneral ? 3 : 0) + (r.scope.kind === 'company' ? 1 : 0);
+    return { record: r, score, at: r.approval?.atMs ?? 0 };
+  });
+  scored.sort((a, b) => b.score - a.score || b.at - a.at || a.record.id.localeCompare(b.record.id));
+  const chosen: MemoryRecord[] = [];
+  let chars = 0;
+  for (const item of scored) {
+    if (chosen.length >= maxCount) break;
+    if (chars + item.record.content.length > maxChars && chosen.length > 0) continue;
+    chosen.push(item.record);
+    chars += item.record.content.length;
+  }
+  return chosen.sort((a, b) => a.id.localeCompare(b.id));
+}
 export function makeRule(
   companyId: string,
   actorId: string,

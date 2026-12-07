@@ -24,3 +24,19 @@ export function ownerPilotEnabled(
     hostname !== 'www.quote-core.com'
   );
 }
+
+/**
+ * Entitlement-driven Tier 3 Intelligence access gate.
+ * Preserves the owner isolated pilot override AND unlocks Intelligence for any
+ * paying company whose entitlement includes a monthly Intelligence job allowance.
+ */
+export function intelligenceAccessEnabled(
+  companyId: string,
+  host: string,
+  intelligenceJobsLimit: number,
+  env: Record<string, string | undefined> = process.env,
+) {
+  if (ownerPilotEnabled(companyId, host, env)) return true;
+  if (!companyId || intelligenceJobsLimit <= 0) return false;
+  return env.QC_INTELLIGENCE_ENABLED === 'true' || env.QC_INTELLIGENCE_OWNER_PILOT === 'true';
+}

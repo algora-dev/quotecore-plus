@@ -1,4 +1,4 @@
-import { ownerPilotEnabled } from '@/app/lib/intelligence/owner-pilot/access';
+import { intelligenceAccessEnabled } from '@/app/lib/intelligence/owner-pilot/access';
 import type { Metadata } from 'next';
 import { PushSessionBridge } from '@/app/components/pwa/PushSessionBridge';
 
@@ -256,7 +256,7 @@ export default async function WorkspaceLayout({
           entitlements={{ features: entitlements.features }}
           isSupplier={(company as { is_supplier?: boolean }).is_supplier ?? false}
           assistantAvailable={!!smartAssistantOn}
-          intelligenceAvailable={!demoContext && ['owner','admin'].includes(profile.role) && !('isImpersonating' in profile) && !('isBeingImpersonated' in profile) && ownerPilotEnabled(company.id,shellHost)}
+          intelligenceAvailable={!demoContext && ['owner','admin'].includes(profile.role) && !('isImpersonating' in profile) && !('isBeingImpersonated' in profile) && intelligenceAccessEnabled(company.id,shellHost,entitlements.intelligenceJobsLimit)}
           notices={<>
             {demoContext && <DemoExperience sessionId={demoContext.sessionId} workspaceSlug={slug} expiresAt={demoContext.expiresAt} initialState={demoContext.tutorialState} />}
             {announcement && <GlobalAnnouncementBanner config={announcement} />}
