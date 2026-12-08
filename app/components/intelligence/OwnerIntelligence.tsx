@@ -743,7 +743,7 @@ export function OwnerIntelligence({
                   )}
                   {scanRoutingEnabled && state.source?.kind !== 'image' && state.source && (
                     <div className="qc-owner-actions">
-                      {!state.pdfEvidence && (
+                      {(!state.pdfEvidence || !state.pdfEvidence.document.topology) && (
                         <QcButton
                           variant="primary"
                           disabled={!!busy}
@@ -751,7 +751,9 @@ export function OwnerIntelligence({
                             run('Extracting PDF roof geometry…', () => routeDrawing(row))
                           }
                         >
-                          {route ? 'Retry PDF extraction' : 'Extract roof geometry from PDF'}
+                          {route || state.pdfEvidence
+                            ? 'Retry PDF geometry extraction'
+                            : 'Extract roof geometry from PDF'}
                         </QcButton>
                       )}
                       {route && (

@@ -13,5 +13,5 @@ export const AI_MODELS = {
   takeoffScanLow: process.env.AI_TAKEOFF_MODEL_LOW || 'gpt-6-luna',
   takeoffScanHigh: process.env.AI_TAKEOFF_MODEL_HIGH || 'gpt-6.1-sol',
   takeoffScanDefault: process.env.AI_TAKEOFF_MODEL || 'gpt-5.6-luna',
-  intelligenceVision: () => process.env.QC_INTELLIGENCE_VISION_MODEL ?? null,
+  intelligenceVision: () => process.env.QC_INTELLIGENCE_VISION_MODEL || 'gpt-4o',
 } as const;

@@ -112,6 +112,7 @@ import { resolveBillingType } from '../../billing/company-type';
 import { nativeStageReceipt } from './bip-native-stage-contract';
 import { loadCompanyEntitlements } from '../../billing/entitlements';
 import { readComponentCapacity } from '../../billing/component-capacity';
+import { AI_MODELS } from '../../ai/models';
 const bucket = 'intelligence-owner-private',
   jobs = 'intelligence_owner_jobs',
   rules = 'intelligence_owner_rules',
@@ -274,11 +275,17 @@ function scanRoutingQualified() {
     process.env.QC_INTELLIGENCE_ROOF_3D_QUALIFIED === 'true'
   );
 }
+function intelligenceOpenAiKey() {
+  return process.env.QC_INTELLIGENCE_OPENAI_API_KEY || process.env.OPENAI_API_KEY || '';
+}
+function intelligenceVisionModel() {
+  return AI_MODELS.intelligenceVision();
+}
 function ready() {
   return (
     process.env.QC_INTELLIGENCE_OWNER_OPENAI === 'true' &&
-    !!process.env.OPENAI_API_KEY &&
-    !!process.env.QC_INTELLIGENCE_VISION_MODEL
+    !!intelligenceOpenAiKey() &&
+    !!intelligenceVisionModel()
   );
 }
 function current(row: Row, revision: unknown) {
@@ -292,7 +299,7 @@ async function scan(a: Access, row: Row, host: string, consent: unknown) {
   if (consent !== true || !ready()) throw Error('Live OpenAI scan is disabled or not authorized.');
   if (!canStart(row.state)) throw Error('No scan is available. Check the job and attempt limit.');
   const s = row.state,
-    model = process.env.QC_INTELLIGENCE_VISION_MODEL!;
+    model = intelligenceVisionModel();
   if (s.source?.kind === 'image' && !scanRoutingQualified())
     throw Error('Standalone image scan is not enabled');
   if (!/^[a-zA-Z0-9_.:-]{1,100}$/.test(model)) throw Error('Invalid model configuration');
@@ -349,7 +356,7 @@ async function scan(a: Access, row: Row, host: string, consent: unknown) {
   try {
     await authorize(host);
     const client = new OpenAI({
-      apiKey: process.env.OPENAI_API_KEY,
+      apiKey: intelligenceOpenAiKey(),
       baseURL: 'https://api.openai.com/v1',
       maxRetries: 0,
       timeout: 90000,
@@ -913,7 +920,7 @@ export async function execute(
     return {
       jobs: visibleJobs,
       live: ready(),
-      model: process.env.QC_INTELLIGENCE_VISION_MODEL ?? null,
+      model: intelligenceVisionModel(),
       budget: await budget(a),
       monthlyUsage: { used: a.jobsUsed, limit: a.jobsLimit },
     };
@@ -1050,7 +1057,7 @@ export async function execute(
     return {
       job: row,
       live: ready(),
-      model: process.env.QC_INTELLIGENCE_VISION_MODEL ?? null,
+      model: intelligenceVisionModel(),
       report: report(s),
       geometryEnabled: geometryWorkerConfigured(),
       scanRoutingEnabled: scanRoutingQualified(),
@@ -1533,7 +1540,12 @@ export async function execute(
     };
   }
   if (action === 'scan-route') {
-    if (!scanRoutingQualified() || !s.source || s.source.kind === 'image' || s.pdfEvidence)
+    if (
+      !scanRoutingQualified() ||
+      !s.source ||
+      s.source.kind === 'image' ||
+      (s.pdfEvidence && s.pdfEvidence.document.topology)
+    )
       throw Error('New vector routing unavailable; retain existing measurement evidence');
     await chargeJobCredit(a, row.id);
     const original = await bytes(a, row, 'pdf');
@@ -1914,13 +1926,31 @@ export async function execute(
       throw Error('Upload the original PDF and select a page first');
     if (s.pdfNativePage !== undefined)
       throw Error('Use drawing-set page selection to preserve current evidence');
-    const document = await extractPdfPaths(
-      await bytes(a, row, 'pdf'),
-      s.source.hash,
-      s.plan!.page,
-      trace,
-    );
-    return { job: await save(a, row, { ...s, scanRouting: undefined, pdfEvidence: { document } }) };
+    const original = await bytes(a, row, 'pdf');
+    let dossier = s.dossier?.sourceHash === s.source.hash ? s.dossier : undefined;
+    if (!dossier) {
+      try {
+        dossier = await extractDossier(original, s.source.hash, trace, 40000);
+      } catch {
+        /* continue with page vector extraction even if full dossier fails */
+      }
+    }
+    const document = await extractPdfPaths(original, s.source.hash, s.plan!.page, trace, true);
+    let scanRouting;
+    try {
+      scanRouting = routeExtractedPage(document);
+    } catch {
+      scanRouting = undefined;
+    }
+    return {
+      job: await save(a, row, {
+        ...s,
+        ...(dossier ? { dossier } : {}),
+        scanRouting,
+        pdfNativePage: s.plan!.page,
+        pdfEvidence: { document },
+      }),
+    };
   }
   if (action === 'pdf-path-selection') {
     if (s.pdfEvidence?.planReview)
