@@ -1,3 +1,4 @@
+import { isFullWidthStock, physicalProfileWidth } from './fullWidthStock';
 import { alignTransferredRuns, type TransferInterval } from './familyAlignment';
 import type { Demand, Offcut, Placement, Profile } from './types';
 import type { FaceMatch } from './matching';
@@ -25,6 +26,10 @@ export interface CoherentMatch extends FaceMatch {
  * two coherent pools; it does not offer every scrap from the whole roof. */
 export function matchCoherentSets(demands: Demand[], inventory: Offcut[], profile: Profile,
   check:()=>void=()=>{}, preserveBankRegistration=false, maxRuns=4, placementPreference: 'centre'|'lower'|'upper' = 'centre', alignFirstGenerationHip=false): CoherentMatch {
+  // The coherent matcher calls fitY directly. Apply the same physical-stock
+  // rule here as findFit, rather than trusting a cached/externally supplied pool.
+  const width=physicalProfileWidth(profile);
+  inventory=inventory.filter(o=>Math.abs(o.widthMm-width)<=1e-6&&isFullWidthStock(o.region,width));
   const alignmentCache=new Map<string,TransferInterval|null>();
   const cuts=demands.filter(d=>!isStraightFiller(d.required));
   const cutArea=cuts.reduce((n,d)=>n+area(d.required),0);
@@ -81,7 +86,7 @@ export function matchCoherentSets(demands: Demand[], inventory: Offcut[], profil
         for(const o of group){
           const d=byLane.get(sign*(o.sourceLaneIndex??0)+shift);
           if(d&&preserveBankRegistration&&(o.sourceCrossMm===undefined||Math.abs(o.sourceCrossMm-(dot(d.frame.origin,d.frame.u)*d.frame.mmPerSceneUnit+d.origin.x))>.01))continue;
-          if(!d||(rotation===180?-o.lap:o.lap)!==d.lap||Math.abs(o.widthMm-d.widthMm)>1e-6)continue;
+          if(!d||Math.abs(d.widthMm-width)>1e-6||(rotation===180?-o.lap:o.lap)!==d.lap||Math.abs(o.widthMm-d.widthMm)>1e-6)continue;
           const cacheKey=`${o.id}/${d.id}/${rotation}`;
           let fit=fitCache.get(cacheKey);
           if(fit===undefined){

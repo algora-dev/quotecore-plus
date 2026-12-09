@@ -1,0 +1,172 @@
+/** Native cut planning for the current Intelligence roof. The existing sheet
+ * solver, physical root ledger and material-quantity adapter remain the only
+ * quantity authorities. This receipt never approves an order or a quote. */
+import type {State} from '../owner-pilot/core';
+import {currentSourceHash} from '../owner-pilot/job-sources';
+import {agentGeometryFingerprint} from './agent-review';
+import {agentCandidateRoof} from './agent-candidate';
+import {buildRoofReview,type RoofReviewView,type RoofReviewGroup} from '../structured-geometry/roof-review-view';
+import {analyse,type GeometryDocument} from '../structured-geometry/core';
+import {digest} from '../policy/approval';
+import {ensure} from '../contracts/validation';
+import {flowFromAngle,confirmReviewedFace} from '../../takeoff/offcuts/core/directions';
+import {refreshFaceBoundary} from '../../takeoff/offcuts/core/reviewGeometry';
+import {optimise} from '../../takeoff/offcuts/core/solver';
+import {validateInputs} from '../../takeoff/offcuts/core/material';
+import {validateDraft} from '../../takeoff/offcuts/core/editing';
+import {quantitySummary,quoteQuantityProposal,type PurchaseRow} from '../../takeoff/offcuts/core/quantities';
+import {rootSheetLedger} from '../../takeoff/offcuts/core/purchaseLedger';
+import {DEFAULT_SETTINGS,type RoofInput,type RoofFace,type RoofEdge,type Draft,type SolveRequest} from '../../takeoff/offcuts/core/types';
+import {MATERIAL_ADAPTER_VERSION,parseAgentMaterialSettings,type AgentMaterialSettings} from './agent-material-settings';
+import {buildMaterialReview} from './material-review';
+import type {MaterialReview} from './material-review-types';
+export {MATERIAL_ADAPTER_VERSION,parseAgentMaterialSettings,type AgentMaterialSettings,type AgentStockProfile} from './agent-material-settings';
+
+export type MaterialPurchase={receiptFingerprint:string;sourceHash:string;purchasedLinealM:number;suppliedCoverAreaM2:number;suppliedProfileAreaM2:number;netRoofAreaM2:number;newSheets:number;effectiveCoverMm:number;purchaseRows:(PurchaseRow&{groupId:string})[];warnings:string[]};
+type MaterialGroup={id:string;label:string;faceIds:string[];/** Legacy saved receipts retain an image fallback. New receipts keep one compact interactive projection. */svg?:string;review?:MaterialReview;reviewUnavailable?:string;newSheets:number;reusedPositions:number;nativeQuantityFingerprint:string;nativeEngineVersion:string};
+export type AgentMaterialPlan={version:1;adapterVersion:typeof MATERIAL_ADAPTER_VERSION|'qc.agent-material.v1'|'qc.agent-material.v2'|'qc.agent-material.v3';sourceHash:string;inputFingerprint:string;componentId:string;componentRevision:string;settingsFingerprint:string;status:'prepared'|'held';reason?:string;durationMs:number;provisional:boolean;purchase?:MaterialPurchase;groups:MaterialGroup[];commercialAuthorized:false;orderReady:false};
+const clean=(value:unknown)=>JSON.parse(JSON.stringify(value));
+const agrees=(a:number,b:number)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=Math.max(1e-6,Math.max(Math.abs(a),Math.abs(b))*1e-9);
+
+/** Exact native geometry and profile bind every cached plan. Recalibration,
+ * pitch edits, source selection and changed supplier rules invalidate it. */
+export function materialInputFingerprint(s:State,settings:AgentMaterialSettings){
+ ensure(currentSourceHash(s)===settings.sourceHash,'Material settings belong to another source.');
+ return digest(clean({adapter:MATERIAL_ADAPTER_VERSION,geometry:agentGeometryFingerprint(s),settings}));
+}
+
+/** Invalid geometry can still produce a local held task. The compact sentinel
+ * identifies that source/page/settings failure only; it never authorizes
+ * quantities and changes to a real geometry fingerprint once evidence is valid. */
+function materialInputSnapshot(s:State,settings:AgentMaterialSettings){
+ ensure(currentSourceHash(s)===settings.sourceHash,'Material settings belong to another source.');
+ try{return {inputFingerprint:materialInputFingerprint(s,settings),reason:undefined};}
+ catch(error){
+  const reason=error instanceof Error?error.message:'Current native geometry is unavailable.';
+  const inputFingerprint=digest(clean({adapter:MATERIAL_ADAPTER_VERSION,unavailable:true,sourceHash:settings.sourceHash,page:s.pdfNativePage??s.plan?.page??null,kind:s.structured?.source.format??s.source?.kind??'pdf',settings,reason}));
+  return {inputFingerprint,reason};
+ }
+}
+
+/** Automatic orchestration can reuse a current held task without repeatedly
+ * preparing/persisting it. Explicit retry still invokes preparation normally. */
+export function materialPlanMatchesInput(s:State,raw:AgentMaterialSettings,plan:AgentMaterialPlan|undefined):boolean{
+ try{
+  if(!plan||plan.version!==1||plan.adapterVersion!==MATERIAL_ADAPTER_VERSION||plan.commercialAuthorized!==false||plan.orderReady!==false)return false;
+  const settings=parseAgentMaterialSettings(raw),snapshot=materialInputSnapshot(s,settings);
+  if(plan.sourceHash!==settings.sourceHash||plan.componentId!==settings.componentId||plan.componentRevision!==settings.componentRevision||plan.settingsFingerprint!==digest(settings)||plan.inputFingerprint!==snapshot.inputFingerprint)return false;
+  return snapshot.reason!==undefined?plan.status==='held'&&plan.reason===snapshot.reason:plan.status==='held'||materialReceiptValid(plan);
+ }catch{return false;}
+}
+
+/** Review can show one complete evidenced scene alongside its component
+ * groups. Use it only after proving that those previews are an exact partition
+ * of the same native faces in the same frame; never double-count or choose an
+ * ambiguous duplicate model. Relative groups remain separate when no evidenced
+ * aggregate exists. */
+export function materialRoofGroups(view:RoofReviewView):RoofReviewGroup[]{
+ const groups=view.groups.filter(g=>g.document),expected=new Set(view.faces.map(f=>f.id));
+ ensure(expected.size===view.faces.length&&expected.size>0&&groups.length>0&&groups.length<=9,'Review the disconnected roof groups before sheet planning.');
+ for(const group of groups){
+  const doc=group.document!,ids=doc.faces.map(f=>f.id);
+  ensure(doc.sourceHash===view.sourceHash&&ids.length>0&&new Set(ids).size===ids.length&&ids.every(id=>expected.has(id))&&new Set(group.faceIds).size===group.faceIds.length&&group.faceIds.length===ids.length&&group.faceIds.every(id=>ids.includes(id)),'Material group does not match the current source faces.');
+ }
+ const whole=groups.filter(g=>g.document!.faces.length===expected.size);
+ ensure(whole.length<=1,'More than one complete roof model is available; review the intended geometry.');
+ if(whole.length===1&&groups.length>1){
+  const combined=whole[0],doc=combined.document!,parts=groups.filter(g=>g!==combined),ids=parts.flatMap(g=>g.document!.faces.map(f=>f.id));
+  ensure(combined.datum==='evidenced'&&parts.every(g=>g.datum==='evidenced')&&ids.length===expected.size&&new Set(ids).size===ids.length,'Aggregate and individual roof previews do not describe one complete evidenced scope.');
+  const frame=(d:GeometryDocument)=>clean({sourceHash:d.sourceHash,format:d.format,basis:d.basis??null,units:d.units,origin:d.origin});
+  for(const part of parts){
+   ensure(digest(frame(part.document!))===digest(frame(doc)),'Roof preview coordinate frames differ.');
+   for(const face of part.document!.faces)ensure(digest(clean(face))===digest(clean(doc.faces.find(f=>f.id===face.id))),'Aggregate and individual roof faces differ.');
+  }
+  return [combined];
+ }
+ const ids=groups.flatMap(g=>g.document!.faces.map(f=>f.id));
+ ensure(groups.length<=8&&new Set(ids).size===ids.length&&ids.length===expected.size&&[...expected].every(id=>ids.includes(id)),'The sheet plan must cover each measured roof face exactly once.');
+ return groups;
+}
+
+export function nativeRequest(document:GeometryDocument,groupId:string,settings:AgentMaterialSettings,sourceRevision:string):SolveRequest&{surface:number}{
+ const measured=analyse(document);
+ ensure(document.faces.length>0&&document.faces.length<=80&&!document.faces.some(f=>f.holes.length)&&measured.overlap<=1e-7&&!measured.issues.includes('Non-manifold or ambiguous shared boundary'),'Native sheet planning requires complete non-overlapping roof faces; review openings or overlapping scope.');
+ ensure(measured.faces.every(f=>f.downhill!==null&&f.pitch>0&&f.pitch<=75),'Sheet planning needs a supported pitch and fall direction for each face.');
+ ensure(!measured.edges.some(e=>['uncertain','slope-break','coplanar-seam','opening-boundary'].includes(e.kind)),'Review ambiguous roof edges before sheet planning.');
+ const vertices=document.faces.flatMap(f=>f.outer),minX=Math.min(...vertices.map(p=>p[0])),maxX=Math.max(...vertices.map(p=>p[0])),minY=Math.min(...vertices.map(p=>p[1])),maxY=Math.max(...vertices.map(p=>p[1]));
+ const point=(p:number[])=>({x:(p[0]-minX)*1000,y:(maxY-p[1])*1000});
+ const edges:RoofEdge[]=measured.edges.map((e,i)=>({id:`${groupId}:edge-${i+1}`,a:point(e.a),b:point(e.b),kind:e.kind==='ridge'||e.kind==='hip'||e.kind==='valley'?e.kind:e.kind==='eave-candidate'?'spouting':e.kind==='rake-candidate'?'barge':'unknown'}));
+ const outlines=document.faces.map(f=>({id:f.id,name:f.id,polygon:f.outer.map(point)}));
+ // The native planner receives a completely specified metric candidate. This
+ // input acknowledgement is not the owner's commercial or scale approval.
+ const roof:RoofInput={schemaVersion:1,quoteId:'intelligence-candidate',pageId:groupId,areaScopeId:null,imageRevision:document.sourceHash,sceneWidth:(maxX-minX)*1000,sceneHeight:(maxY-minY)*1000,mmPerSceneUnit:1,calibrationConfirmed:true,outlines,edges,sourceRevision,draftingTolerance:'tight'};
+ const faces:RoofFace[]=outlines.map(f=>{const m=measured.faces.find(m=>m.id===f.id)!;return confirmReviewedFace(refreshFaceBoundary({id:f.id,name:f.name,polygon:f.polygon,boundary:[],flow:flowFromAngle((360-m.downhill!)%360),pitchDeg:m.pitch,lap:1,lapLocked:false,laneOffsetMm:0,confirmed:false,provenance:'derived',flowSource:'inferred'},roof));});
+ return {roof,faces,profile:settings.profile,settings:{...DEFAULT_SETTINGS,stockMode:settings.stockMode,straightRuns:settings.straightRuns?.version===1?{version:2,mode:'longest'}:settings.straightRuns??{version:2,mode:'exact'},maxTrials:8,maxMilliseconds:1500,maxSheets:400,globalBankSearch:false,provisionalReuse:false},surface:measured.faces.reduce((sum,f)=>sum+f.netSurface,0)};
+}
+
+export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:()=>number=Date.now):AgentMaterialPlan{
+ const started=now(),settings=parseAgentMaterialSettings(raw),snapshot=materialInputSnapshot(s,settings),inputFingerprint=snapshot.inputFingerprint,base={version:1 as const,adapterVersion:MATERIAL_ADAPTER_VERSION as typeof MATERIAL_ADAPTER_VERSION,sourceHash:settings.sourceHash,inputFingerprint,componentId:settings.componentId,componentRevision:settings.componentRevision,settingsFingerprint:digest(settings),provisional:false,commercialAuthorized:false as const,orderReady:false as const};
+ if(snapshot.reason!==undefined)return {...base,status:'held',reason:snapshot.reason,durationMs:Math.max(0,now()-started),groups:[]};
+ const current=s.agentMaterialPlan;
+ if(current?.inputFingerprint===inputFingerprint&&current.settingsFingerprint===base.settingsFingerprint&&current.adapterVersion===MATERIAL_ADAPTER_VERSION&&current.status==='prepared'&&materialReceiptValid(current))return current;
+ try{
+  const roof=agentCandidateRoof(s),view=buildRoofReview(s);
+  ensure(roof&&view&&view.sourceHash===settings.sourceHash&&roof.sourceHash===settings.sourceHash,'Current native roof required for sheet planning.');
+  base.provisional=view.provisional;
+  ensure(view.faces.length>0&&view.faces.every(f=>f.gross!==null&&f.pitch!==null)&&view.edges.every(e=>e.physical!==null),'Some faces or physical roof edges still need geometry evidence. Existing measurements remain available.');
+  const groups=materialRoofGroups(view);
+  const resultGroups:MaterialGroup[]=[],rows:MaterialPurchase['purchaseRows']=[],warnings:string[]=view.boundaryProvenance?[view.boundaryProvenance.description]:[];
+  let netRoofAreaM2=0,purchasedLinealM=0,suppliedCoverAreaM2=0,suppliedProfileAreaM2=0,newSheets=0;
+  for(const group of groups){
+   ensure(now()-started<18000,'The bounded sheet search reached its time limit. Retained geometry can be reviewed or planned in smaller roof groups.');
+   const request=nativeRequest(group.document!,group.id,settings,inputFingerprint),errors=validateInputs(request.roof,request.faces,request.profile,request.settings).filter(i=>i.severity==='error');
+   ensure(!errors.length,errors.map(i=>i.message).join(' '));
+   const solution=optimise(request),draft:Draft={schemaVersion:1,roof:request.roof,faces:request.faces,profile:request.profile,settings:request.settings,solution};
+   const ledger=rootSheetLedger(solution);
+   ensure(solution.status!=='invalid'&&!validateDraft(draft).some(i=>i.severity==='error')&&ledger.valid,'The native sheet plan did not reconcile. Review the face directions and stock settings.');
+   const quantity=quantitySummary(solution),proposal=quoteQuantityProposal(draft,'lineal-metres');
+   ensure(agrees(quantity.netRoofAreaM2,request.surface)&&quantity.suppliedCoverAreaM2+1e-6>=request.surface,'Native sheet coverage does not reconcile with the reconstructed roof surface.');
+   netRoofAreaM2+=quantity.netRoofAreaM2;purchasedLinealM+=quantity.purchasedLinealM;suppliedCoverAreaM2+=quantity.suppliedCoverAreaM2;suppliedProfileAreaM2+=quantity.suppliedProfileAreaM2;newSheets+=quantity.newSheetCount;
+   rows.push(...quantity.purchaseRows.map(row=>({...row,groupId:group.id})));warnings.push(...proposal.warnings);
+   // Keep one exact view instead of a full native draft plus a redundant SVG.
+   // Legacy receipts still render their native SVG in the client. A bounded
+   // preview failure must not discard the reconciled purchase or roof evidence.
+   let review:MaterialReview|undefined,reviewUnavailable:string|undefined;
+   try{review=buildMaterialReview(draft,quantity,ledger);if(JSON.stringify(review).length>850000){review=undefined;reviewUnavailable='This detailed layout exceeds the retained interactive preview limit. The reconciled purchase schedule remains available; use the native offcut workspace for this larger layout.';}}
+   catch(error){reviewUnavailable=error instanceof Error?error.message:'The interactive sheet review needs to be regenerated.';}
+   resultGroups.push({id:group.id,label:group.label,faceIds:group.faceIds,...(review?{review}:{}),...(reviewUnavailable?{reviewUnavailable}:{}),newSheets:quantity.newSheetCount,reusedPositions:quantity.reusedPositions,nativeQuantityFingerprint:proposal.quantityFingerprint,nativeEngineVersion:proposal.engineVersion});
+  }
+  const expected=roof.quantities.find(q=>q.basis==='modelled-net-surface'&&q.value!==null)??roof.quantities.find(q=>q.basis==='gross-surface'&&q.value!==null);
+  ensure(expected?.value!==null&&expected?.value!==undefined&&agrees(netRoofAreaM2,expected.value),'The sheet plan covers a different measured roof scope. Review the source selection.');
+  const purchase:MaterialPurchase={receiptFingerprint:'',sourceHash:settings.sourceHash,purchasedLinealM,suppliedCoverAreaM2,suppliedProfileAreaM2,netRoofAreaM2,newSheets,effectiveCoverMm:settings.profile.coverMm,purchaseRows:rows,warnings:[...new Set(warnings)]};
+  const plan:AgentMaterialPlan={...base,status:'prepared',durationMs:Math.max(0,now()-started),purchase,groups:resultGroups};
+  // Multiple independent roof groups share one storage budget. Retain complete
+  // purchase authority and an explicit per-group preview notice when necessary.
+  for(const group of [...plan.groups].sort((a,b)=>JSON.stringify(b.review??{}).length-JSON.stringify(a.review??{}).length)){
+   if(JSON.stringify(plan).length<=1150000)break;
+   if(group.review){delete group.review;group.reviewUnavailable='The complete interactive layout exceeds this job’s preview storage budget. Its reconciled purchase schedule is retained; review this group in the native offcut workspace.';}
+  }
+  purchase.receiptFingerprint=receiptFingerprint(plan);
+  ensure(JSON.stringify(plan).length<=1200000,'The native purchase receipt exceeds this job’s retained-plan limit. Use the existing offcut workspace for this larger roof.');
+  return plan;
+ }catch(error){return {...base,status:'held',reason:error instanceof Error?error.message:'Native sheet planning needs review.',durationMs:Math.max(0,now()-started),groups:[]};}
+}
+
+function receiptFingerprint(plan:AgentMaterialPlan){return digest(clean({adapter:plan.adapterVersion,sourceHash:plan.sourceHash,inputFingerprint:plan.inputFingerprint,componentId:plan.componentId,componentRevision:plan.componentRevision,settingsFingerprint:plan.settingsFingerprint,provisional:plan.provisional,groups:plan.groups,purchase:plan.purchase?{...plan.purchase,receiptFingerprint:undefined}:null}));}
+function materialReceiptValid(plan:AgentMaterialPlan){
+ try{
+  const p=plan.purchase;if(plan.version!==1||plan.status!=='prepared'||plan.commercialAuthorized!==false||plan.orderReady!==false||!p||p.receiptFingerprint!==receiptFingerprint(plan)||p.sourceHash!==plan.sourceHash||!p.purchaseRows.length||p.newSheets!==p.purchaseRows.length||!Number.isSafeInteger(p.newSheets))return false;
+  const keys=p.purchaseRows.map(row=>row.groupId+':'+row.rootDemandId);if(new Set(keys).size!==keys.length||p.purchaseRows.some(row=>!Number.isFinite(row.lengthM)||row.lengthM<=0||!Number.isFinite(row.effectiveCoverM)||row.effectiveCoverM<=0||!Number.isFinite(row.profileWidthM)||row.profileWidthM<row.effectiveCoverM))return false;
+  return agrees(p.purchasedLinealM,p.purchaseRows.reduce((n,row)=>n+row.lengthM,0))&&agrees(p.suppliedCoverAreaM2,p.purchaseRows.reduce((n,row)=>n+row.lengthM*row.effectiveCoverM,0))&&agrees(p.suppliedProfileAreaM2,p.purchaseRows.reduce((n,row)=>n+row.lengthM*row.profileWidthM,0))&&p.netRoofAreaM2>0&&p.suppliedCoverAreaM2+1e-6>=p.netRoofAreaM2;
+ }catch{return false;}
+}
+
+/** Read only server-produced, current, reconciled receipts. No client-supplied
+ * quantity, SVG, model output or purchase row is accepted as pricing input. */
+export function currentMaterialPurchase(s:State,componentId:string,componentRevision:string):MaterialPurchase|null{
+ try{
+  const plan=s.agentMaterialPlan,settings=s.agentMaterialSettings&&parseAgentMaterialSettings(s.agentMaterialSettings);
+  if(!plan||!settings||plan.adapterVersion!==MATERIAL_ADAPTER_VERSION||settings.componentId!==componentId||settings.componentRevision!==componentRevision||plan.componentId!==componentId||plan.componentRevision!==componentRevision||plan.settingsFingerprint!==digest(settings)||plan.inputFingerprint!==materialInputFingerprint(s,settings)||!materialReceiptValid(plan))return null;
+  return plan.purchase!;
+ }catch{return null;}
+}

@@ -751,7 +751,7 @@ export async function removeRoofAreaEntry(entryId: string, roofAreaId: string) {
   const profile = await requireCompanyContext();
   const supabase = await createSupabaseServerClient();
   await verifyRoofAreaOwnership(supabase, roofAreaId, profile.company_id);
-  const { error } = await supabase.from('quote_roof_area_entries').delete().eq('id', entryId);
+  const { error } = await supabase.from('quote_roof_area_entries').delete().eq('id', entryId).eq('quote_roof_area_id', roofAreaId);
   if (error) throw new Error(error.message);
   await recalcAreaFromEntries(roofAreaId);
 }
@@ -1036,22 +1036,23 @@ export async function removeQuoteComponent(id: string) {
   if (error) throw new Error(error.message);
 }
 
+/** Source entries are edited in the retained Intelligence review where grouping,
+ * geometry and purchasing can be regenerated together. Legacy scalar mutations
+ * otherwise delete their immutable originals before recalculation can object. */
+async function assertScalarEntryEditing(supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>,componentId:string){
+ const {data,error}=await supabase.from('quote_components').select('calc_audit').eq('id',componentId).single();
+ if(error||!data)throw new Error('Component not found');
+ if((data as unknown as {calc_audit?:{sourceMeasurementVersion?:number}}).calc_audit?.sourceMeasurementVersion===1)throw new Error('Edit these source measurements, groups, allowances or scale in Intelligence so every original and sheet plan stays linked.');
+}
+
 export async function updateComponentSettings(
   id: string,
-  updates: {
-    input_mode?: InputMode;
-    quote_roof_area_id?: string | null;
-    use_custom_pitch?: boolean;
-    custom_pitch_degrees?: number | null;
-  },
+  updates: { input_mode?: InputMode; quote_roof_area_id?: string | null; use_custom_pitch?: boolean; custom_pitch_degrees?: number | null },
   expectedLibraryId?: string | null,
 ) {
   const profile = await requireCompanyContext();
   const supabase = await createSupabaseServerClient();
   await verifyComponentOwnership(supabase, id, profile.company_id);
-
-  // Optimistic concurrency guard: prevent a stale Quote Builder tab from
-  // overwriting a component after an atomic Smart Component replacement.
   if (expectedLibraryId !== undefined) {
     const { data: liveComp, error: liveErr } = await supabase
       .from('quote_components')
@@ -1062,6 +1063,7 @@ export async function updateComponentSettings(
       throw new Error('This component was updated in another tab. Refresh the quote before editing.');
     }
   }
+  if(updates.input_mode!==undefined||updates.use_custom_pitch!==undefined||updates.custom_pitch_degrees!==undefined)await assertScalarEntryEditing(supabase,id);
 
   // ── Calc audit: capture manual overrides before applying updates ──
   // When the user changes pitch settings, record what the previous value
@@ -1118,6 +1120,7 @@ export async function addComponentEntry(quoteComponentId: string, rawValue: numb
   const profile = await requireCompanyContext();
   const supabase = await createSupabaseServerClient();
   await verifyComponentOwnership(supabase, quoteComponentId, profile.company_id);
+  await assertScalarEntryEditing(supabase, quoteComponentId);
   const { data: comp } = await supabase.from('quote_components').select('*').eq('id', quoteComponentId).single();
   if (!comp) throw new Error('Component not found');
 
@@ -1274,7 +1277,8 @@ export async function removeComponentEntry(entryId: string, quoteComponentId: st
   const profile = await requireCompanyContext();
   const supabase = await createSupabaseServerClient();
   await verifyComponentOwnership(supabase, quoteComponentId, profile.company_id);
-  const { error } = await supabase.from('quote_component_entries').delete().eq('id', entryId);
+  await assertScalarEntryEditing(supabase, quoteComponentId);
+  const { error } = await supabase.from('quote_component_entries').delete().eq('id', entryId).eq('quote_component_id', quoteComponentId);
   if (error) throw new Error(error.message);
   return recalcComponentFromEntries(quoteComponentId);
 }
@@ -1320,6 +1324,7 @@ export async function combineLinealEntries(quoteComponentId: string): Promise<{
   const profile = await requireCompanyContext();
   const supabase = await createSupabaseServerClient();
   await verifyComponentOwnership(supabase, quoteComponentId, profile.company_id);
+  await assertScalarEntryEditing(supabase, quoteComponentId);
 
   const { data: entries, error: entriesErr } = await supabase
     .from('quote_component_entries')
@@ -1469,6 +1474,7 @@ export async function splitLinealEntries(quoteComponentId: string): Promise<{
   const profile = await requireCompanyContext();
   const supabase = await createSupabaseServerClient();
   await verifyComponentOwnership(supabase, quoteComponentId, profile.company_id);
+  await assertScalarEntryEditing(supabase, quoteComponentId);
 
   type EntryRow = {
     id: string;
@@ -1579,7 +1585,7 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
   // Fetch entries with full detail for calc audit tracing.
   const { data: entries, error: entriesError } = await supabase
     .from('quote_component_entries')
-    .select('value_after_waste, raw_value, sort_order, is_combined, combined_from, pitch_degrees')
+    .select('value_after_waste, raw_value, sort_order, is_combined, combined_from, pitch_degrees, entry_inputs')
     .eq('quote_component_id', quoteComponentId) as unknown as { data: Array<{
       value_after_waste: number;
       raw_value: number;
@@ -1587,6 +1593,7 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
       is_combined?: boolean | null;
       combined_from?: Array<{ raw: number; after: number; sort: number }> | null;
       pitch_degrees?: number | string | null;
+      entry_inputs?: unknown;
     }> | null; error: Error | null };
   if (entriesError || !entries) throw new Error('Cannot load component measurement entries for recalculation');
   if (entries.some(e => e.value_after_waste == null || !Number.isFinite(Number(e.value_after_waste)))) throw new Error('Missing component entry quantity');
@@ -1691,6 +1698,8 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
       ? (compPitchType === 'valley_hip' ? hipValleyPitchFactor(deg) : rafterPitchFactor(deg))
       : 1;
 
+  const {retainedSourceCalculation}=await import('@/app/lib/pricing/source-measurement-recalc');
+  const retainedSource=retainedSourceCalculation(comp as unknown as Record<string,unknown>,entries as unknown as Record<string,unknown>[],coverBasis?.widthMm??null);
   const audit = traceComponentCalc({
     componentName: comp?.name ?? '',
     measurementType: comp?.measurement_type ?? '',
@@ -1708,6 +1717,7 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
       };
     }),
     totalQuantity: totalQty,
+    ...(retainedSource?.labourQuantity===undefined?{}:{labourQuantity:retainedSource.labourQuantity}),
     materialRate: Number(comp?.material_rate ?? 0),
     labourRate: Number(comp?.labour_rate ?? 0),
     pricingStrategy: strategy,
@@ -1738,7 +1748,7 @@ async function recalcComponentFromEntries(quoteComponentId: string): Promise<{ f
       material_cost: materialCost,
       labour_cost: labourCost,
       required_units: requiredUnits,
-      calc_audit: audit as unknown as never,
+      calc_audit: (retainedSource?{...audit,sourceMeasurementVersion:1,sourceMeasurementEntries:retainedSource.sourceMeasurementEntries,...(retainedSource.assistant_measurement_source?{assistant_measurement_source:retainedSource.assistant_measurement_source}:{}),requiredUnits,...(retainedSource.materialPurchase?{materialPurchase:retainedSource.materialPurchase}:{})}:audit) as unknown as never,
     })
     .eq('id', quoteComponentId).select('id').single();
   if (updateError || updated?.id !== quoteComponentId) throw new Error('Could not persist recalculated component');

@@ -8,6 +8,8 @@ import { convertAreaFt2, convertAreaRs, convertLinear, convertVolumeFt3 } from '
 import { finite, fieldNumber, ProposalError, rows } from './action-domain';
 import { storageNumber, storedMeasurement, sumStoredMeasurements } from './storage-number';
 import { canonicalQuantity, baseUnit } from './units';
+import { calculateSourceMeasurement, reconcileSourceStorage, applySourceMaterialPurchase, type SourceMaterialPurchase, type SourceCalculatedEntry } from '@/app/lib/pricing/source-measurement-calculation';
+import { calculateRequiredAreaUnits } from '@/app/lib/pricing/quantityCalculations';
 
 export const MEASUREMENT_SYSTEMS = ['metric', 'imperial_ft', 'imperial_rs'] as const;
 export type DraftSpec = {
@@ -82,12 +84,13 @@ function displayDraftQuantity(value: number, type: string, system: string): stri
     if (system === 'imperial_rs') return `${format(convertAreaRs(value))} RS`;
     return `${format(value)} m²`;
   }
-  if (['lineal', 'linear'].includes(type)) return system === 'metric' ? `${format(value)} m` : `${format(convertLinear(value))} ft`;
+  if(type==='quantity_by_spacing')return `${format(value)} each`;
+  if (['lineal', 'linear', 'multi_lineal'].includes(type)) return system === 'metric' ? `${format(value)} m` : `${format(convertLinear(value))} ft`;
   if (type === 'volume_3d') return system === 'metric' ? `${format(value)} m³` : `${format(convertVolumeFt3(value))} ft³`;
   return `${format(value)} ${baseUnit(type)}`;
 }
 
-export function buildDraft(spec: DraftSpec, context: Record<string, unknown>, libraries: Record<string, unknown>[], identities?: DraftIdentities, retainedComponents?: Record<string, unknown>[]) {
+export function buildDraft(spec: DraftSpec, context: Record<string, unknown>, libraries: Record<string, unknown>[], identities?: DraftIdentities, retainedComponents?: Record<string, unknown>[], options?: {sourceMeasurements?: boolean}) {
   if (identities && (identities.areas.length !== spec.areas.length || identities.components.length !== spec.components.length)) throw new ProposalError('The working draft identity map changed.');
   if (identities) {
     const all = [...identities.areas, ...identities.components.flatMap(c => [c.id, ...c.entries])];
@@ -118,14 +121,15 @@ export function buildDraft(spec: DraftSpec, context: Record<string, unknown>, li
     const lib = retained ? retainCalculationSettings(configured, retained) : configured;
     if (lib.is_active !== true || lib.collection_id !== spec.collectionId) throw new ProposalError('Use active components from the chosen collection.');
     if (!TRADE_ALLOWED_MEASUREMENT_TYPES[spec.trade].has(String(lib.measurement_type) as MeasurementType)) throw new ProposalError('A selected component is incompatible with this trade.');
-    if (!['area', 'lineal', 'linear', 'count', 'quantity', 'fixed', 'volume_3d'].includes(String(lib.measurement_type))) throw new ProposalError('This component requires a specialised dimensional or segment editor. Open the builder for it.');
+    const sourceMode = options?.sourceMeasurements === true;
+    if (!(sourceMode ? ['area', 'lineal', 'linear', 'multi_lineal', 'count', 'quantity', 'fixed', 'volume_3d', 'quantity_by_spacing'] : ['area', 'lineal', 'linear', 'count', 'quantity', 'fixed', 'volume_3d']).includes(String(lib.measurement_type))) throw new ProposalError('This component requires a specialised dimensional or segment editor. Open the builder for it.');
 
-    if (lib.sold_by === 'lineal' || lib.units_per_area_enabled === true || Number(lib.quantity_spacing_m ?? 0) > 0) throw new ProposalError('This component needs its specialised quantity calculation in the builder.');
+    if (!sourceMode && (lib.sold_by === 'lineal' || lib.units_per_area_enabled === true || Number(lib.quantity_spacing_m ?? 0) > 0)) throw new ProposalError('This component needs its specialised quantity calculation in the builder.');
     const basis = input.basis === 'plan';
     const measurements = input.entries === undefined ? [input] : rows(input.entries, 'component entries', 200);
     const pitchType = input.pitch_type !== undefined ? String(input.pitch_type) : String(lib.default_pitch_type ?? 'none'), wasteType = String(lib.default_waste_type ?? 'none'), strategy = String(lib.pricing_strategy ?? 'per_unit');
     if (!['none', 'rafter', 'valley_hip'].includes(pitchType) || !['none', 'percent', 'fixed', 'fixed_per_segment'].includes(wasteType) || !['per_unit', 'per_pack_area', 'per_pack_length', 'per_pack_coverage', 'per_pack_volume'].includes(strategy)) throw new ProposalError('A component uses an unsupported calculation configuration.');
-    if ((strategy === 'per_pack_length' && !['lineal', 'linear'].includes(String(lib.measurement_type))) || (['per_pack_area', 'per_pack_coverage'].includes(strategy) && lib.measurement_type !== 'area') || (strategy === 'per_pack_volume' && lib.measurement_type !== 'volume_3d')) throw new ProposalError('Pack capacity does not match the component measurement dimension.');
+    if ((strategy === 'per_pack_length' && !['lineal', 'linear', ...(sourceMode ? ['multi_lineal'] : [])].includes(String(lib.measurement_type)) && !(sourceMode && lib.measurement_type === 'area' && lib.sold_by === 'lineal')) || (['per_pack_area', 'per_pack_coverage'].includes(strategy) && lib.measurement_type !== 'area') || (strategy === 'per_pack_volume' && lib.measurement_type !== 'volume_3d')) throw new ProposalError('Pack capacity does not match the component measurement dimension.');
     const waste = fieldNumber(lib.default_waste_percent, 'waste', 0), fixed = fieldNumber(lib.default_waste_fixed, 'fixed waste', 0);
     const areaIndex = input.area_index === null ? null : Number(input.area_index);
     const linkedArea = areaIndex === null ? null : spec.areas[areaIndex];
@@ -133,7 +137,13 @@ export function buildDraft(spec: DraftSpec, context: Record<string, unknown>, li
     const explicitPitch = input.pitch_degrees == null ? linkedPitch : storageNumber(finite(input.pitch_degrees, 'component pitch', 0, 89));
     const deg = basis && pitchType !== 'none' ? explicitPitch : 0;
 
-    const calculated = measurements.map((entry, sortOrder) => {
+    if (sourceMode && (basis || pitchType !== 'none' || deg !== 0)) throw new ProposalError('Source measurements must use their already measured physical basis.');
+    const sourceDimension = lib.measurement_type === 'quantity_by_spacing' ? 'm' : baseUnit(lib.measurement_type);
+    let calculated = measurements.map((entry, sortOrder) => {
+      if (sourceMode) {
+        if (entry.unit !== sourceDimension) throw new ProposalError('Source measurement dimensions do not match the native product.');
+        return calculateSourceMeasurement({quantity:entry.quantity,unit:entry.unit,measurement:entry.measurement},lib,sortOrder);
+      }
       const raw = storedMeasurement(canonicalQuantity(Number(entry.quantity), entry.unit, lib.measurement_type));
       const ownPitch = input.entries !== undefined && entry.pitch_degrees != null;
       const entryPitch = ownPitch ? storageNumber(finite(entry.pitch_degrees, 'entry pitch', 0, 89)) : deg;
@@ -141,11 +151,28 @@ export function buildDraft(spec: DraftSpec, context: Record<string, unknown>, li
       const result = applyPitchAndWaste(raw, basis, pitchType as PitchType, entryPitch, wasteType as WasteType, waste, fixed);
       return { rawValue: raw, metricValue: raw, afterPitch: result.afterPitch, afterWaste: storageNumber(result.afterWaste), pitchDegrees: entryPitch, sortOrder, ownPitch };
     });
-    const totalQuantity = sumStoredMeasurements(calculated.map(entry => entry.afterWaste));
-    const rate = fieldNumber(lib.default_material_rate, 'material rate', 0), labour = fieldNumber(lib.default_labour_rate, 'labour rate', 0);
-    const audit = traceComponentCalc({ componentName: String(lib.name), measurementType: String(lib.measurement_type), entries: calculated,
-      totalQuantity, materialRate: rate, labourRate: labour, pricingStrategy: strategy as PricingStrategy, packPrice: lib.pack_price == null ? null : fieldNumber(lib.pack_price, 'pack price'), packSize: lib.pack_size == null ? null : fieldNumber(lib.pack_size, 'pack size'), packCoverageM2: lib.pack_coverage_m2 == null ? null : fieldNumber(lib.pack_coverage_m2, 'pack coverage'),
-      wasteType, wastePercent: waste, wasteFixed: fixed, pitchType, pitchDegrees: deg, source: 'manual' });
+    const materialPurchase=sourceMode&&input.material_purchase?input.material_purchase as SourceMaterialPurchase:null;
+    if(materialPurchase){
+      if(lib.measurement_type!=='area'||!['per_unit','per_pack_area','per_pack_coverage','per_pack_length'].includes(strategy))throw new ProposalError('Sheet purchasing requires an area source and compatible native pricing.');
+      calculated=applySourceMaterialPurchase(calculated as SourceCalculatedEntry[],materialPurchase);
+    }
+    if(sourceMode)calculated=reconcileSourceStorage(calculated as SourceCalculatedEntry[]);
+    const sourceQuantity = sumStoredMeasurements(calculated.map(entry => entry.afterWaste));
+    const widthMm = sourceMode && lib.sold_by === 'lineal' ? fieldNumber(lib.cover_width_mm, 'effective cover width') : 0;
+    if (sourceMode && lib.sold_by === 'lineal' && (lib.measurement_type !== 'area' || widthMm <= 0 || !['per_unit','per_pack_length'].includes(strategy))) throw new ProposalError('Lineal-cover purchasing requires an area source, positive effective cover, and a lineal purchasing strategy.');
+    if(materialPurchase&&widthMm>0&&Math.abs(widthMm-materialPurchase.effectiveCoverMm)>1e-6)throw new ProposalError('The sheet plan effective cover differs from the current component.');
+    const coverM = widthMm / 1000;
+    const labourQuantity=materialPurchase?(coverM>0?materialPurchase.netRoofAreaM2/coverM:materialPurchase.netRoofAreaM2):undefined;
+    const effectiveWasteType=materialPurchase?'none':wasteType,effectiveWaste=materialPurchase?0:waste,effectiveFixed=materialPurchase?0:fixed;
+    const totalQuantity = coverM > 0 ? sourceQuantity / coverM : sourceQuantity;
+    const baseRate = fieldNumber(lib.default_material_rate, 'material rate', 0), baseLabour = fieldNumber(lib.default_labour_rate, 'labour rate', 0);
+    const rate = coverM > 0 ? storageNumber(baseRate * coverM) : baseRate, labour = coverM > 0 ? storageNumber(baseLabour * coverM) : baseLabour;
+    const outputType = coverM > 0 ? 'lineal' : lib.measurement_type === 'linear' ? 'lineal' : lib.measurement_type === 'quantity' ? 'count' : String(lib.measurement_type);
+    const requiredUnits = sourceMode && lib.units_per_area_enabled === true ? calculateRequiredAreaUnits(sourceQuantity,fieldNumber(lib.units_per_area,'units per area')) : null;
+    if (sourceMode && lib.units_per_area_enabled === true && (lib.measurement_type !== 'area' || requiredUnits === null || coverM > 0)) throw new ProposalError('Supplementary area units require an area-priced component and a valid density.');
+    const audit = traceComponentCalc({ componentName: String(lib.name), measurementType: outputType, entries: calculated,
+      totalQuantity, ...(labourQuantity===undefined?{}:{labourQuantity}), materialRate: rate, labourRate: labour, pricingStrategy: strategy as PricingStrategy, packPrice: lib.pack_price == null ? null : fieldNumber(lib.pack_price, 'pack price'), packSize: lib.pack_size == null ? null : fieldNumber(lib.pack_size, 'pack size'), packCoverageM2: lib.pack_coverage_m2 == null ? null : fieldNumber(lib.pack_coverage_m2, 'pack coverage'),
+      wasteType:effectiveWasteType, wastePercent: effectiveWaste, wasteFixed: effectiveFixed, pitchType, pitchDegrees: deg, source: 'manual', ...(coverM > 0 ? {coverBasis:{areaM2:sourceQuantity,widthMm}} : {}) });
     if (audit.packDataMissing || ![audit.materialCost, audit.labourCost, totalQuantity].every(Number.isFinite)) throw new ProposalError('A library pack is missing its pricing data. Fix it before creating this draft.');
     const id = identities?.components[index].id ?? randomUUID();
     const wasteQuantity = displayDraftQuantity(fixed, String(lib.measurement_type), spec.measurementSystem);
@@ -158,11 +185,12 @@ export function buildDraft(spec: DraftSpec, context: Record<string, unknown>, li
     const pitchSummary = entryPitches.length > 1 ? 'individual entry pitches' : entryPitches[0] > 0 ? `${entryPitches[0]}° pitch` : 'no pitch adjustment';
     changes.push({ label: `Component: ${String(lib.name)}`, before: 'New', after: `${measurementSummary(measurements)} (${basis ? 'plan' : 'actual'}); ${pitchSummary}; ${wasteSummary}; ${quantityLabel}: ${displayDraftQuantity(totalQuantity, String(lib.measurement_type), spec.measurementSystem)}; cost ${assistantMoney(currency, audit.materialCost + audit.labourCost)}` });
     if (identities && identities.components[index].entries.length !== calculated.length) throw new ProposalError('The measurement identity map changed.');
-    const entries = calculated.map((e, entryIndex) => ({ id: identities?.components[index].entries[entryIndex] ?? randomUUID(), raw_value: e.rawValue, value_after_waste: e.afterWaste, pitch_degrees: e.ownPitch || e.pitchDegrees > 0 ? e.pitchDegrees : null, sort_order: e.sortOrder }));
-    return { id, library_id: lib.id, area_id: areaIndex === null ? null : areas[areaIndex].id, name: lib.name, component_type: lib.component_type, measurement_type: lib.measurement_type === 'linear' ? 'lineal' : lib.measurement_type === 'quantity' ? 'count' : lib.measurement_type, input_mode: basis ? 'calculated' : 'final',
-      material_rate: rate, labour_rate: labour, waste_type: wasteType, waste_percent: waste, waste_fixed: fixed, pitch_type: pitchType, calc_pitch_degrees: deg,
-      final_quantity: totalQuantity, material_cost: storageNumber(audit.materialCost), labour_cost: storageNumber(audit.labourCost), priced_quantity: audit.pricedQuantity, pack_size_snapshot: strategy !== 'per_unit' && fieldNumber(lib.pack_size, 'pack size', 0) > 0 ? lib.pack_size : null,
-      calc_audit: JSON.parse(JSON.stringify({ ...audit, ...(input.source ? { assistant_measurement_source: input.source } : {}) })) as unknown, sort_order: index, entry: entries[0], ...(input.entries === undefined ? {} : { entries }) };
+    const entries = calculated.map((e, entryIndex) => ({ id: identities?.components[index].entries[entryIndex] ?? randomUUID(), raw_value: e.rawValue, value_after_waste: e.afterWaste, pitch_degrees: e.ownPitch || e.pitchDegrees > 0 ? e.pitchDegrees : null, sort_order: e.sortOrder, ...('entryInputs' in e ? {entry_inputs:e.entryInputs} : {}) }));
+    return { id, library_id: lib.id, area_id: areaIndex === null ? null : areas[areaIndex].id, name: lib.name, component_type: lib.component_type, measurement_type: outputType, input_mode: basis ? 'calculated' : 'final',
+      material_rate: rate, labour_rate: labour, waste_type: effectiveWasteType, waste_percent: effectiveWaste, waste_fixed: effectiveFixed, pitch_type: pitchType, calc_pitch_degrees: deg,
+      final_quantity: sourceMode ? storageNumber(totalQuantity) : totalQuantity, material_cost: storageNumber(audit.materialCost), labour_cost: storageNumber(audit.labourCost), priced_quantity: audit.pricedQuantity, pack_size_snapshot: strategy !== 'per_unit' && fieldNumber(lib.pack_size, 'pack size', 0) > 0 ? lib.pack_size : null,
+      ...(sourceMode ? {units_per_area_enabled:lib.units_per_area_enabled === true,units_per_area:lib.units_per_area_enabled === true ? Number(lib.units_per_area) : null,required_units:requiredUnits===null?null:storageNumber(requiredUnits),source_quantity:sourceQuantity,quantity_unit:coverM > 0 ? 'm' : lib.measurement_type === 'quantity_by_spacing' ? 'each' : sourceDimension} : {}),
+      calc_audit: JSON.parse(JSON.stringify({ ...audit, ...(sourceMode ? {sourceMeasurementVersion:1,sourceMeasurementEntries:calculated.map(e=>'entryInputs' in e ? e.entryInputs : null),requiredUnits,...(materialPurchase?{materialPurchase}:{})} : {}), ...(input.source ? { assistant_measurement_source: input.source } : {}) })) as unknown, sort_order: index, entry: entries[0], ...(input.entries === undefined ? {} : { entries }) };
   });
   return { params: { customerName: spec.customerName, jobName: spec.jobName, ...(spec.siteAddress !== undefined ? { siteAddress: spec.siteAddress } : {}), templateId: null, entryMode: 'manual', measurementSystem: spec.measurementSystem, trade: spec.trade, componentCollectionId: spec.collectionId },
     currency, pitch: spec.pitch, children: { areas, components }, changes };

@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {initialState,type State} from '../../app/lib/intelligence/owner-pilot/core';
 import {canonicalRoof} from '../../app/lib/intelligence/roofing/canonical-review';
-import {appendScopeDecision} from '../../app/lib/intelligence/roofing/requirements';
+import {appendScopeDecision,ROOF_REQUIREMENTS,requirementReview} from '../../app/lib/intelligence/roofing/requirements';
 import {costOptions,costPreview,executeCostReview,type CostJob,type CostLibrary,type CostPorts} from '../../app/lib/intelligence/roofing/native-cost-review';
 import type {GeometryDocument} from '../../app/lib/intelligence/structured-geometry/core';
 import {digest} from '../../app/lib/intelligence/policy/approval';
@@ -11,12 +11,12 @@ const model:GeometryDocument={schemaVersion:1,format:'dxf',sourceHash:hash,engin
 function fixture(){const s:State={...initialState('Synthetic roof','Roof installation'),structured:{source:{format:'dxf',name:'synthetic.dxf',bytes:1,hash},document:structuredClone(model)}};const roof=canonicalRoof(s,'model');for(const requirement of ['covering','labour'])s.roofScopeHistory=appendScopeDecision(roof,s.roofScopeHistory??[],{requirement,applicability:'applicable',reason:'Synthetic scope',fingerprint:roof.inputFingerprint,approved:true},user,1,at);const job:CostJob={id:jobId,revision:3,state:s};const row={id:component,company_id:company,collection_id:collection,name:'Roof cover',component_type:'main',measurement_type:'area',is_active:true,pricing_setup_practice:false,sold_by:'area',default_material_rate:12,default_labour_rate:8,default_waste_type:'percent',default_waste_percent:10,default_waste_fixed:0,default_pitch_type:'rafter',pricing_strategy:'per_unit'};const lib:CostLibrary={currency:'NZD',collection:{id:collection,company_id:company,name:'Default',is_bootstrap:true,currency:'NZD'},rows:[row,{...row,id:labour,name:'Installation only',default_material_rate:0,default_labour_rate:8,default_waste_type:'none',default_waste_percent:0}]};const input={sourceFingerprint:roof.inputFingerprint,selections:[{requirement:'covering',libraryId:component,libraryRevision:digest(row),reason:'Confirmed candidate area method',zeroMaterialApproved:false,zeroLabourApproved:false}]};return {job,lib,input};}
 const calc=(f=fixture())=>costPreview(company,user,f.job,'model',f.lib,f.input);
 const refresh=(f:ReturnType<typeof fixture>)=>{f.input.selections[0].libraryRevision=digest(f.lib.rows[0]);};
-test('real canonical geometry to native scalar costs, pitch not applied twice, physical source unchanged',()=>{const f=fixture(),before=digest(f.job.state),p=calc(f);assert.equal(p.lines[0].physical.value,100);assert.equal(p.lines[0].nativeQuantity,110);assert.equal(p.lines[0].materialCost,1320);assert.equal(p.lines[0].labourCost,880);assert.equal(p.costs.direct,2200);assert.equal(p.lines[0].pricedQuantity,null);assert.equal(p.complete,false);assert.equal(p.customerQuoteTotal,null);assert.equal(p.commercialAuthorized,false);assert.equal(p.quantityApproved,false);assert.equal(digest(f.job.state),before);assert.equal(p.unresolved.length,19);});
+test('real canonical geometry to native scalar costs, pitch not applied twice, physical source unchanged',()=>{const f=fixture(),before=digest(f.job.state),p=calc(f);assert.equal(p.lines[0].physical.value,100);assert.equal(p.lines[0].nativeQuantity,110);assert.equal(p.lines[0].materialCost,1320);assert.equal(p.lines[0].labourCost,880);assert.equal(p.costs.direct,2200);assert.equal(p.lines[0].pricedQuantity,null);assert.equal(p.complete,false);assert.equal(p.customerQuoteTotal,null);assert.equal(p.commercialAuthorized,false);assert.equal(p.quantityApproved,false);assert.equal(digest(f.job.state),before);assert.equal(p.unresolved.length,ROOF_REQUIREMENTS.length-1);});
 test('stable fingerprint despite native audit timestamp and random temporary identities',async()=>{const f=fixture(),a=calc(f);await new Promise(r=>setTimeout(r,10));assert.equal(calc(f).fingerprint,a.fingerprint);});
 test('native pack calculation distinguishes physical, waste and whole pack quantity',()=>{const f=fixture();Object.assign(f.lib.rows[0],{pricing_strategy:'per_pack_area',pack_price:120,pack_size:20,pack_coverage_m2:null});refresh(f);const p=calc(f);assert.equal(p.lines[0].physical.value,100);assert.equal(p.lines[0].nativeQuantity,110);assert.equal(p.lines[0].pricedQuantity,6);assert.equal(p.lines[0].materialCost,720);});
 test('component revision, job scope and currency changes hold',()=>{const f=fixture();f.lib.rows[0].default_material_rate=13;assert.throws(()=>calc(f));refresh(f);assert.notEqual(calc(f).fingerprint,calc().fingerprint);f.lib.collection.currency='USD';assert.throws(()=>calc(f));});
 test('unknown or excluded scope and wrong source fingerprint never priced',()=>{const f=fixture();f.job.state.roofScopeHistory=[];assert.throws(()=>calc(f));const g=fixture();g.input.sourceFingerprint='b'.repeat(64);assert.throws(()=>calc(g));});
-test('cross-tenant library, practice pricing, specialist configurations and missing rates held',()=>{for(const patch of [{company_id:'other'},{pricing_setup_practice:true},{sold_by:'lineal'},{default_waste_type:'fixed_per_segment'},{units_per_area_enabled:true},{quantity_spacing_m:2},{default_labour_rate:null},{measurement_type:'count'}]){const f=fixture();Object.assign(f.lib.rows[0],patch);refresh(f);assert.throws(()=>calc(f));}});
+test('cross-tenant library, practice pricing, specialist configurations and missing rates held',()=>{for(const patch of [{company_id:'other'},{pricing_setup_practice:true},{sold_by:'lineal'},{default_waste_type:'fixed_per_segment',default_waste_fixed:-1},{units_per_area_enabled:true},{quantity_spacing_m:2},{default_labour_rate:null},{measurement_type:'count'}]){const f=fixture();Object.assign(f.lib.rows[0],patch);refresh(f);assert.throws(()=>calc(f),JSON.stringify(patch));}});
 test('zero costs require explicit confirmation and no separate duplicate labour',()=>{const f=fixture();f.lib.rows[0].default_labour_rate=0;refresh(f);assert.throws(()=>calc(f));f.input.selections[0].zeroLabourApproved=true;assert.equal(calc(f).costs.labour,0);const g=fixture();g.input.selections.push({...g.input.selections[0],requirement:'labour',libraryId:labour,libraryRevision:digest(g.lib.rows[1]),zeroMaterialApproved:true});assert.throws(()=>calc(g));g.lib.rows[0].default_labour_rate=0;refresh(g);g.input.selections[0].zeroLabourApproved=true;assert.equal(calc(g).costs.labour,800);});
 test('duplicates, caller-supplied quantity and unconfirmed component selections rejected',()=>{const f=fixture();f.input.selections.push({...f.input.selections[0]});assert.throws(()=>calc(f));const g=fixture();Object.assign(g.input.selections[0],{quantity:999});assert.throws(()=>calc(g));});
 test('options only included usable requirements, no automatic component selection',()=>{const f=fixture(),p=costOptions(company,f.job,'model',f.lib);assert.deepEqual(p.requirements.map(x=>x.id),['covering','labour']);assert.equal(p.requirements[0].items.length,2);});
@@ -61,3 +61,99 @@ import {ordinaryImportSourceName,isReviewedSource} from '../../app/lib/measureme
 import {ownerPilotEnabled} from '../../app/lib/intelligence/owner-pilot/access';
 test('ordinary filenames cannot enter reserved Intelligence handoff dispatch',()=>{const spoof='Intelligence candidate '+ 'a'.repeat(200);assert.equal(isReviewedSource(spoof),true);assert.equal(isReviewedSource(ordinaryImportSourceName(spoof)),false);assert.equal(ordinaryImportSourceName(spoof).length,180);assert.equal(ordinaryImportSourceName('Roof quantities.pdf'),'Roof quantities.pdf');});
 test('owner-pilot and diagnostics deny canonical production host even with port or trailing dot',()=>{for(const host of ['app.quote-core.com:443','quote-core.com.','www.quote-core.com','app.quote-core.com.:443','APP.QUOTE-CORE.COM']){const env={QC_INTELLIGENCE_OWNER_HOST:host,QC_INTELLIGENCE_OWNER_COMPANY:company,QC_INTELLIGENCE_OWNER_PILOT:'true',QC_INTELLIGENCE_ENVIRONMENT:'isolated'};assert.equal(ownerPilotEnabled(company,host,env),false);}const host='isolated.example.test';const env={QC_INTELLIGENCE_OWNER_HOST:host,QC_INTELLIGENCE_OWNER_COMPANY:company,QC_INTELLIGENCE_OWNER_PILOT:'true',QC_INTELLIGENCE_ENVIRONMENT:'isolated'};assert.equal(ownerPilotEnabled(company,host,env),true);assert.equal(ownerPilotEnabled('',host,{...env,QC_INTELLIGENCE_OWNER_COMPANY:''}),false);});
+
+// Intake preparation is read-only; requesting a measurement is not scope approval.
+import {scopeText,requestedRequirements,specialRoofReferences} from '../../app/lib/intelligence/roofing/intake-scope';
+import {prepareCandidateCosts} from '../../app/lib/intelligence/roofing/native-cost-review';
+test('intake scope groups round trip without inferring free-text approval',()=>{
+ const scope=scopeText(['covering','flashings'],'include east wing');assert.deepEqual([...requestedRequirements(scope)],['covering','ridge','hip','valley','barge','apron','other-flashing']);assert.equal(requestedRequirements('roof covering and valley').size,0);assert.equal(requestedRequirements('Requested roofing scope: Roof covering; invented.').size,0);assert.throws(()=>scopeText([],''));
+});
+test('requested but unapproved scope prepares native cost read-only, cannot be confirmed',async()=>{
+ const x=ports();x.f.job.state.scope=scopeText(['covering'],'');x.f.job.state.roofScopeHistory=[];Object.assign(x.f.lib.rows[0],{name:'Roof covering',is_system:false});
+ const result=await executeCostReview(company,user,{action:'roof-cost-prepare',source:'model',revision:x.f.job.revision},x.p);
+ assert.ok('prepared' in result&&'options' in result&&result.prepared?.estimate);assert.equal(result.prepared.estimate.costs.direct,2200);assert.equal(result.prepared.estimate.commercialAuthorized,false);assert.ok(!('fingerprint'in result.prepared.estimate));assert.equal(result.options!.requirements.length,0);assert.equal(x.casCount(),0);
+ assert.throws(()=>costPreview(company,user,x.f.job,'model',x.f.lib,{sourceFingerprint:result.prepared!.estimate!.sourceFingerprint,selections:[{requirement:'covering',libraryId:component,libraryRevision:digest(x.f.lib.rows[0]),reason:'candidate',zeroMaterialApproved:false,zeroLabourApproved:false}]}));
+});
+test('zero-rate and explicitly excluded requirements are not automatically priced',()=>{
+ const f=fixture();f.job.state.scope=scopeText(['covering'],'');f.job.state.roofScopeHistory=[];Object.assign(f.lib.rows[0],{name:'Roof covering',is_system:false,default_material_rate:0});let r=prepareCandidateCosts(company,user,f.job,'model',f.lib);assert.equal(r.estimate,null);assert.ok(r.held.some(h=>h.requirement==='covering'));f.lib.rows[0].default_material_rate=12;const roof=canonicalRoof(f.job.state,'model');f.job.state.roofScopeHistory=appendScopeDecision(roof,[],{requirement:'covering',applicability:'excluded',reason:'Excluded',fingerprint:roof.inputFingerprint,approved:true},user,1,at);r=prepareCandidateCosts(company,user,f.job,'model',f.lib);assert.equal(r.estimate,null);
+});
+test('special roof text references exclude indexes and bind to the source',()=>{
+ const hit={kind:'components' as const,line:1,excerpt:'Lower flat roof — membrane',degrees:[]};const d={schemaVersion:1 as const,sourceHash:hash,pageCount:2,pages:[{page:1,drawingIndex:true,status:'text' as const,roles:['components' as const],hits:[hit]},{page:2,status:'text' as const,roles:['components' as const],hits:[hit,hit]}],truncated:false,engine:'fixture'};assert.deepEqual(specialRoofReferences(d,hash),[{page:2,excerpt:hit.excerpt}]);assert.deepEqual(specialRoofReferences(d,'b'.repeat(64)),[]);
+});
+import {appendRequestedScopeBatch} from '../../app/lib/intelligence/roofing/requirements';
+test('one explicit scope review records only current requested measurable items, not approval of quantities',()=>{
+ const f=fixture();f.job.state.scope=scopeText(['covering','underlay'],'');f.job.state.roofScopeHistory=[];const roof=canonicalRoof(f.job.state,'model'),requested=requestedRequirements(f.job.state.scope),raw={requirements:['covering','underlay'],fingerprint:roof.inputFingerprint,approved:true};
+ const next=appendRequestedScopeBatch(roof,[],raw,requested,user,3,at);assert.equal(next.length,2);assert.ok(next.every(r=>r.actor===user&&r.applicability==='applicable'));assert.equal(roof.quantityApproved,false);
+ for(const patch of [{approved:false},{fingerprint:'b'.repeat(64)},{requirements:['covering','labour']},{requirements:['covering','covering']},{requirements:['ridge']}])assert.throws(()=>appendRequestedScopeBatch(roof,[],{...raw,...patch},requested,user,3,at));
+ assert.throws(()=>appendRequestedScopeBatch(roof,next,raw,requested,user,3,at));
+});
+test('automatic area pricing held for mixed flat and sloping roof systems',()=>{
+ const f=fixture();f.job.state.scope=scopeText(['covering'],'');f.job.state.roofScopeHistory=[];Object.assign(f.lib.rows[0],{name:'Roof covering',is_system:false});f.job.state.structured!.document!.faces.push({id:'face-b',sourceRefs:['DXF:2'],outer:[[20,0,0],[30,0,0],[30,10,5],[20,10,5]],holes:[]});const r=prepareCandidateCosts(company,user,f.job,'model',f.lib);assert.equal(r.estimate,null);assert.ok(r.held.some(h=>h.reason.includes('Mixed flat and sloping')));
+});
+
+import {classifyRoofComponent,discoveryMatches,profileFamily,requirementKeyword,coveringProfileEvidence} from '../../app/lib/intelligence/roofing/component-vocabulary';
+import {BUILTIN_CONCEPTS} from '../../app/lib/smart-assistant/workflow-controller/vocabulary';
+import {prepareProposalCosts} from '../../app/lib/intelligence/roofing/native-cost-review';
+import {proposalRequirementsRoof} from '../../app/lib/intelligence/roofing/proposal-requirements';
+import {parsePdfPaths} from '../../app/lib/intelligence/structured-geometry/pdf-evidence';
+import {parseDossier} from '../../app/lib/intelligence/structured-geometry/roof-recognition';
+import {readFileSync} from 'node:fs';
+test('one requirement identity accepts existing call names, slots and concepts; conflicting roles held',()=>{
+ const r={id:component,collection_id:collection,name:'RF-101',measurement_type:'lineal',assistant_call_name:'Ridging'};
+ assert.equal(classifyRoofComponent(r).requirement,'ridge');assert.equal(classifyRoofComponent({...r,name:'Valley flashing'}).conflict,true);
+ assert.equal(classifyRoofComponent({...r,assistant_call_name:null},{available:true,concepts:BUILTIN_CONCEPTS,assignments:[{id:component,collectionId:collection,conceptKey:'hip'}]}).requirement,'hip');
+ assert.equal(classifyRoofComponent({...r,assistant_call_name:null},{available:true,concepts:BUILTIN_CONCEPTS,assignments:[{id:component,collectionId:'other',conceptKey:'hip'}]}).requirement,null);
+ assert.equal(requirementKeyword('broken hips'),'hip');assert.equal(requirementKeyword('verge'),'barge');assert.equal(requirementKeyword('spouting'),'gutter');assert.equal(requirementKeyword('roof screws'),'fixings');assert.equal(requirementKeyword('roof covering screws'),null);
+ const found=discoveryMatches([{...r,name:'Roof screws',assistant_call_name:null,measurement_type:'count'},{...r,name:'Five-rib 0.40',assistant_call_name:null,measurement_type:'area'}],new Map([[collection,'Roofing']]));assert.equal(found.find(x=>x.id==='covering')!.items.length,1);assert.equal(found.find(x=>x.id==='fixings')!.items.length,1);
+});
+test('family search recognizes generic profile and configured manufacturer terminology, without automatic substitution',()=>{
+ for(const name of ['trapezoidal','5-rib','Five-rib','Trim-rib','V-deck','Plumb deck'])assert.equal(profileFamily(name),'trapezoidal');
+ assert.equal(profileFamily('custom orb'),'corrugated');assert.equal(profileFamily('corrugated and trapezoidal'),null);
+ const f=fixture();f.job.state.scope=scopeText(['covering'],'');f.job.state.roofScopeHistory=[];Object.assign(f.lib.rows[0],{name:'RF-1',assistant_call_name:'Roof covering',is_system:false});assert.ok(prepareCandidateCosts(company,user,f.job,'model',f.lib).estimate);
+ Object.assign(f.lib.rows[1],{name:'RF-2',assistant_call_name:'Roof covering alternative',is_system:false,default_material_rate:12});const p=prepareCandidateCosts(company,user,f.job,'model',f.lib);assert.equal(p.estimate,null);assert.equal(p.requirements.find(r=>r.id==='covering')!.quantity!.value,100);
+});
+test('excluded physical quantity remains observable and unknown requirements stay unpriced',()=>{
+ const f=fixture();const roof=canonicalRoof(f.job.state,'model');f.job.state.roofScopeHistory=appendScopeDecision(roof,[],{requirement:'covering',applicability:'excluded',reason:'Excluded from estimate',fingerprint:roof.inputFingerprint,approved:true},user,1,at);const rr=requirementReview(roof,f.job.state.roofScopeHistory).find(r=>r.id==='covering')!;assert.equal(rr.quantity,null);assert.equal(rr.observedQuantity?.value,100);assert.equal(requirementReview(roof).find(r=>r.id==='purlins')!.quantity,null);
+});
+const realPaths=process.env.QC_REAL_ROOF_PATHS,realDossier=process.env.QC_REAL_ROOF_DOSSIER;
+test('actual derived PDF proposal to generic quantities and native conditional price, no confirmation path',{skip:!realPaths||!realDossier},async()=>{
+ const f=fixture(),raw=JSON.parse(readFileSync(realPaths!,'utf8')),d=parsePdfPaths(raw,raw.sourceHash,14),dossier=parseDossier(JSON.parse(readFileSync(realDossier!,'utf8')),d.sourceHash);
+ f.job.state={...initialState('Private roof',scopeText(['covering','flashings','drainage','special'],'').trim()),source:{name:'private.pdf',hash:d.sourceHash,bytes:1},pdfNativePage:14,pdfEvidence:{document:d},dossier};
+ Object.assign(f.lib.rows[0],{name:'Trim-rib 0.40',is_system:false});assert.equal(coveringProfileEvidence(f.job.state),'trapezoidal');
+ const r=proposalRequirementsRoof(f.job.state)!;assert.ok(r);assert.equal(r.commercialAuthorized,false);assert.ok(Math.abs(r.quantities[1].value!-185.595)<.02);assert.throws(()=>canonicalRoof(f.job.state,'pdf'));
+ const x=ports(f),result=await executeCostReview(company,user,{action:'roof-cost-prepare-proposal',revision:f.job.revision},x.p);assert.ok('proposalPrepared'in result&&result.proposalPrepared?.estimate);const prepared=result.proposalPrepared!;assert.equal(x.casCount(),0);assert.ok(!('fingerprint'in prepared.estimate!)&&!('sourceFingerprint'in prepared.estimate!));assert.ok(prepared.estimate!.lines.some(l=>l.requirement==='covering'));const valley=prepared.requirements.find(r=>r.id==='valley')!;assert.equal(valley.quantity,null);assert.equal(valley.observedQuantity?.basis,'projected-length');assert.ok(valley.observedQuantity!.value!>0);assert.ok(!prepared.estimate!.lines.some(l=>l.requirement==='valley'));assert.ok(r.edgeGroupHeld?.includes('valley'));assert.match(valley.reason,/Projected source length/);assert.ok(prepared.held.some(r=>r.requirement==='valley'));assert.equal(prepared.commercialAuthorized,false);
+ await assert.rejects(executeCostReview(company,user,{action:'roof-cost-prepare-proposal',revision:2},x.p));await assert.rejects(executeCostReview(company,user,{action:'roof-cost-prepare-proposal',revision:3,input:{quantity:1}},x.p));await assert.rejects(executeCostReview(company,user,{action:'roof-cost-confirm',revision:3,source:'pdf',input:{},fingerprint:'a'.repeat(64),approved:true},x.p));assert.equal(x.casCount(),0);
+ Object.assign(f.lib.rows[0],{name:'Corrugated roofing'});assert.equal(prepareProposalCosts(company,user,f.job,f.lib).estimate,null);assert.ok(prepareProposalCosts(company,user,f.job,f.lib).requirements.find(r=>r.id==='covering')!.quantity);
+ const stale={...f.job.state,source:{...f.job.state.source!,hash:'f'.repeat(64)}};assert.equal(proposalRequirementsRoof(stale),null);
+});
+test('source-bound profile family ambiguity and conflicting component families are not auto-selected',()=>{
+ const f=fixture();const s=f.job.state;s.source={hash,name:'roof.pdf',bytes:1};s.pdfNativePage=1;s.dossier={schemaVersion:1,sourceHash:hash,pageCount:1,pages:[{page:1,status:'text',roles:['covering'],hits:[{kind:'covering',line:1,excerpt:'Trapezoidal or corrugated roofing',degrees:[]}]}],truncated:false,engine:'fixture'};
+ assert.equal(coveringProfileEvidence(s),'ambiguous');assert.equal(classifyRoofComponent({name:'Trim-rib roofing',assistant_call_name:'Corrugated roofing'}).conflict,true);assert.equal(classifyRoofComponent({name:'Trapezoidal ridge flashing',measurement_type:'lineal'}).requirement,'ridge');
+});
+test('known partial line lengths retained even when the aggregate group is held',()=>{
+ const f=fixture(),r=canonicalRoof(f.job.state,'model');r.edges=[{id:'one',kind:'hip',faces:['face-a'],projected:3,physical:4},{id:'two',kind:'hip',faces:['face-a'],projected:3,physical:null}];r.edgeGroupHeld=['hip'];const row=requirementReview(r).find(x=>x.id==='hip')!;assert.equal(row.quantity,null);assert.equal(row.observedQuantity?.value,4);assert.match(row.reason,/partial/i);
+});
+test('barge and gutter conditional scalar calculations use the existing native plan',()=>{
+ const f=fixture();f.job.state.scope=scopeText(['drainage','flashings'],'');f.job.state.roofScopeHistory=[];const d=f.job.state.structured!.document!;d.faces[0].outer=[[0,0,0],[10,0,0],[10,10,5],[0,10,5]];
+ Object.assign(f.lib.rows[0],{name:'Barge flashing',measurement_type:'lineal',sold_by:null,is_system:false});Object.assign(f.lib.rows[1],{name:'Gutter',measurement_type:'lineal',sold_by:null,is_system:false,default_material_rate:12});
+ const p=prepareCandidateCosts(company,user,f.job,'model',f.lib);assert.ok(p.estimate?.lines.some(l=>l.requirement==='barge'));assert.ok(p.estimate?.lines.some(l=>l.requirement==='gutter'));assert.equal(p.estimate!.commercialAuthorized,false);
+});
+
+test('approved company method is reused for derived preparation, with stale and conflicting mappings held', {skip:!realPaths||!realDossier},async()=>{
+ const x=methodPorts();Object.assign(x.f.lib.rows[0],{name:'Trim-rib 0.40',is_system:false});refresh(x.f);
+ const method=await x.approve();
+ const raw=JSON.parse(readFileSync(realPaths!,'utf8')),d=parsePdfPaths(raw,raw.sourceHash,14),dossier=parseDossier(JSON.parse(readFileSync(realDossier!,'utf8')),d.sourceHash);
+ const f=x.f;f.job.state={...initialState('Private roof',scopeText(['covering'],'').trim()),source:{name:'private.pdf',hash:d.sourceHash,bytes:1},pdfNativePage:14,pdfEvidence:{document:d},dossier};
+ // Two plausible products: only the current approved mapping resolves ambiguity.
+ f.lib.rows[1]={...f.lib.rows[0],id:labour,name:'Five-rib 0.40'};
+ assert.equal(prepareProposalCosts(company,user,f.job,f.lib).estimate,null);
+ const y=ports(f);const command={action:'roof-cost-prepare-proposal',revision:f.job.revision};
+ const p:CostPorts={...y.p,methods:{...x.p.methods!}};
+ const r=await executeCostReview(company,user,command,p,methodNow);assert.ok(r.proposalPrepared?.estimate);assert.equal(r.proposalPrepared!.estimate!.lines[0].componentId,method.settings.libraryId);assert.equal(y.casCount(),0);assert.ok(!('fingerprint'in r.proposalPrepared!.estimate!)&&!('sourceFingerprint'in r.proposalPrepared!.estimate!));
+ const rows=x.rows(),status=methodStatus(rows,company,user,methodNow);
+ f.lib.rows[0].default_material_rate=99;assert.equal(prepareProposalCosts(company,user,f.job,f.lib,status).estimate,null);
+ f.lib.rows[0].default_material_rate=12;
+ const conflict={...structuredClone(rows[0]),record:{...structuredClone(rows[0].record),id:'88888888-8888-4888-8888-888888888888'}};
+ assert.equal(prepareProposalCosts(company,user,f.job,f.lib,methodStatus([...rows,conflict],company,user,methodNow)).estimate,null);
+ await assert.rejects(executeCostReview(company,user,{...command,action:'roof-cost-confirm',source:'pdf',input:{},fingerprint:'a'.repeat(64),approved:true},p,methodNow));assert.equal(y.casCount(),0);
+});

@@ -1,0 +1,25 @@
+-- DISPOSABLE EMPTY DATABASE ONLY. Extends the existing reviewed-roof harness.
+-- These grants/fixtures are test setup, not part of the RLS proposal.
+CREATE FUNCTION public.user_belongs_to_company(c uuid) RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public
+  AS $$SELECT EXISTS(SELECT 1 FROM public.users WHERE id=auth.uid() AND company_id=c)$$;
+GRANT SELECT ON public.users,public.quotes TO authenticated;
+ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+CREATE POLICY qc018_test_own_user ON public.users FOR SELECT TO authenticated USING(id=auth.uid());
+ALTER TABLE public.quotes ENABLE ROW LEVEL SECURITY;
+CREATE POLICY qc018_test_company_quotes ON public.quotes FOR SELECT TO authenticated USING(company_id=public.current_company_id());
+INSERT INTO public.companies(id,default_currency) VALUES
+ ('11111111-1111-1111-1111-111111111111','NZD'),('99999999-9999-9999-9999-999999999999','NZD');
+INSERT INTO auth.users(id) VALUES
+ ('22222222-2222-2222-2222-222222222222'),('33333333-3333-3333-3333-333333333333'),
+ ('44444444-4444-4444-4444-444444444444'),('55555555-5555-5555-5555-555555555555'),
+ ('88888888-8888-8888-8888-888888888888');
+INSERT INTO public.users(id,company_id,role) VALUES
+ ('22222222-2222-2222-2222-222222222222','11111111-1111-1111-1111-111111111111','owner'),
+ ('33333333-3333-3333-3333-333333333333','11111111-1111-1111-1111-111111111111','admin'),
+ ('44444444-4444-4444-4444-444444444444','11111111-1111-1111-1111-111111111111','member'),
+ ('55555555-5555-5555-5555-555555555555','11111111-1111-1111-1111-111111111111','member'),
+ ('88888888-8888-8888-8888-888888888888','99999999-9999-9999-9999-999999999999','owner');
+INSERT INTO public.quotes(id,company_id,created_by_user_id,status,entry_mode,measurement_system,trade,currency) VALUES
+ ('66666666-6666-6666-6666-666666666666','11111111-1111-1111-1111-111111111111','22222222-2222-2222-2222-222222222222','draft','measured','metric','roofing','NZD'),
+ ('77777777-7777-7777-7777-777777777777','99999999-9999-9999-9999-999999999999','88888888-8888-8888-8888-888888888888','draft','measured','metric','roofing','NZD');

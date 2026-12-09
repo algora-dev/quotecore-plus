@@ -1,7 +1,5 @@
-# Native geometry + PDF vector extraction worker (Sprint 4: FastAPI/Uvicorn + PyMuPDF)
+# DXF and topology versions exercised locally. IFC requires deployed qualification.
 ezdxf==1.4.4
 shapely==2.1.2
-pymupdf==1.25.5
+
 pypdf==5.9.0
-fastapi==0.115.12
-uvicorn==0.34.0

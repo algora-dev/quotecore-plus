@@ -1,6 +1,7 @@
 /** Adapter into the EXISTING engine; never a second pricing implementation. */
 import { applyPitchAndWaste, type PitchType, type WasteType, type PricingStrategy } from '@/app/lib/pricing/engine';
 import { traceComponentCalc, savedPurchaseConflict, type CalcAuditOverride } from '@/app/lib/pricing/calcTracer';
+import {retainedSourceCalculation} from '@/app/lib/pricing/source-measurement-recalc';
 import { isRecord } from '../section-permissions';
 import { fieldNumber, ProposalError, row, rows, type ComponentChanges } from './action-domain';
 import { assistantMoney } from './money';
@@ -22,7 +23,10 @@ export function componentResult(snapshot: Record<string, unknown>, change: Compo
     // A saved cover width means the line may contain area entries with a
     // lineal sell rate. The existing P3 library snapshot omits sold_by/width.
     // Never pass such rows through the scalar editor, even on a rate-only edit.
-    if (Number(c.cover_width_mm ?? 0) > 0 || Number(library.cover_width_mm ?? 0) > 0 || library.sold_by === 'lineal')
+    const sourceMode=isRecord(c.calc_audit)&&c.calc_audit.sourceMeasurementVersion===1;
+    const sourceCover=sourceMode&&c.measurement_type==='lineal'&&isRecord(c.calc_audit)&&isRecord(c.calc_audit.coverBasis)&&Number(c.cover_width_mm??0)>0?Number(c.cover_width_mm):null;
+    if(sourceCover!==null&&Number((c.calc_audit as {coverBasis:{widthMm:number}}).coverBasis.widthMm)!==sourceCover)throw new ProposalError('The saved cover conversion changed. Review this product in Intelligence.');
+    if (!sourceMode&&(Number(c.cover_width_mm ?? 0) > 0 || Number(library.cover_width_mm ?? 0) > 0 || library.sold_by === 'lineal'))
         throw new ProposalError('This component uses effective cover width. Use the native editor until its area/lineal basis is available to this action.');
     if (c.is_quantity_overridden === true)
         throw new ProposalError('This component has an overridden quantity. Review the override before recalculating its cost.');
@@ -30,6 +34,8 @@ export function componentResult(snapshot: Record<string, unknown>, change: Compo
     if (entries.length === 0)
         throw new ProposalError('This component has no source measurement entries. Open the builder to repair its measurements before changing its calculation.');
     const geometryChange = change.raw_quantity !== undefined || change.pitch_degrees !== undefined || change.waste_percent !== undefined;
+    if(sourceMode&&geometryChange)throw new ProposalError('Edit source measurements, groups, allowances or scale in Intelligence; quote rate changes preserve the retained originals.');
+    if(sourceCover!==null&&library.cover_width_mm!=null&&Number(library.cover_width_mm)!==sourceCover)throw new ProposalError('The saved effective cover differs from the library. Review the product in Intelligence.');
     if (geometryChange && (q.entry_mode !== 'manual' || c.input_mode !== 'calculated' || entries.some(e => e.page_id !== null || e.is_combined === true || e.combined_from !== null) ||
         !['area', 'lineal', 'linear', 'count', 'quantity', 'fixed', 'hours_days'].includes(String(c.measurement_type)))) {
         throw new ProposalError('This measurement has takeoff, combined or dimensional source geometry. Use the real editor for quantity, waste or pitch changes; rates can still be reviewed here.');
@@ -68,7 +74,9 @@ export function componentResult(snapshot: Record<string, unknown>, change: Compo
         return { id: String(e.id), raw_value: raw, value_after_waste: geometryChange ? storageNumber(calculated.afterWaste) : fieldNumber(e.value_after_waste, 'measured quantity'),
             pitch_degrees: geometryChange ? (pitchType === 'none' ? null : deg) : (e.pitch_degrees ?? null), afterPitch: calculated.afterPitch, sortOrder: fieldNumber(e.sort_order, 'sort order', 0), isCombined: e.is_combined === true, combinedFrom: e.is_combined === true ? rows(e.combined_from, 'combined source entries').map(x => ({ raw: fieldNumber(x.raw, 'combined raw'), after: fieldNumber(x.after, 'combined measured'), sort: fieldNumber(x.sort, 'combined order', 0) })) : undefined };
     });
-    const total = sumStoredMeasurements(adjusted.map(e => e.value_after_waste));
+    const sourceQuantity = sumStoredMeasurements(adjusted.map(e => e.value_after_waste));
+    const total=sourceCover===null?sourceQuantity:sourceQuantity/(sourceCover/1000);
+    const retainedSource=sourceMode?retainedSourceCalculation(c,entries,sourceCover):null;
     if (!geometryChange && c.final_quantity != null && storageNumber(total) !== fieldNumber(c.final_quantity, 'saved quantity'))
         throw new ProposalError('The stored priced quantity differs from its entries. Reconcile the native quantity before changing rates.');
     const previousAudit = isRecord(c.calc_audit) ? c.calc_audit : null;
@@ -77,15 +85,15 @@ export function componentResult(snapshot: Record<string, unknown>, change: Compo
     const added: CalcAuditOverride[] = Object.keys(change).map(k => ({ field: k, previousValue: k === 'raw_quantity' ? String(entries[0]?.raw_value ?? '') : String(c[k] ?? ''), newValue: change[k as keyof ComponentChanges]!, timestamp: now, userId }));
     const audit = traceComponentCalc({ componentName: String(c.name), measurementType: String(c.measurement_type),
         entries: adjusted.map(e => ({ rawValue: e.raw_value, metricValue: e.raw_value, afterPitch: e.afterPitch, afterWaste: e.value_after_waste, pitchDegrees: fieldNumber(e.pitch_degrees, 'pitch', 0), sortOrder: e.sortOrder, isCombined: e.isCombined, combinedFrom: e.combinedFrom })),
-        totalQuantity: total, materialRate: rate, labourRate: labour, pricingStrategy: strategy as PricingStrategy,
+        totalQuantity: total, ...(sourceCover===null?{}:{coverBasis:{areaM2:sourceQuantity,widthMm:sourceCover}}),...(retainedSource?.labourQuantity===undefined?{}:{labourQuantity:retainedSource.labourQuantity}), materialRate: rate, labourRate: labour, pricingStrategy: strategy as PricingStrategy,
         packPrice: library.pack_price == null ? null : fieldNumber(library.pack_price, 'pack price'), packSize: library.pack_size == null ? null : fieldNumber(library.pack_size, 'pack size'), packCoverageM2: library.pack_coverage_m2 == null ? null : fieldNumber(library.pack_coverage_m2, 'pack coverage'),
         wasteType, wastePercent: waste, wasteFixed: fixed, pitchType, pitchDegrees: change.pitch_degrees ?? fieldNumber(c.calc_pitch_degrees, 'pitch', 0), source: 'recalc', existingOverrides: [...overrides, ...added] });
     if (audit.packDataMissing || ![audit.materialCost, audit.labourCost, total].every(Number.isFinite))
         throw new ProposalError('The library has missing pack data or this calculation is invalid. Correct it in the component editor first.');
     const fields: Record<string, unknown> = { material_rate: rate, labour_rate: labour, waste_type: wasteType, waste_percent: waste, waste_fixed: fixed,
-        final_quantity: total, material_cost: storageNumber(audit.materialCost), labour_cost: storageNumber(audit.labourCost), priced_quantity: audit.pricedQuantity,
+        final_quantity: sourceMode?storageNumber(total):total, material_cost: storageNumber(audit.materialCost), labour_cost: storageNumber(audit.labourCost), priced_quantity: audit.pricedQuantity,
         pack_size_snapshot: strategy !== 'per_unit' && fieldNumber(library.pack_size, 'pack size', 0) > 0 ? fieldNumber(library.pack_size, 'pack size') : null,
-        calc_audit: JSON.parse(JSON.stringify(audit)) as unknown, is_rate_overridden: change.material_rate !== undefined || change.labour_rate !== undefined || c.is_rate_overridden === true,
+        calc_audit: JSON.parse(JSON.stringify(retainedSource?{...audit,sourceMeasurementVersion:1,sourceMeasurementEntries:retainedSource.sourceMeasurementEntries,...(retainedSource.assistant_measurement_source?{assistant_measurement_source:retainedSource.assistant_measurement_source}:{}),requiredUnits:isRecord(c.calc_audit)?c.calc_audit.requiredUnits??null:null,...(retainedSource.materialPurchase?{materialPurchase:retainedSource.materialPurchase}:{})}:audit)) as unknown, is_rate_overridden: change.material_rate !== undefined || change.labour_rate !== undefined || c.is_rate_overridden === true,
         is_quantity_overridden: change.raw_quantity !== undefined || c.is_quantity_overridden === true, is_waste_overridden: change.waste_percent !== undefined || c.is_waste_overridden === true, is_pitch_overridden: change.pitch_degrees !== undefined || c.is_pitch_overridden === true,
         use_custom_pitch: change.pitch_degrees !== undefined ? true : c.use_custom_pitch === true, custom_pitch_degrees: change.pitch_degrees ?? c.custom_pitch_degrees ?? null, calc_pitch_degrees: change.pitch_degrees ?? c.calc_pitch_degrees ?? null };
     const quoteCurrency = typeof q.currency === 'string' ? q.currency : null;

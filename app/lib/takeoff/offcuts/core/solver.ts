@@ -3,6 +3,7 @@ import type { CalculationStage } from '../reliability/protocol';
 import { refinePurchasedStock } from './stockLength';
 import { validateSalvageCertificate } from './salvageModel';
 import { replayProvisionalDestinations } from './provisionalReuse';
+import { isFullWidthStock, physicalProfileWidth } from './fullWidthStock';
 import type { AlternativePlanOptions, AlternativePlanResult, DecisionTrace, PlanObjective, PlanQuality, Demand, Issue, Lap, Offcut, Placement, Solution, SolveRequest } from './types';
 import { fingerprint } from './math';
 import { area, bounds, rotate180, subtract, translate } from './regions';
@@ -48,7 +49,7 @@ export function optimiseLayouts(request: SolveRequest, hooks: SearchHooks = {}):
   for (const solution of solutions) {
     hooks.onStage?.('receiver-safety');
     if(request.settings.stockMode==='bank-first')protectValleyReceivers(request,solution,hooks.shouldCancel);
-    solution.engineVersion='2.30';
+    solution.engineVersion='2.32';
     solution.layoutId=planSignature(solution);
     hooks.onStage?.('physical-validation');
     solution.issues.push(...(request.settings.stockMode==='bank-first'?validateGlobalInput(request,solution,validateSolution):validateSolution(solution)));
@@ -81,7 +82,7 @@ export function optimiseLayouts(request: SolveRequest, hooks: SearchHooks = {}):
     const refined=refinePurchasedStock(request,s,validateSolution,hooks),selected=refined.solution;
     selected.stockLengthRefinement=refined.report;selected.search.elapsedMs+=refined.report.elapsedMs;
     if(selected.decisionTrace){
-      selected.decisionTrace.engineVersion='2.30';
+      selected.decisionTrace.engineVersion='2.32';
       selected.decisionTrace.events.push({step:selected.decisionTrace.events.length+1,action:'end-specific-stock-refinement',
         message:refined.report.status==='improved'?'Removed unused square-ended stock; complete offcut families, descendants, lap and receiver certificates unchanged.':'Retained the checked purchase schedule; no unverified shorter blank can replace it.',data:{report:refined.report}});
     }
@@ -300,6 +301,7 @@ export function validateSolution(s: Solution): Issue[] {
   // Rebuild the physical inventory independently, including the configured cut
   // clearance. Matching a bounding box or forging a second ID cannot create metal.
   for (const o of s.offcuts) {
+    if (!isFullWidthStock(o.region, physicalProfileWidth(s.profile))) error('LONGITUDINAL_STRIP', 'A lengthwise trim is not reusable full-profile roofing stock. Recalculate this plan.', o.id);
     const expected = canonicalOffcuts.get(o.id);
     if (!expected || o.sourceDemandId !== expected.sourceDemandId || o.sourceFaceId !== expected.sourceFaceId ||
         o.lap !== expected.lap || o.parentOffcutId !== expected.parentOffcutId ||

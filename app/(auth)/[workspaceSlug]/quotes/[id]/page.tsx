@@ -8,6 +8,7 @@ import { getSignedUrl, getSignedUrls } from '@/app/lib/storage/helpers';
 import { BUCKETS } from '@/app/lib/storage/buckets';
 import { loadTakeoffMeasurements } from './takeoff/actions';
 import { loadCompanyEntitlements } from '@/app/lib/billing/entitlements';
+import { NativeWorkspaceSource } from '@/app/components/intelligence/NativeWorkspaceSource';
 
 export default async function QuoteBuilderPage({
   params,
@@ -98,6 +99,8 @@ export default async function QuoteBuilderPage({
   }));
 
   return (
+    <>
+    <NativeWorkspaceSource quoteId={id} companyId={quote.company_id} workspaceSlug={workspaceSlug}/>
     <QuoteBuilder
       quote={quote}
       initialRoofAreas={roofAreas}
@@ -117,5 +120,6 @@ export default async function QuoteBuilderPage({
       takeoffData={takeoffData}
       isOverStorage={ent.isOverStorage}
     />
+    </>
   );
 }

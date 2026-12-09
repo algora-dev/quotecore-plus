@@ -1,6 +1,7 @@
 /** Optional, transactional V2.26 receiver allocation. The main solver and its
  * objectives never call this module. Both complete source families, the fresh
  * bridge and downstream recuts are changed together, or nothing is accepted. */
+import { isFullWidthStock, physicalProfileWidth } from './fullWidthStock';
 import type { Demand, Lap, Placement, Solution, SolveRequest } from './types';
 import { area, fitY, rotate180 } from './regions';
 import { generateDemands } from './material';
@@ -44,7 +45,7 @@ function endPlacement(ds: Demand[], family: PhysicalCutFamily, end: ReceiverEnd,
     const intervals:Array<{lo:number;hi:number;base:number}>=[];
     for (let i = 0; i < family.pieces.length; i++) {
       const o = family.pieces[i], d = ordered[i];
-      if ((rotation === 180 ? -o.lap : o.lap) !== lap || Math.abs(o.widthMm - d.widthMm) > 1e-6 || !facesReceiverHip(o, rotation, end)) break;
+      if (!isFullWidthStock(o.region,physicalProfileWidth(r.profile)) || (rotation === 180 ? -o.lap : o.lap) !== lap || Math.abs(o.widthMm - d.widthMm) > 1e-6 || !facesReceiverHip(o, rotation, end)) break;
       const need = d.required.map(b => ({ ...b, top0: b.top0 - clearance, top1: b.top1 - clearance,
         bottom0: b.bottom0 + clearance, bottom1: b.bottom1 + clearance }));
       const stock = rotation === 180 ? rotate180(o.region, o.widthMm) : o.region;
@@ -155,7 +156,7 @@ function transact(r: SolveRequest, seed: Solution, c: Candidate, check: () => vo
   check(); protectValleyReceivers(r, s, () => { check(); return false; });
   recalculateMetrics(s); inventory(s);
   // Parent/child rules and the existing coupled-valley safety remain hard gates.
-  s.engineVersion = c.chainMode ? '2.30' : '2.26';
+  s.engineVersion = c.chainMode ? '2.32' : '2.26';
   s.installationPlan!.reuseEndTrimMm = 0;
   s.installationPlan!.pairedReceiver = derivePairedReceiverCertificate(r, s, c.proposal,
     s.installationPlan!.referenceLayoutId, planSignature(seed));

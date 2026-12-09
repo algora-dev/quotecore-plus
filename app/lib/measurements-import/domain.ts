@@ -21,7 +21,7 @@ export const measurementLineSchema = z.object({
   /** Best guess of what the numbers physically are. Derived from the source
    * unit and roofing keyword rules; the user never has to set it directly. */
   kind: z.enum(['area', 'lineal', 'quantity']).nullable().default(null),
-  entries: z.array(measurementEntrySchema).min(1).max(50),
+  entries: z.array(measurementEntrySchema).min(1).max(200),
   matchedComponentId: z.string().uuid().nullable().default(null),
   matchedName: z.string().max(180).nullable().default(null),
   matchConfidence: z.enum(['high', 'medium', 'low', 'none']).default('none'),

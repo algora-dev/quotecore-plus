@@ -2,9 +2,11 @@
  * back into the ONE original ordered rectangle. Intermediate offcuts are not
  * new purchases and consumed ancestors are not counted as remaining stock.
  * Areas (not sums of angled maximum lengths) conserve material through cuts. */
+import { isFullWidthStock, physicalProfileWidth } from './fullWidthStock';
 import type { Issue, Lap, Placement, Point, Region, Solution } from './types';
 import { isStraightFiller, validStockEndProof } from './material';
 import { STOCK_END_MODEL } from './stockEnds';
+import { validateStraightRunProofs } from './straightRuns';
 import { bankLaneAudit } from './bankLanes';
 import { area, bounds, intersect, rotate180, subtract, translate, unionAll } from './regions';
 
@@ -20,7 +22,8 @@ export interface PurchasedRoot {
   stockAreaM2:number; installedPhysicalAreaM2:number; netCoverAreaM2:number;
   terminalReusableAreaM2:number; otherRemainderAreaM2:number; balanceErrorM2:number;
   pieces:LedgerPiece[]; unusedOffcutIds:string[];
-  originalLengthM?:number; lengthBasis?:'unchanged-bank-stock'|'square-end-refined'; removedEnd?:'upstream'|'downstream'|'both'; preservedCutCount?:number;
+  originalLengthM?:number; lengthBasis?:'unchanged-bank-stock'|'square-end-refined'|'straight-run-longest'; removedEnd?:'upstream'|'downstream'|'both'; preservedCutCount?:number;
+  straightRunGroupId?:string; addedLengthM?:number;
 }
 export interface PurchaseLedger {
   model:typeof PURCHASE_LEDGER_MODEL; valid:boolean; issues:Issue[];
@@ -43,6 +46,9 @@ export function transformToRoot(r:Region,t:RootTransform):Region {
 export function rootSheetLedger(s:Solution):PurchaseLedger {
   const issues:Issue[]=[],error=(code:string,message:string,objectId?:string)=>issues.push({severity:'error' as const,code,message,objectId});
   const ds=new Map(s.demands.map(d=>[d.id,d])),os=new Map(s.offcuts.map(o=>[o.id,o]));
+  for(const o of s.offcuts)if(Math.abs(o.widthMm-physicalProfileWidth(s.profile))>1e-6||!isFullWidthStock(o.region,physicalProfileWidth(s.profile)))
+    error('LEDGER_LONGITUDINAL_STRIP','Lengthwise trims cannot be counted or allocated as full-profile roofing stock.',o.id);
+  issues.push(...validateStraightRunProofs(s.demands,s.profile,s.settings.straightRuns,s.sourceRevision));
   const placements=new Map<string,Placement>();
   for(const p of s.placements){if(placements.has(p.demandId))error('LEDGER_DUPLICATE','A physical sheet position is allocated more than once.',p.demandId);placements.set(p.demandId,p);}
   if(ds.size!==s.demands.length||os.size!==s.offcuts.length)error('LEDGER_DUPLICATE','A demand or offcut identifier is duplicated.');
@@ -99,6 +105,8 @@ export function rootSheetLedger(s:Solution):PurchaseLedger {
     const d=ds.get(id);if(!d)continue;
     const b=bounds(d.blank),length=b.maxY-b.minY,width=b.maxX-b.minX;
     if(![length,width].every(n=>Number.isFinite(n)&&n>0)){error('LEDGER_STOCK','Purchased stock has invalid dimensions.',id);continue;}
+    if(Math.abs(b.minX)>1e-6||Math.abs(width-physicalProfileWidth(s.profile))>1e-6||length>s.profile.maxLengthMm+1e-6||
+      Math.abs(area(d.blank)-width*length)>1e-3)error('LEDGER_FULL_WIDTH_STOCK','Each purchased root must be one full-profile rectangular sheet within the supplier length limit.',id);
     const members=s.demands.filter(m=>locations.get(m.id)?.root===id);
     const physical=members.map(m=>transformToRoot(m.required,locations.get(m.id)!.transform));
     const covers=members.map(m=>transformToRoot(m.cover,locations.get(m.id)!.transform));
@@ -124,7 +132,8 @@ export function rootSheetLedger(s:Solution):PurchaseLedger {
       installedPhysicalAreaM2:installedArea/1e6,netCoverAreaM2:area(net)/1e6,terminalReusableAreaM2:area(reusable)/1e6,otherRemainderAreaM2:area(other)/1e6,balanceErrorM2:balance/1e6,pieces,unusedOffcutIds:terminal.map(o=>o.id),
       ...(d.stockEndProof?{originalLengthM:(bounds(d.stockEndProof.originalBlank).maxY-bounds(d.stockEndProof.originalBlank).minY)/1000,
         lengthBasis:'square-end-refined' as const,removedEnd:d.stockEndProof.upstreamRemovedMm>1e-6?(d.stockEndProof.downstreamRemovedMm>1e-6?'both' as const:'upstream' as const):'downstream' as const,
-        preservedCutCount:d.stockEndProof.preservedOffcutIds.length}:{})});
+        preservedCutCount:d.stockEndProof.preservedOffcutIds.length}:d.straightRunProof?{originalLengthM:d.straightRunProof.originalLengthMm/1000,
+        lengthBasis:'straight-run-longest' as const,straightRunGroupId:d.straightRunProof.groupId,addedLengthM:d.straightRunProof.addedLengthMm/1000}:{})});
   }
   const sum=(f:(r:PurchasedRoot)=>number)=>roots.reduce((n,r)=>n+f(r),0);
   const schedule=new Map<string,PurchaseLedger['stockSchedule'][number]>();

@@ -1,0 +1,53 @@
+{
+  "date": "2026-12-04",
+  "runtimePackage": "embedded-postgres@17.12.0-beta.19",
+  "uid": 1000,
+  "interface": "127.0.0.1",
+  "status": "pass",
+  "steps": [
+    {
+      "file": "tests/intelligence/reviewed-roof-handoff-db/bootstrap.sql",
+      "sha256": "22613ae9b26a6bb584811dee6d5bb7e13e5bae499ef43a0c0ee3a0a58543d9c0",
+      "result": "pass"
+    },
+    {
+      "file": "qualification/review_settings_test_setup.sql",
+      "sha256": "33d5fdbaf0c2347dc26abdd4c1977fcd2d50e96b2fa2157383e86e0e35c01310",
+      "result": "pass"
+    },
+    {
+      "file": "backend/supabase/migrations/20261129200000_intelligence_pilot.sql",
+      "sha256": "19ef1c5afafdf7325ed5fb6c0c688fedfe12bf89a08438c57fae4abd0df55b17",
+      "result": "pass"
+    },
+    {
+      "file": "qualification/review_settings_rls.sql",
+      "sha256": "2d8f37b41c3141b262d991c5c05cbb768948b7269f5d318598fc2f4ca2104462",
+      "result": "pass"
+    },
+    {
+      "file": "qualification/review_settings_rls_assertions.sql",
+      "sha256": "4302b81fb7f356af73d51f79be5ed9943c9ac8d06c7115f526a96ecacf454810",
+      "result": "pass"
+    },
+    {
+      "test": "reapplication policy inventory guard",
+      "result": "pass",
+      "expected": "QC018 preflight: policy inventory differs or proposal already applied; do not overwrite"
+    },
+    {
+      "test": "unexpected original policy expression guard",
+      "result": "pass",
+      "expected": "QC018 preflight: existing read/update condition differs"
+    },
+    {
+      "test": "inconsistent existing quote binding guard",
+      "result": "pass",
+      "expected": "QC018 preflight: existing settings have inconsistent actor/user/quote scope; review rows, do not auto-repair"
+    }
+  ],
+  "postgres": "PostgreSQL 17.12 on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 7.5.0-3ubuntu1~18.04) 7.5.0, 64-bit",
+  "finalPolicyCount": 6,
+  "serverStopped": true,
+  "temporaryClusterRemoved": true
+}

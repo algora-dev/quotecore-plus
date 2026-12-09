@@ -51,7 +51,9 @@ export function originalStockDemand(d: Demand): Demand {
  * required already contains profile end allowance; bank allowances are additional.
  * Rounding extends the retained rectangle, never rounds demand down. */
 export function proposeStockEnds(d: Demand, p: Profile, upstream: number, downstream: number, cuts: CutFactory): Demand | null {
-  if(d.stockEndProof || !d.cutEdges || !d.required.length || d.blank.length!==1)return null;
+  // Canonical practical straight-run stock has one common order length. A
+  // later per-lane square-end trim must not recreate the original tiny steps.
+  if(d.straightRunProof || d.stockEndProof || !d.cutEdges || !d.required.length || d.blank.length!==1)return null;
   if(![upstream,downstream,p.lengthIncrementMm,d.widthMm].every(Number.isFinite)||upstream<0||downstream<0||p.lengthIncrementMm<=0)return null;
   const b=bounds(d.blank),r=bounds(d.required),oldLength=b.maxY-b.minY;
   if(Math.abs(b.minX)>tol||Math.abs(b.maxX-d.widthMm)>tol||oldLength<=0||area(subtract(d.required,d.blank))>.001)return null;

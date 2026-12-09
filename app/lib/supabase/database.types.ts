@@ -1,4 +1,4 @@
-﻿export type Json =
+export type Json =
   | string
   | number
   | boolean
@@ -2159,6 +2159,7 @@ export type Database = {
       }
       component_library: {
         Row: {
+          assistant_call_name: string | null
           collection_id: string | null
           company_id: string
           component_type: Database["public"]["Enums"]["component_type"]
@@ -2211,6 +2212,7 @@ export type Database = {
           pricing_setup_verified_by: string | null
         }
         Insert: {
+          assistant_call_name?: string | null
           collection_id?: string | null
           company_id: string
           component_type?: Database["public"]["Enums"]["component_type"]
@@ -2263,6 +2265,7 @@ export type Database = {
           pricing_setup_verified_by?: string | null
         }
         Update: {
+          assistant_call_name?: string | null
           collection_id?: string | null
           company_id?: string
           component_type?: Database["public"]["Enums"]["component_type"]

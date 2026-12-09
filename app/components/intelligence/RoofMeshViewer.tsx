@@ -1,452 +1,183 @@
 'use client';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {useEffect,useLayoutEffect,useId,useMemo,useRef,useState,type MutableRefObject} from 'react';
 import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { QcButton } from '../ui/v2/QcButton';
-import type { GeometryDocument, EdgeKind } from '@/app/lib/intelligence/structured-geometry/core';
-import { analyse } from '@/app/lib/intelligence/structured-geometry/core';
-const edgeColors: Record<EdgeKind, number> = {
-  ridge: 0xdc2626,
-  hip: 0xd97706,
-  valley: 0x9333ea,
-  'eave-candidate': 0x15803d,
-  'rake-candidate': 0x2563eb,
-  'high-edge-candidate': 0x64748b,
-  'slope-break': 0xb45309,
-  'coplanar-seam': 0x94a3b8,
-  'opening-boundary': 0x0f766e,
-  uncertain: 0x475569,
+import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
+import {QcButton} from '../ui/v2/QcButton';
+import {analyse,type GeometryDocument,type EdgeKind,type Vec} from '@/app/lib/intelligence/structured-geometry/core';
+import {projectInspection} from '@/app/lib/intelligence/structured-geometry/reconstruct';
+import {faceLabelPoint} from '@/app/lib/intelligence/structured-geometry/roof-proposal-consistency';
+import {roofFaceColor,layoutRoofLabels,roofCameraPose,roofProjectionPreset,roofCameraKeyboard,ROOF_VIEW_PRESETS,createRoofRenderLoop,type RoofCameraCommand,type RoofViewPreset,type RoofLabelCandidate} from '@/app/lib/intelligence/structured-geometry/roof-review-display';
+import {useRoofSvgViewport} from './useRoofSvgViewport';
+import {RoofSvgLabels} from './RoofSvgLabels';
+
+const edgeColors:Record<EdgeKind,number>={ridge:0xdc2626,hip:0xd97706,valley:0x9333ea,'eave-candidate':0x15803d,'rake-candidate':0x2563eb,'high-edge-candidate':0x64748b,'slope-break':0xb45309,'coplanar-seam':0x94a3b8,'opening-boundary':0x0f766e,uncertain:0x475569};
+const names:Record<EdgeKind,string>={ridge:'Ridge',hip:'Hip',valley:'Valley','eave-candidate':'Eave / spouting candidate','rake-candidate':'Barge / rake candidate','high-edge-candidate':'High edge — review','slope-break':'Pitch transition — review','coplanar-seam':'Coplanar seam','opening-boundary':'Opening boundary',uncertain:'Unclassified edge'};
+const requirement:Partial<Record<EdgeKind,string>>={ridge:'ridge',hip:'hip',valley:'valley','eave-candidate':'gutter','rake-candidate':'barge'};
+const fmt=(v:number)=>v.toLocaleString(undefined,{maximumFractionDigits:3});
+const fallbackMessage='3D acceleration is unavailable. Showing the interactive native orthographic roof overview.';
+export type RoofMeshEdgeLabel={text:string;description?:string};
+type PaintState={mode:string;keys:string[];visible?:string[];visibleEdges?:string[];labels:'faces'|'measurements'|'none';interaction:'rotate'|'pan'};
+export type RoofMeshViewerProps={
+ document:GeometryDocument;held:boolean;reference:(id:string)=>string;focusFeatures?:string[];linked?:boolean;
+ selection?:string;selectionKeys?:string[];onSelect?:(key:string)=>void;visibleFaceIds?:string[];visibleEdgeKeys?:string[];faceLabels?:Record<string,string>;edgeLabels?:Record<string,RoofMeshEdgeLabel>;
+ labelMode?:'faces'|'measurements'|'none';showTables?:boolean;
 };
-const names: Record<EdgeKind, string> = {
-  ridge: 'Ridge',
-  hip: 'Hip',
-  valley: 'Valley',
-  'eave-candidate': 'Eave / spouting candidate',
-  'rake-candidate': 'Barge / rake candidate',
-  'high-edge-candidate': 'High edge — review',
-  'slope-break': 'Pitch transition — review',
-  'coplanar-seam': 'Coplanar seam',
-  'opening-boundary': 'Opening boundary',
-  uncertain: 'Unclassified edge',
-};
-const requirement: Partial<Record<EdgeKind, string>> = {
-  ridge: 'ridge',
-  hip: 'hip',
-  valley: 'valley',
-  'eave-candidate': 'gutter',
-  'rake-candidate': 'barge',
-};
-const fmt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 3 });
-export function RoofMeshViewer({
-  document: d,
-  held,
-  reference,
-  focusFeatures = [],
-  linked = false,
-}: {
-  document: GeometryDocument;
-  held: boolean;
-  reference: (id: string) => string;
-  focusFeatures?: string[];
-  linked?: boolean;
-}) {
-  const el = useRef<HTMLDivElement>(null),
-    reset = useRef<() => void>(() => {}),
-    paint = useRef<(mode: string, keys: string[]) => void>(() => {}),
-    modeRef = useRef('coverage'),
-    [selected, setSelected] = useState(''),
-    [mode, setMode] = useState('coverage'),
-    [error, setError] = useState('');
-  const metrics = useMemo(() => analyse(d), [d]);
-  const focusKey = focusFeatures.join('|');
-  const [focusActive, setFocusActive] = useState(true);
-  useEffect(() => {
-    setSelected('');
-    setFocusActive(true);
-  }, [d]);
-  useEffect(() => {
-    setFocusActive(true);
-    setSelected('');
-    if (focusFeatures.some((id) => /^edge-\d+$/.test(id))) setMode('components');
-  }, [focusKey]);
-  const selectedKeys = selected
-    ? [selected]
-    : focusActive
-      ? focusFeatures.map((id) => (/^edge-\d+$/.test(id) ? id : `face:${id}`))
-      : [];
-  const selectedKey = selectedKeys.join('|');
-  useEffect(() => {
-    const mount = el.current;
-    if (!mount || !d.faces.length) return;
-    let renderer: THREE.WebGLRenderer | undefined,
-      controls: OrbitControls | undefined,
-      observer: ResizeObserver | undefined;
-    const scene = new THREE.Scene(),
-      disposables: { dispose: () => void }[] = [];
-    let raf = 0;
-    let cleanup = () => {};
-    try {
-      renderer = new THREE.WebGLRenderer({ antialias: true });
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-      renderer.setClearColor(0xf8fafc);
-      mount.appendChild(renderer.domElement);
-      renderer.domElement.setAttribute(
-        'aria-label',
-        'Interactive roof surface and components; accessible face and edge tables below',
-      );
-      const lost = (e: Event) => {
-        e.preventDefault();
-        setError('WebGL context lost. Use the tables below.');
-        cancelAnimationFrame(raf);
-      };
-      renderer.domElement.addEventListener('webglcontextlost', lost);
-      cleanup = () => renderer?.domElement.removeEventListener('webglcontextlost', lost);
-      const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 1e8);
-      camera.up.set(0, 0, 1);
-      const meshes: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>[] = [];
-      const bbox = new THREE.Box3();
-      const origin = d.faces[0].outer[0];
-      const local = (v: number[]) => [v[0] - origin[0], v[1] - origin[1], v[2] - origin[2]];
-      // Triangulate canonical plane rings including qualified openings; no mesh-derived measurements.
-      for (const f of d.faces) {
-        const rings = [f.outer, ...f.holes],
-          xy = rings.map((r) => r.map((v) => new THREE.Vector2(v[0], v[1]))),
-          points = rings.flat();
-        const triangles = THREE.ShapeUtils.triangulateShape(xy[0], xy.slice(1));
-        if (!triangles.length) throw Error('Face triangulation unavailable');
-        const g = new THREE.BufferGeometry();
-        g.setAttribute('position', new THREE.Float32BufferAttribute(points.flatMap(local), 3));
-        g.setIndex(triangles.flat());
-        g.computeVertexNormals();
-        const m = new THREE.MeshStandardMaterial({
-          color: held ? 0xfbbf24 : 0x86b99c,
-          side: THREE.DoubleSide,
-          roughness: 0.85,
-        });
-        const mesh = new THREE.Mesh(g, m);
-        mesh.userData.face = f.id;
-        scene.add(mesh);
-        meshes.push(mesh);
-        bbox.expandByObject(mesh);
-        disposables.push(g, m);
-      }
-      const lg = new THREE.BufferGeometry();
-      lg.setAttribute(
-        'position',
-        new THREE.Float32BufferAttribute(
-          metrics.edges.flatMap((e) => [...local(e.a), ...local(e.b)]),
-          3,
-        ),
-      );
-      const ca = new Float32Array(metrics.edges.length * 6);
-      const attr = new THREE.BufferAttribute(ca, 3);
-      lg.setAttribute('color', attr);
-      const lm = new THREE.LineBasicMaterial({ vertexColors: true, depthTest: true });
-      const lines = new THREE.LineSegments(lg, lm);
-      scene.add(lines);
-      disposables.push(lg, lm);
-      scene.add(new THREE.HemisphereLight(0xffffff, 0x64748b, 2));
-      const light = new THREE.DirectionalLight(0xffffff, 2);
-      light.position.set(1, 2, 3);
-      scene.add(light);
-      const center = bbox.getCenter(new THREE.Vector3()),
-        span = Math.max(bbox.getSize(new THREE.Vector3()).length(), 0.1);
-      controls = new OrbitControls(camera, renderer.domElement);
-      controls.target.copy(center);
-      controls.enableDamping = true;
-      controls.minDistance = span * 0.1;
-      controls.maxDistance = span * 15;
-      camera.near = span * 0.001;
-      camera.far = span * 40;
-      reset.current = () => {
-        camera.position.copy(center).add(new THREE.Vector3(span, span, span * 0.8));
-        controls!.target.copy(center);
-        camera.updateProjectionMatrix();
-        controls!.update();
-      };
-      reset.current();
-      paint.current = (mode, keys) => {
-        modeRef.current = mode;
-        const set = new Set(keys);
-        meshes.forEach((m) =>
-          m.material.color.set(
-            set.has(`face:${m.userData.face}`)
-              ? 0x38bdf8
-              : mode === 'components'
-                ? 0xcbd5e1
-                : held
-                  ? 0xfbbf24
-                  : 0x86b99c,
-          ),
-        );
-        metrics.edges.forEach((e, i) => {
-          const color = new THREE.Color(
-            set.has(`edge-${i + 1}`)
-              ? 0x0ea5e9
-              : mode === 'components'
-                ? edgeColors[e.kind]
-                : 0x334155,
-          );
-          attr.setXYZ(i * 2, color.r, color.g, color.b);
-          attr.setXYZ(i * 2 + 1, color.r, color.g, color.b);
-        });
-        attr.needsUpdate = true;
-      };
-      paint.current(modeRef.current, []);
-      const ray = new THREE.Raycaster();
-      ray.params.Line = { threshold: span * 0.006 };
-      let start = [0, 0];
-      const down = (e: PointerEvent) => {
-        start = [e.clientX, e.clientY];
-      };
-      const up = (e: PointerEvent) => {
-        if (Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 6) return;
-        const b = renderer!.domElement.getBoundingClientRect();
-        ray.setFromCamera(
-          new THREE.Vector2(
-            ((e.clientX - b.left) / b.width) * 2 - 1,
-            1 - ((e.clientY - b.top) / b.height) * 2,
-          ),
-          camera,
-        );
-        const face = ray.intersectObjects(meshes)[0],
-          edge = modeRef.current === 'components' ? ray.intersectObject(lines)[0] : undefined;
-        const key =
-          edge?.index !== undefined && (!face || edge.distance <= face.distance + span * 0.006)
-            ? `edge-${Math.floor(edge.index / 2) + 1}`
-            : face
-              ? `face:${String(face.object.userData.face)}`
-              : '';
-        if (key) {
-          setSelected(key);
-          setFocusActive(false);
-        }
-      };
-      renderer.domElement.addEventListener('pointerdown', down);
-      renderer.domElement.addEventListener('pointerup', up);
-      const prior = cleanup;
-      cleanup = () => {
-        prior();
-        renderer?.domElement.removeEventListener('pointerdown', down);
-        renderer?.domElement.removeEventListener('pointerup', up);
-      };
-      observer = new ResizeObserver(() => {
-        const w = Math.max(1, mount.clientWidth),
-          h = Math.max(1, mount.clientHeight);
-        renderer!.setSize(w, h);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-      });
-      observer.observe(mount);
-      const render = () => {
-        raf = requestAnimationFrame(render);
-        controls!.update();
-        renderer!.render(scene, camera);
-      };
-      render();
-      setError('');
-    } catch {
-      setError('3D graphics unavailable. Use the measurement tables below.');
+export function RoofMeshViewer({document:sourceDocument,held,reference,focusFeatures=[],linked=false,selection,selectionKeys,onSelect,visibleFaceIds,visibleEdgeKeys,faceLabels={},edgeLabels={},labelMode='none',showTables=true}:RoofMeshViewerProps){
+ // Equivalent native documents can be regenerated by unrelated job-state saves.
+ // Keep their display identity stable so the camera and GPU resources survive.
+ const documentKey=JSON.stringify(sourceDocument),d=useMemo(()=>sourceDocument,[documentKey]);
+ const el=useRef<HTMLDivElement>(null),panel=useRef<HTMLDivElement>(null),expandButton=useRef<HTMLButtonElement>(null),helpId=useId(),titleId=useId();
+ const commands=useRef<(command:RoofCameraCommand)=>void>(()=>{}),paint=useRef<(state:PaintState)=>void>(()=>{}),paintState=useRef<PaintState>({mode:'coverage',keys:[],labels:labelMode,interaction:'rotate'});
+ const [localSelected,setLocalSelected]=useState(''),[mode,setMode]=useState('coverage'),[interaction,setInteraction]=useState<'rotate'|'pan'>('rotate'),[error,setError]=useState(''),[focusActive,setFocusActive]=useState(true),[expanded,setExpanded]=useState(false),[attempt,setAttempt]=useState(0),[preset,setPreset]=useState<RoofViewPreset>('perspective');
+ const selected=selection??localSelected,metrics=useMemo(()=>analyse(d),[documentKey]),pick=useRef<(key:string)=>void>(()=>{});
+ pick.current=key=>{if(selection===undefined)setLocalSelected(key);setFocusActive(false);onSelect?.(key);};
+ const focusKey=focusFeatures.join('|'),visibleKey=visibleFaceIds?.join('|'),visibleEdgesKey=visibleEdgeKeys?.join('|'),faceLabelKey=JSON.stringify(faceLabels),edgeLabelKey=JSON.stringify(edgeLabels);
+ useEffect(()=>{setLocalSelected('');setFocusActive(true);setPreset('perspective');},[documentKey]);
+ useEffect(()=>{setFocusActive(true);setLocalSelected('');if(focusFeatures.some(id=>/^edge-\d+$/.test(id)))setMode('components');},[focusKey]);
+ const selectedKeys=selectionKeys??(selected?[selected]:focusActive?focusFeatures.map(id=>/^edge-\d+$/.test(id)?id:`face:${id}`):[]),selectedKey=selectedKeys.join('|');
+ paintState.current={mode,keys:selectedKeys,visible:visibleFaceIds,visibleEdges:visibleEdgeKeys,labels:labelMode,interaction};
+ useEffect(()=>{
+  if(!expanded)return;const previous=document.activeElement as HTMLElement|null,overflow=document.body.style.overflow;document.body.style.overflow='hidden';expandButton.current?.focus();
+  const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();setExpanded(false);}else if(e.key==='Tab'){
+   const items=[...(panel.current?.querySelectorAll<HTMLElement>('button:not([disabled]),select:not([disabled]),a[href],[tabindex="0"]')??[])].filter(n=>!n.hidden&&n.getClientRects().length>0);
+   if(!items.length)return;const first=items[0],last=items[items.length-1];if(e.shiftKey&&(document.activeElement===first||document.activeElement===panel.current)){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
+  }};
+  document.addEventListener('keydown',key);return()=>{document.body.style.overflow=overflow;document.removeEventListener('keydown',key);if(previous?.isConnected)previous.focus();};
+ },[expanded]);
+ useEffect(()=>{
+  const mount=el.current;if(!mount||!d.faces.length)return;
+  let renderer:THREE.WebGLRenderer|undefined,controls:OrbitControls|undefined,observer:ResizeObserver|undefined,loop:ReturnType<typeof createRoofRenderLoop>|undefined,disposed=false,labelsDirty=true,renderCount=0,ownedCommand:((command:RoofCameraCommand)=>void)|undefined;
+  const scene=new THREE.Scene(),disposables:{dispose:()=>void}[]=[],cleanups:(()=>void)[]=[],labelNodes:HTMLButtonElement[]=[];
+  const dispose=()=>{if(disposed)return;disposed=true;loop?.dispose();cleanups.forEach(fn=>fn());observer?.disconnect();controls?.dispose();disposables.forEach(v=>v.dispose());renderer?.dispose();renderer?.domElement.remove();labelNodes.forEach(n=>n.remove());if(commands.current===ownedCommand)commands.current=()=>{};paint.current=()=>{};mount.dataset.renderState='disposed';};
+  try{
+   renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));renderer.setClearColor(0xf8fafc);mount.appendChild(renderer.domElement);
+   renderer.domElement.tabIndex=0;renderer.domElement.setAttribute('aria-label','Interactive 3D roof model');renderer.domElement.setAttribute('aria-describedby',helpId);renderer.domElement.dataset.renderer='native-webgl';
+   const lost=(e:Event)=>{e.preventDefault();dispose();setError(fallbackMessage);};renderer.domElement.addEventListener('webglcontextlost',lost);cleanups.push(()=>renderer?.domElement.removeEventListener('webglcontextlost',lost));
+   const camera=new THREE.PerspectiveCamera(45,1,.01,1e8);camera.up.set(0,0,1);
+   const meshes:THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>[]=[],bbox=new THREE.Box3(),origin=d.faces[0].outer[0];
+   const local=(v:readonly number[])=>[v[0]-origin[0],v[1]-origin[1],v[2]-origin[2]];
+   const labels:{node:HTMLButtonElement;point:THREE.Vector3;key:string;faces:string[];type:'face'|'edge';text:string}[]=[];
+   const addLabel=(key:string,text:string,description:string,point:readonly number[],faces:string[],type:'face'|'edge')=>{
+    const node=document.createElement('button');node.type='button';node.textContent=text;node.title=description;node.setAttribute('aria-label',description);node.className='qc-roof-mesh-label';node.dataset.roofLabel=key;
+    Object.assign(node.style,{position:'absolute',fontSize:'12px',lineHeight:'1.2',fontWeight:type==='face'?'700':'600',border:'1px solid #94a3b8',borderRadius:'4px',padding:'3px 5px',background:'#fff',color:'#0f172a',whiteSpace:'nowrap',pointerEvents:'auto',transform:'translate(-50%,-50%)',maxWidth:'min(240px,90%)',overflow:'hidden',textOverflow:'ellipsis'});
+    const click=()=>pick.current(key);node.addEventListener('click',click);cleanups.push(()=>node.removeEventListener('click',click));mount.appendChild(node);labelNodes.push(node);labels.push({node,point:new THREE.Vector3(...local(point)),key,faces,type,text});
+   };
+   // Triangulation is for rendering only. Existing native rings (including holes)
+   // and their original Z coordinates are the sole source of model geometry.
+   for(const f of d.faces){
+    const rings=[f.outer,...f.holes],xy=rings.map(r=>r.map(v=>new THREE.Vector2(v[0],v[1]))),points=rings.flat(),triangles=THREE.ShapeUtils.triangulateShape(xy[0],xy.slice(1));if(!triangles.length)throw Error('Face triangulation unavailable');
+    const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(points.flatMap(local),3));geometry.setIndex(triangles.flat());geometry.computeVertexNormals();
+    const material=new THREE.MeshStandardMaterial({color:roofFaceColor(f.id),side:THREE.DoubleSide,roughness:.9,polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1});const mesh=new THREE.Mesh(geometry,material);mesh.userData.face=f.id;scene.add(mesh);meshes.push(mesh);bbox.expandByObject(mesh);disposables.push(geometry,material);
+    const metric=metrics.faces.find(x=>x.id===f.id)!,[x,y]=faceLabelPoint(f.outer.map(([a,b])=>[a,b]));
+    addLabel(`face:${f.id}`,faceLabels[f.id]??f.id,`${faceLabels[f.id]??f.id}: ${fmt(metric.grossSurface)} square metres, ${fmt(metric.pitch)} degrees; ${reference(f.id)}`,[x,y,f.outer[0][2]+metric.gx*(x-f.outer[0][0])+metric.gy*(y-f.outer[0][1])],[f.id],'face');
+   }
+   const lg=new THREE.BufferGeometry(),positions=new THREE.Float32BufferAttribute(metrics.edges.flatMap(e=>[...local(e.a),...local(e.b)]),3);lg.setAttribute('position',positions);
+   const colors=new THREE.BufferAttribute(new Float32Array(metrics.edges.length*6),3);lg.setAttribute('color',colors);const lm=new THREE.LineBasicMaterial({vertexColors:true,depthTest:true}),lines=new THREE.LineSegments(lg,lm);scene.add(lines);disposables.push(lg,lm);
+   metrics.edges.forEach((e,i)=>{const id=`edge-${i+1}`,label=edgeLabels[id];addLabel(id,label?.text??`${fmt(e.physical)} m`,label?.description??`${id}: ${names[e.kind]}, native candidate physical length ${fmt(e.physical)} metres, excluding waste`,e.a.map((v,j)=>(v+e.b[j])/2),e.faces,'edge');});
+   scene.add(new THREE.HemisphereLight(0xffffff,0x64748b,2));const light=new THREE.DirectionalLight(0xffffff,2);light.position.set(1,-2,3);scene.add(light);
+   const center=bbox.getCenter(new THREE.Vector3()),span=Math.max(bbox.getSize(new THREE.Vector3()).length(),.1);
+   controls=new OrbitControls(camera,renderer.domElement);controls.target.copy(center);controls.enableDamping=true;controls.dampingFactor=.12;controls.minDistance=span*.06;controls.maxDistance=span*25;controls.screenSpacePanning=true;camera.near=span*.0001;camera.far=span*100;
+   const invalidate=()=>{if(disposed)return;labelsDirty=true;mount.dataset.renderState='moving';loop?.invalidate();};
+   controls.addEventListener('change',invalidate);cleanups.push(()=>controls?.removeEventListener('change',invalidate));
+   const fit=(view:RoofViewPreset,onlySelection=false)=>{
+    const chosen=new Set(paintState.current.keys.flatMap(key=>key.startsWith('face:')?[key.slice(5)]:metrics.edges[Number(key.slice(5))-1]?.faces??[])),box=new THREE.Box3();
+    meshes.filter(m=>m.visible&&(!onlySelection||chosen.has(m.userData.face))).forEach(m=>box.expandByObject(m));
+    const target=box.isEmpty()?center:box.getCenter(new THREE.Vector3()),diameter=box.isEmpty()?span:Math.max(box.getSize(new THREE.Vector3()).length(),span*.08),pose=roofCameraPose(view,target.toArray(),diameter,camera.aspect);
+    // Drain old damping before a discrete preset. The old gesture cannot pull
+    // the newly fitted view away from the chosen orientation.
+    controls!.enableDamping=false;controls!.update();camera.position.set(...pose.position);controls!.target.set(...pose.target);camera.updateProjectionMatrix();controls!.update();controls!.enableDamping=true;invalidate();
+   };
+   commands.current=ownedCommand=command=>{if(disposed)return;switch(command.kind){
+    case 'preset':fit(command.preset);break;case 'reset':fit('perspective');break;case 'frame-selection':fit('perspective',true);break;
+    case 'rotate-left':controls!.rotateLeft(Math.PI/12);break;case 'rotate-right':controls!.rotateLeft(-Math.PI/12);break;case 'rotate-up':controls!.rotateUp(Math.PI/18);break;case 'rotate-down':controls!.rotateUp(-Math.PI/18);break;
+    case 'pan-left':controls!.pan(40,0);break;case 'pan-right':controls!.pan(-40,0);break;case 'pan-up':controls!.pan(0,40);break;case 'pan-down':controls!.pan(0,-40);break;
+    case 'zoom-in':controls!.dollyIn(1/1.2);break;case 'zoom-out':controls!.dollyOut(1/1.2);break;
+   }invalidate();};
+   paint.current=state=>{
+    const selectedSet=new Set(state.keys),visible=state.visible?new Set(state.visible):null,visibleEdges=state.visibleEdges?new Set(state.visibleEdges):null;
+    controls!.mouseButtons.LEFT=state.interaction==='pan'?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;controls!.touches.ONE=state.interaction==='pan'?THREE.TOUCH.PAN:THREE.TOUCH.ROTATE;controls!.touches.TWO=THREE.TOUCH.DOLLY_PAN;
+    meshes.forEach(m=>{m.visible=!visible||visible.has(m.userData.face);m.material.color.set(selectedSet.has(`face:${m.userData.face}`)?0x7dd3fc:roofFaceColor(m.userData.face));});
+    metrics.edges.forEach((e,i)=>{const key=`edge-${i+1}`,show=(!visible||e.faces.some(f=>visible.has(f)))&&(!visibleEdges||visibleEdges.has(key)),color=new THREE.Color(selectedSet.has(key)?0x0ea5e9:state.mode==='components'?edgeColors[e.kind]:0x334155);colors.setXYZ(i*2,color.r,color.g,color.b);colors.setXYZ(i*2+1,color.r,color.g,color.b);const a=show?local(e.a):[0,0,0],b=show?local(e.b):[0,0,0];positions.setXYZ(i*2,a[0],a[1],a[2]);positions.setXYZ(i*2+1,b[0],b[1],b[2]);});
+    colors.needsUpdate=true;positions.needsUpdate=true;lg.computeBoundingSphere();invalidate();
+   };
+   const ray=new THREE.Raycaster();ray.params.Line={threshold:span*.006};let start=[0,0],dragged=false;const pointers=new Set<number>();
+   const down=(e:PointerEvent)=>{pointers.add(e.pointerId);if(pointers.size===1){start=[e.clientX,e.clientY];dragged=false;}else dragged=true;};
+   const move=(e:PointerEvent)=>{if(pointers.has(e.pointerId)&&Math.hypot(e.clientX-start[0],e.clientY-start[1])>5)dragged=true;};
+   const cancel=(e:PointerEvent)=>{pointers.delete(e.pointerId);dragged=true;};
+   const up=(e:PointerEvent)=>{pointers.delete(e.pointerId);if(dragged||pointers.size||e.button!==0)return;const bounds=renderer!.domElement.getBoundingClientRect();if(!bounds.width||!bounds.height)return;ray.setFromCamera(new THREE.Vector2((e.clientX-bounds.left)/bounds.width*2-1,1-(e.clientY-bounds.top)/bounds.height*2),camera);
+    const state=paintState.current,visibleMeshes=meshes.filter(m=>m.visible),face=ray.intersectObjects(visibleMeshes)[0],edge=state.mode==='components'?ray.intersectObject(lines).find(hit=>hit.index!==undefined&&(!state.visibleEdges||state.visibleEdges.includes(`edge-${Math.floor(hit.index/2)+1}`))&&(!state.visible||metrics.edges[Math.floor(hit.index/2)].faces.some(f=>state.visible!.includes(f)))):undefined;
+    const key=edge?.index!==undefined&&(!face||edge.distance<=face.distance+span*.006)?`edge-${Math.floor(edge.index/2)+1}`:face?`face:${String(face.object.userData.face)}`:'';if(key)pick.current(key);
+   };
+   const key=(e:KeyboardEvent)=>{const command=roofCameraKeyboard(e.key,e.shiftKey);if(command){e.preventDefault();commands.current(command);}};
+   const canvas=renderer.domElement;canvas.addEventListener('pointerdown',down);canvas.addEventListener('pointermove',move);canvas.addEventListener('pointerup',up);canvas.addEventListener('pointercancel',cancel);canvas.addEventListener('keydown',key);
+   cleanups.push(()=>{canvas.removeEventListener('pointerdown',down);canvas.removeEventListener('pointermove',move);canvas.removeEventListener('pointerup',up);canvas.removeEventListener('pointercancel',cancel);canvas.removeEventListener('keydown',key);});
+   const resize=()=>{if(disposed)return;const width=Math.max(1,mount.clientWidth),height=Math.max(1,mount.clientHeight);renderer!.setSize(width,height);camera.aspect=width/height;camera.updateProjectionMatrix();invalidate();};
+   if(typeof ResizeObserver!=='undefined'){observer=new ResizeObserver(resize);observer.observe(mount);}else{window.addEventListener('resize',resize);cleanups.push(()=>window.removeEventListener('resize',resize));}
+   const labelRay=new THREE.Raycaster();
+   loop=createRoofRenderLoop(callback=>requestAnimationFrame(callback),cancelAnimationFrame,()=>{
+    if(disposed)return false;const moving=controls!.update();renderer!.render(scene,camera);mount.dataset.renderCount=String(++renderCount);mount.dataset.renderState=moving?'moving':'idle';mount.dataset.cameraPosition=camera.position.toArray().map(n=>n.toFixed(6)).join(',');mount.dataset.cameraTarget=controls!.target.toArray().map(n=>n.toFixed(6)).join(',');
+    if(labelsDirty){labelsDirty=false;const state=paintState.current,visibleMeshes=meshes.filter(m=>m.visible),candidates:RoofLabelCandidate[]=[];
+     for(const label of labels){const projected=label.point.clone().project(camera),inScope=!state.visible||label.faces.some(f=>state.visible!.includes(f)),enabled=label.type==='face'?state.labels!=='none':state.labels==='measurements'&&(!state.visibleEdges||state.visibleEdges.includes(label.key));let show=inScope&&enabled&&projected.z>=-1&&projected.z<=1&&Math.abs(projected.x)<1&&Math.abs(projected.y)<1;
+      if(show){const direction=label.point.clone().sub(camera.position),distance=direction.length();labelRay.set(camera.position,direction.normalize());const hit=labelRay.intersectObjects(visibleMeshes)[0];if(hit&&hit.distance<distance-span*1e-5)show=false;}
+      label.node.hidden=true;if(show)candidates.push({id:label.key,text:label.text,anchor:{x:(projected.x+1)*mount.clientWidth/2,y:(1-projected.y)*mount.clientHeight/2},selected:state.keys.includes(label.key),priority:label.type==='face'?30:10,width:label.node.offsetWidth||undefined});
+     }
+     const layout=layoutRoofLabels(candidates,mount.clientWidth,mount.clientHeight);mount.dataset.hiddenLabels=String(layout.hidden.length);
+     for(const positioned of layout.placed){const node=labels.find(l=>l.key===positioned.id)!.node;node.hidden=false;node.style.left=`${positioned.x}px`;node.style.top=`${positioned.y}px`;node.style.background=positioned.selected?'#bae6fd':'#fff';node.style.zIndex=positioned.selected?'3':'2';node.setAttribute('aria-pressed',String(!!positioned.selected));}
     }
-    return () => {
-      cancelAnimationFrame(raf);
-      cleanup();
-      observer?.disconnect();
-      controls?.dispose();
-      disposables.forEach((v) => v.dispose());
-      renderer?.dispose();
-      renderer?.domElement.remove();
-      reset.current = () => {};
-      paint.current = () => {};
-    };
-  }, [d, held, metrics]);
-  useEffect(() => {
-    paint.current(mode, selectedKeys);
-  }, [mode, selectedKey, d, held]);
-  const select = (key: string) => {
-    setSelected(key);
-    setFocusActive(false);
-  };
-  const edgeIndex = selected.startsWith('edge-') ? Number(selected.slice(5)) - 1 : -1;
-  const chosenEdge = metrics.edges[edgeIndex];
-  return (
-    <div>
-      <p className={held ? 'qc-owner-warning' : ''}>
-        {held
-          ? 'Candidate / partial scope — commercial quantities held as applicable.'
-          : 'Reconstructed candidate measurement basis. Scope and purchasing decisions remain separate.'}
-      </p>
-      <div className="qc-owner-actions">
-        <QcButton
-          variant={mode === 'coverage' ? 'primary' : 'ghost'}
-          onClick={() => setMode('coverage')}
-        >
-          Coverage
-        </QcButton>
-        <QcButton
-          variant={mode === 'components' ? 'primary' : 'ghost'}
-          onClick={() => setMode('components')}
-        >
-          Roof components
-        </QcButton>
-        <QcButton onClick={() => reset.current()} disabled={!!error}>
-          Reset view
-        </QcButton>
-        {focusFeatures.length > 0 && (
-          <QcButton
-            onClick={() => {
-              setSelected('');
-              setFocusActive(true);
-            }}
-          >
-            Show selected requirement
-          </QcButton>
-        )}
-      </div>
-      <div
-        ref={el}
-        style={{ height: 340, width: '100%', overflow: 'hidden', touchAction: 'none' }}
-        aria-hidden={!!error}
-      />
-      {error && <p role="alert">{error}</p>}
-      <p>
-        Drag to orbit, pinch or scroll to zoom. Select a face or component in the model or
-        accessible tables. Blue = selected evidence.
-      </p>
-      {mode === 'components' && (
-        <div className="qc-owner-actions">
-          {Object.entries(names)
-            .filter(([k]) => metrics.edges.some((e) => e.kind === k))
-            .map(([k, v]) => (
-              <span key={k}>
-                <span
-                  style={{
-                    display: 'inline-block',
-                    width: 12,
-                    height: 12,
-                    background: `#${edgeColors[k as EdgeKind].toString(16).padStart(6, '0')}`,
-                    marginRight: 4,
-                  }}
-                />
-                {v}
-              </span>
-            ))}
-        </div>
-      )}
-      {linked && selected.startsWith('face:') && (
-        <p>
-          <a href="#qc-requirement-covering" className="underline">
-            Review roof covering for selected face
-          </a>
-        </p>
-      )}
-      {chosenEdge && (
-        <p>
-          <strong>
-            {selected}: {names[chosenEdge.kind]}
-          </strong>{' '}
-          · {fmt(chosenEdge.projected)} m projected · {fmt(chosenEdge.physical)} m physical · Faces{' '}
-          {chosenEdge.faces.join(', ')}
-          {linked && requirement[chosenEdge.kind] && (
-            <>
-              {' '}
-              ·{' '}
-              <a href={`#qc-requirement-${requirement[chosenEdge.kind]}`} className="underline">
-                Review linked roofing requirement
-              </a>
-            </>
-          )}
-        </p>
-      )}
-      <div className="qc-owner-table">
-        <table>
-          <thead>
-            <tr>
-              <th>Face</th>
-              <th>Pitch</th>
-              <th>Projected m²</th>
-              <th>Gross sloping m²</th>
-              <th>Net m²</th>
-              <th>Evidence</th>
-            </tr>
-          </thead>
-          <tbody>
-            {metrics.faces.map((f) => (
-              <tr key={f.id}>
-                <td>
-                  <QcButton
-                    variant={selectedKeys.includes(`face:${f.id}`) ? 'primary' : 'ghost'}
-                    onClick={() => select(`face:${f.id}`)}
-                  >
-                    {f.id}
-                  </QcButton>
-                </td>
-                <td>{fmt(f.pitch)}°</td>
-                <td>{fmt(f.grossPlan)}</td>
-                <td>{fmt(f.grossSurface)}</td>
-                <td>{d.basis === 'inferred-planes' ? 'Not established' : fmt(f.netSurface)}</td>
-                <td>{reference(f.id)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <details open={mode === 'components'}>
-        <summary>Physical roof components ({metrics.edges.length})</summary>
-        <p>
-          Native geometric classifications are candidates. Eaves do not automatically include
-          spouting, and barge/flashings need scope confirmation.
-        </p>
-        <div className="qc-owner-table">
-          <table>
-            <thead>
-              <tr>
-                <th>Component</th>
-                <th>Type</th>
-                <th>Projected m</th>
-                <th>Physical m</th>
-                <th>Faces / requirements</th>
-              </tr>
-            </thead>
-            <tbody>
-              {metrics.edges.map((e, i) => {
-                const id = `edge-${i + 1}`,
-                  req = requirement[e.kind];
-                return (
-                  <tr key={id}>
-                    <td>
-                      <QcButton
-                        variant={selectedKeys.includes(id) ? 'primary' : 'ghost'}
-                        onClick={() => {
-                          setMode('components');
-                          select(id);
-                        }}
-                      >
-                        {id}
-                      </QcButton>
-                    </td>
-                    <td>{names[e.kind]}</td>
-                    <td>{fmt(e.projected)}</td>
-                    <td>{fmt(e.physical)}</td>
-                    <td>
-                      {e.faces.join(', ')}
-                      {linked && req && (
-                        <>
-                          {' '}
-                          ·{' '}
-                          <a className="underline" href={`#qc-requirement-${req}`}>
-                            Requirement
-                          </a>
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </details>
-    </div>
-  );
+    return moving;
+   });
+   resize();paint.current(paintState.current);fit('perspective');setError('');loop.invalidate();
+  }catch{dispose();setError(fallbackMessage);}
+  return dispose;
+ },[documentKey,metrics,faceLabelKey,edgeLabelKey,attempt,helpId]);
+ useEffect(()=>{paint.current(paintState.current);},[mode,selectedKey,visibleKey,visibleEdgesKey,labelMode,interaction,documentKey,held]);
+ const chosenEdge=selected.startsWith('edge-')?metrics.edges[Number(selected.slice(5))-1]:undefined;
+ const command=(c:RoofCameraCommand)=>{if(c.kind==='preset')setPreset(c.preset);if(c.kind==='reset'||c.kind==='frame-selection')setPreset('perspective');commands.current(c);};
+ return <div ref={panel} role={expanded?'dialog':undefined} aria-modal={expanded||undefined} aria-labelledby={expanded?titleId:undefined} style={expanded?{position:'fixed',inset:0,zIndex:1100,background:'#fff',border:'1px solid #cbd5e1',borderRadius:12,padding:16,overflow:'auto',boxShadow:'0 0 0 100vmax rgba(15,23,42,.5)'}:undefined}>
+  {expanded&&<h3 id={titleId}>Interactive 3D roof review</h3>}
+  {showTables&&<p className={held?'qc-owner-warning':''}>{held?'Candidate or partial roof scope. Quantity-specific holds remain in the measurement review.':'Native candidate measurement basis. Scope and purchasing decisions remain separate.'}</p>}
+  <div className="qc-owner-actions" aria-label="3D view controls">
+   <QcButton variant={mode==='coverage'?'primary':'ghost'} aria-pressed={mode==='coverage'} onClick={()=>setMode('coverage')}>Surfaces</QcButton><QcButton variant={mode==='components'?'primary':'ghost'} aria-pressed={mode==='components'} onClick={()=>setMode('components')}>Edges</QcButton>
+   <QcButton aria-pressed={interaction==='rotate'} onClick={()=>setInteraction('rotate')}>Rotate</QcButton><QcButton aria-pressed={interaction==='pan'} onClick={()=>setInteraction('pan')}>Pan</QcButton>
+   <label>View <select aria-label="3D camera view" className="qc-owner-input" value={preset} onChange={e=>command({kind:'preset',preset:e.target.value as RoofViewPreset})} style={{width:'auto',display:'inline-block'}}>{ROOF_VIEW_PRESETS.map(p=><option key={p} value={p}>{p[0].toUpperCase()+p.slice(1)}</option>)}</select></label>
+   <QcButton aria-label="Zoom into 3D roof" onClick={()=>command({kind:'zoom-in'})}>Zoom in</QcButton><QcButton aria-label="Zoom out of 3D roof" onClick={()=>command({kind:'zoom-out'})}>Zoom out</QcButton><QcButton onClick={()=>command({kind:'reset'})}>Reset view</QcButton>
+   {selectedKeys.length>0&&<QcButton onClick={()=>command({kind:'frame-selection'})}>Frame selection</QcButton>}
+   <QcButton ref={expandButton} onClick={()=>setExpanded(x=>!x)}>{expanded?'Close expanded 3D':'Expand 3D model'}</QcButton>
+   {focusFeatures.length>0&&<QcButton onClick={()=>{setLocalSelected('');setFocusActive(true);}}>Show selected requirement</QcButton>}
+  </div>
+  <div ref={el} data-roof-webgl-mount="true" style={{height:expanded?'calc(100dvh - 250px)':440,minHeight:280,width:'100%',position:'relative',overflow:'hidden',touchAction:'none',display:error?'none':undefined}} aria-hidden={!!error}/>
+  {error&&<><p role="status">{error} <QcButton onClick={()=>setAttempt(n=>n+1)}>Retry 3D acceleration</QcButton></p><RoofProjectionFallback document={d} selectedKeys={selectedKeys} select={key=>pick.current(key)} visible={visibleFaceIds} visibleEdges={visibleEdgeKeys} faceLabels={faceLabels} edgeLabels={edgeLabels} labels={labelMode} interaction={interaction} mode={mode} commands={commands} expanded={expanded} helpId={helpId}/></>}
+  <p id={helpId}>Drag to {interaction==='rotate'?'rotate':'pan'}; right-drag to pan in 3D. Scroll or pinch to zoom; two fingers move the view. Keyboard: arrows rotate, Shift + arrows pan, + / − zoom, Home resets. Face colours match the plan. View directions follow the drawing axes.</p>
+  <details><summary>Camera shortcuts</summary><div className="qc-owner-actions"><QcButton onClick={()=>command({kind:'rotate-left'})}>Rotate left</QcButton><QcButton onClick={()=>command({kind:'rotate-right'})}>Rotate right</QcButton><QcButton onClick={()=>command({kind:'preset',preset:'top'})}>Look from above</QcButton><QcButton onClick={()=>command({kind:'preset',preset:'front'})}>Look from side</QcButton></div></details>
+  {linked&&selected.startsWith('face:')&&<p><a href="#qc-requirement-covering" className="underline">Review roof covering for selected face</a></p>}
+  {showTables&&chosenEdge&&<p><strong>{selected}: {names[chosenEdge.kind]}</strong> · {fmt(chosenEdge.projected)} m projected · {fmt(chosenEdge.physical)} m candidate physical · Faces {chosenEdge.faces.join(', ')}{linked&&requirement[chosenEdge.kind]&&<> · <a href={`#qc-requirement-${requirement[chosenEdge.kind]}`} className="underline">Review linked roofing requirement</a></>}</p>}
+  {showTables&&<><div className="qc-owner-table"><table><thead><tr><th>Face</th><th>Pitch</th><th>Projected m²</th><th>Gross sloping m²</th><th>Net m²</th><th>Evidence</th></tr></thead><tbody>{metrics.faces.map(f=><tr key={f.id}><td><QcButton variant={selectedKeys.includes(`face:${f.id}`)?'primary':'ghost'} onClick={()=>pick.current(`face:${f.id}`)}>{faceLabels[f.id]??f.id}</QcButton></td><td>{fmt(f.pitch)}°</td><td>{fmt(f.grossPlan)}</td><td>{fmt(f.grossSurface)}</td><td>{d.basis==='inferred-planes'?'Not established':fmt(f.netSurface)}</td><td>{reference(f.id)}</td></tr>)}</tbody></table></div>
+   <details open={mode==='components'}><summary>Native candidate edges ({metrics.edges.length})</summary><p>Source scope and physical continuity determine whether each length can be priced.</p><div className="qc-owner-table"><table><thead><tr><th>Edge</th><th>Type</th><th>Projected m</th><th>Candidate physical m</th><th>Faces</th></tr></thead><tbody>{metrics.edges.map((e,i)=>{const id=`edge-${i+1}`;return <tr key={id}><td><QcButton variant={selectedKeys.includes(id)?'primary':'ghost'} onClick={()=>{setMode('components');pick.current(id);}}>{id}</QcButton></td><td>{names[e.kind]}</td><td>{fmt(e.projected)}</td><td>{fmt(e.physical)}</td><td>{e.faces.join(', ')}</td></tr>;})}</tbody></table></div></details></>}
+ </div>;
+}
+
+/** Reuses the native orthographic projector when WebGL is unavailable. Continuous
+ * rotate/pan/pinch/zoom and keyboard controls inspect the same native surfaces. */
+function RoofProjectionFallback({document:d,selectedKeys,select,visible,visibleEdges,faceLabels,edgeLabels,labels,interaction,mode,commands,expanded,helpId}:{document:GeometryDocument;selectedKeys:string[];select:(id:string)=>void;visible?:string[];visibleEdges?:string[];faceLabels:Record<string,string>;edgeLabels:Record<string,RoofMeshEdgeLabel>;labels:PaintState['labels'];interaction:'rotate'|'pan';mode:string;commands:MutableRefObject<(command:RoofCameraCommand)=>void>;expanded:boolean;helpId:string}){
+ const [angle,setAngle]=useState(roofProjectionPreset('perspective')),metrics=useMemo(()=>analyse(d),[d]);
+ const bounds=useMemo(()=>{const points=d.faces.flatMap(f=>f.outer),min=[0,1,2].map(i=>Math.min(...points.map(p=>p[i]))),max=[0,1,2].map(i=>Math.max(...points.map(p=>p[i])));return {center:min.map((n,i)=>(n+max[i])/2),span:Math.max(Math.hypot(...min.map((n,i)=>max[i]-n)),.1)};},[d]);
+ // Mirror the native projector's horizontal display axis and rotate its
+ // azimuth origin so front/left/right match the Z-up Three.js camera.
+ const projectAt=(p:Vec,azimuth:number,elevation:number):Vec=>{const q=projectInspection(p.map((n,i)=>n-bounds.center[i]) as Vec,180+azimuth,elevation);return [-q[0],q[1],q[2]];};
+ const rotate=(dx:number,dy:number)=>setAngle(a=>({azimuth:a.azimuth+dx*.4,elevation:Math.max(-85,Math.min(90,a.elevation+dy*.3))}));
+ const viewport=useRoofSvgViewport({x:-bounds.span*.62,y:-bounds.span*.62,width:bounds.span*1.24,height:bounds.span*1.24},`${d.sourceHash}:${JSON.stringify(bounds)}`,interaction,rotate);
+ const action=(command:RoofCameraCommand)=>{switch(command.kind){case 'preset':setAngle(roofProjectionPreset(command.preset));viewport.reset();break;case 'reset':setAngle(roofProjectionPreset('perspective'));viewport.reset();break;case 'frame-selection':{const chosen=new Set(selectedKeys.flatMap(key=>key.startsWith('face:')?[key.slice(5)]:metrics.edges[Number(key.slice(5))-1]?.faces??[])),points=d.faces.filter(f=>chosen.has(f.id)&&(!visible||visible.includes(f.id))).flatMap(f=>f.outer.map(p=>projectAt(p,-45,30)));setAngle(roofProjectionPreset('perspective'));if(!points.length){viewport.reset();break;}const minX=Math.min(...points.map(p=>p[0])),maxX=Math.max(...points.map(p=>p[0])),minY=Math.min(...points.map(p=>p[1])),maxY=Math.max(...points.map(p=>p[1])),pad=Math.max(maxX-minX,maxY-minY,.1)*.15;viewport.fit({x:minX-pad,y:minY-pad,width:maxX-minX+2*pad,height:maxY-minY+2*pad});break;}case 'rotate-left':rotate(-37.5,0);break;case 'rotate-right':rotate(37.5,0);break;case 'rotate-up':rotate(0,33.333);break;case 'rotate-down':rotate(0,-33.333);break;case 'pan-left':viewport.pan(40,0);break;case 'pan-right':viewport.pan(-40,0);break;case 'pan-up':viewport.pan(0,40);break;case 'pan-down':viewport.pan(0,-40);break;case 'zoom-in':viewport.zoom(1.2);break;case 'zoom-out':viewport.zoom(1/1.2);break;}};
+ useLayoutEffect(()=>{commands.current=action;return()=>{if(commands.current===action)commands.current=()=>{};};});
+ const faces=d.faces.filter(f=>!visible||visible.includes(f.id)),projection=(p:Vec)=>projectAt(p,angle.azimuth,angle.elevation),ordered=[...faces].sort((a,b)=>a.outer.reduce((sum,p)=>sum+projection(p)[2],0)/a.outer.length-b.outer.reduce((sum,p)=>sum+projection(p)[2],0)/b.outer.length);
+ const visibleNativeEdges=metrics.edges.map((edge,i)=>({edge,key:`edge-${i+1}`})).filter(({edge,key})=>(!visibleEdges||visibleEdges.includes(key))&&edge.faces.some(id=>faces.some(f=>f.id===id)));
+ const candidates:RoofLabelCandidate[]=[];
+ if(labels!=='none')for(const f of faces){const m=metrics.faces.find(x=>x.id===f.id)!,[x,y]=faceLabelPoint(f.outer.map(([a,b])=>[a,b])),a=f.outer[0],q=projection([x,y,a[2]+m.gx*(x-a[0])+m.gy*(y-a[1])]);candidates.push({id:`face:${f.id}`,text:faceLabels[f.id]??f.id,anchor:viewport.toScreen(q[0],q[1]),selected:selectedKeys.includes(`face:${f.id}`),priority:30});}
+ if(labels==='measurements')for(const {edge:e,key} of visibleNativeEdges){const a=projection(e.a),b=projection(e.b);candidates.push({id:key,text:edgeLabels[key]?.text??`${fmt(e.physical)} m`,anchor:viewport.toScreen((a[0]+b[0])/2,(a[1]+b[1])/2),selected:selectedKeys.includes(key),priority:10});}
+ const layout=layoutRoofLabels(candidates,viewport.size.width,viewport.size.height);
+ const keyboard=(e:React.KeyboardEvent<SVGElement>,id:string)=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select(id);}};
+ return <>{!faces.length&&<p>Every face is hidden. Choose Show all faces to restore the model.</p>}<svg ref={viewport.ref} {...viewport.handlers} onKeyDown={e=>{if(e.target!==e.currentTarget)return;const c=roofCameraKeyboard(e.key,e.shiftKey);if(c){e.preventDefault();action(c);}}} className="qc-owner-plan" role="group" tabIndex={0} aria-describedby={helpId} aria-label="Native orthographic roof overview" data-renderer="native-svg" data-azimuth={angle.azimuth} data-elevation={angle.elevation} data-hidden-labels={layout.hidden.length} viewBox={viewport.viewBox} style={{height:expanded?'calc(100dvh - 290px)':440,minHeight:280,width:'100%',display:faces.length?undefined:'none',touchAction:'none',cursor:interaction==='pan'?'grab':'move'}}>
+  {ordered.map(f=>{const key=`face:${f.id}`,path=[f.outer,...f.holes].map(r=>r.map((v,i)=>{const q=projection(v);return `${i?'L':'M'}${q[0]},${q[1]}`;}).join(' ')+'Z').join(' ');return <path key={f.id} d={path} fill={selectedKeys.includes(key)?'#7dd3fc':roofFaceColor(f.id)} data-face-color={roofFaceColor(f.id)} fillRule="evenodd" stroke="#475569" strokeWidth={selectedKeys.includes(key)?2.5:1.2} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`Select ${faceLabels[f.id]??f.id} in 3D`} aria-pressed={selectedKeys.includes(key)} onClick={()=>select(key)} onKeyDown={e=>keyboard(e,key)}/>;})}
+  {visibleNativeEdges.map(({edge:e,key})=>{const a=projection(e.a),b=projection(e.b);return <line key={key} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={selectedKeys.includes(key)?'#0284c7':mode==='components'?`#${edgeColors[e.kind].toString(16).padStart(6,'0')}`:'#334155'} strokeWidth={selectedKeys.includes(key)?4:1.5} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`Select ${edgeLabels[key]?.description??key} in 3D`} onClick={()=>select(key)} onKeyDown={event=>keyboard(event,key)}/>;})}
+  <RoofSvgLabels labels={layout.placed} view={viewport.view} width={viewport.size.width} height={viewport.size.height} describe={key=>key.startsWith('face:')?`Select ${faceLabels[key.slice(5)]??key.slice(5)} label in 3D`:edgeLabels[key]?.description??`${key} native physical length, excluding waste`} select={select}/>
+ </svg></>;
 }

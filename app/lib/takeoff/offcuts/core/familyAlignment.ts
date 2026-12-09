@@ -1,6 +1,7 @@
 /** Optional transfer constraint for the connected reverse search only.
  * A consecutive first-generation hip run is set out as one family. Its strips
  * may not independently slide along the roof merely to pass containment. */
+import { isFullWidthStock } from './fullWidthStock';
 import type { Demand, Offcut, Placement } from './types';
 import { fitY, rotate180 } from './regions';
 import { factoryEdgeY } from './pairedReceiverFamilies';
@@ -34,6 +35,7 @@ export function alignTransferredRuns(ps: Placement[], dm: Map<string,Demand>, om
     const intervals:Array<{p:Placement;base:number;lo:number;hi:number}>=[];
     for(const p of run){
       const o=om.get(p.offcutId!)!,d=dm.get(p.demandId)!;
+      if(!isFullWidthStock(o.region,d.widthMm))return null;
       const key=o.id+'|'+d.id+'|'+p.rotation;
       let interval=cache.get(key);
       if(interval===undefined){

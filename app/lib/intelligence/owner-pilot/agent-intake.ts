@@ -1,0 +1,58 @@
+/** Source-neutral start and calibration projection over existing engines.
+ * No network, permissions, rates or approval are inferred here. */
+import {parseCalibration,type State,type Calibration,type Plan} from './core';
+import {currentPageScan} from './page-image-binding';
+import {currentSourceHash,currentSourceKind,type ScanCalibration} from './job-sources';
+import {currentAgent,autoCalibration,effectiveAgentCalibration,selectedAgentIds,type EstimatingAgent} from './estimating-agent';
+import {suggestedScanPage} from '../structured-geometry/scan-routing';
+
+export function beginAgent(s:State,revision:number,mode:'native'|'agent',page?:number):EstimatingAgent{
+ const sourceHash=currentSourceHash(s),kind=currentSourceKind(s),prior=currentAgent(s);
+ if(!sourceHash||!kind||kind==='reference')throw Error('Choose a retained drawing source');
+ if(page!==undefined&&(!Number.isSafeInteger(page)||page<1||page>500||kind!=='pdf'||s.dossier&&!s.dossier.pages.some(p=>p.page===page&&!p.drawingIndex&&p.status!=='unreadable')))throw Error('Choose a current drawing page');
+ const pdf=s.pdfEvidence?.document,reusable=pdf?.sourceHash===sourceHash&&!!pdf.topology&&!!pdf.coordinateFrame&&(page===undefined||page===pdf.page);
+ const existingScan=currentPageScan(s);
+ const image=kind==='image'||kind==='pdf'&&prior?.extraction==='image'&&page===undefined;
+ const extraction=kind==='dxf'||kind==='ifc'?'cad':image?'image':'native';
+ const stage=extraction==='cad'?'cad':image?(existingScan?'cost':kind==='image'?'scan':'image'):!s.dossier?'inspect':reusable?'assess':page===undefined?'page':'extract';
+ return {version:1,sourceHash,mode,extraction,stage,page:image?s.plan?.page??prior?.page??(kind==='image'?1:null):reusable?pdf!.page:page??null,tried:reusable?[pdf!.page]:prior?.tried??[],group:reusable?prior?.group??null:null,receipts:prior?.receipts??[],investigation:prior?.investigation?{...prior.investigation,pending:undefined}:undefined,triage:prior?.triage,issues:prior?.issues,conversation:prior?.conversation,componentSelections:prior?.componentSelections,componentSelectionMemoryRevision:prior?.componentSelectionMemoryRevision??(!prior?.prepared?.reconfirmComponentRequirements?.length?prior?.prepared?.businessMemoryRevision:undefined)??undefined,layer:s.structured?.selectedLayer??null,message:'Inspecting the retained source with existing native tools.',revision};
+}
+
+/** Only a native PDF coordinate frame can carry a physical 1:N convention.
+ * Arbitrary raster pixels never acquire an assumed DPI or a verified scale. */
+export function suggestedImageCalibration(s:State):{calibration:Calibration|null;binding?:ScanCalibration}{
+ if(!s.source||!s.plan)return {calibration:null};
+ const plan=s.plan,current=s.scanCalibration;
+ if(s.calibration&&current?.sourceHash===s.source.hash&&current.imageHash===plan.hash&&current.page===plan.page)return {calibration:parseCalibration(s.calibration,plan),binding:current};
+ const bind=(calibration:Calibration,status:ScanCalibration['status'],reason:string)=>({calibration:parseCalibration(calibration,plan),binding:{sourceHash:s.source!.hash,imageHash:plan.hash,page:plan.page,status,version:(current?.version??0)+1,reason}});
+ const p=s.pdfEvidence?.document,a=currentAgent(s);
+ if(s.source.kind!=='image'&&p?.sourceHash===s.source.hash&&p.page===plan.page&&p.coordinateFrame&&plan.renderFrame?.sourceHash===p.sourceHash&&plan.renderFrame.page===p.page&&plan.renderFrame.width===p.width&&plan.renderFrame.height===p.height&&plan.renderFrame.rotation===0&&Math.abs(plan.width/plan.height-p.width/p.height)<.003){
+  const cal=s.pdfEvidence?.agentCalibration??autoCalibration(p,s.dossier,a?selectedAgentIds(s,a):undefined)??undefined;
+  const effective=effectiveAgentCalibration(p,cal,a?selectedAgentIds(s,a):undefined),factor=effective??100*.0254/72;
+  const span=Math.min(p.width*.5,10000/factor),pixels=span/p.width*plan.width;
+  if(pixels>=10)return bind({points:[{x:0,y:0},{x:pixels,y:0}],metres:span*factor},effective!==null&&cal&&cal.method!=='provisional'&&cal.status!=='provisional'?(cal.status==='owner-confirmed'||cal.method.startsWith('owner')?'owner-confirmed':'verified'):'provisional',effective!==null&&cal?'Projected from the current native PDF calibration in the exact retained page frame.':'Provisional PDF 1:100 working scale. Confirm once against a known dimension.');
+ }
+ const scan=currentPageScan(s),dimension=scan?.geometry.dimension;
+ if(dimension)return bind(dimension,'provisional','Image interpretation found this labelled dimension. Confirm its endpoints and actual length before using the estimate.');
+ return {calibration:null};
+}
+
+export function confirmImageCalibration(s:State,raw:unknown){
+ if(!s.source||!s.plan||!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('Current retained plan image required');
+ const r=raw as Record<string,unknown>;
+ if(r.confirmed!==true||r.sourceHash!==s.source.hash||r.imageHash!==s.plan.hash||r.page!==s.plan.page)throw Error('Confirm the current image and calibration endpoints');
+ const calibration=parseCalibration(r,s.plan),scanCalibration:ScanCalibration={sourceHash:s.source.hash,imageHash:s.plan.hash,page:s.plan.page,status:'owner-confirmed',version:(s.scanCalibration?.version??0)+1,reason:'Owner confirmed a known real-world span on the retained original image.'};
+ return {calibration,scanCalibration};
+}
+
+export function imagePage(s:State){
+ const a=currentAgent(s);return a?.page??s.pdfEvidence?.document.page??(s.dossier?suggestedScanPage(s.dossier):null)??(s.dossier?.pageCount===1?1:null);
+}
+
+export function parseRenderFrame(raw:unknown,sourceHash:string,page:number):Plan['renderFrame']{
+ if(raw===undefined)return undefined;
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('Invalid rendered page frame');
+ const r=raw as Record<string,unknown>;
+ if(r.sourceHash!==sourceHash||r.page!==page||typeof r.width!=='number'||typeof r.height!=='number'||!Number.isFinite(r.width)||!Number.isFinite(r.height)||r.width<1||r.height<1||r.width>20000||r.height>20000||![0,90,180,270].includes(r.rotation as number))throw Error('Invalid rendered page frame');
+ return {sourceHash,page,width:r.width,height:r.height,rotation:r.rotation as number};
+}

@@ -65,7 +65,14 @@ export interface Profile {
   /** Must reflect a roofer/manufacturer-approved profile rule, not AI inference. */
   rulesConfirmed: boolean;
 }
+/** Missing policy preserves historical exact lengths. Version 1 is readable
+ * for historical receipts; new jobs use the source-defined v2 longest/exact
+ * choice. Length spread and boundary angles are not construction allowances. */
+export type StraightRunPolicy =
+  | { version: 1; maxSpreadMm: number; mode?: never }
+  | { version: 2; mode: 'longest' | 'exact'; maxSpreadMm?: never };
 export interface SolveSettings {
+  straightRuns?: StraightRunPolicy;
   /** Additional bounded donor portfolios; missing enables opportunity-triggered search. */
   globalBankSearch?: boolean;
   globalBankMaxMilliseconds?: number;
@@ -96,6 +103,7 @@ export const DEFAULT_PROFILE: Profile = {
   lengthIncrementMm: 1, allowEndForEnd: true, rulesConfirmed: false,
 };
 export const DEFAULT_SETTINGS: SolveSettings = {
+  straightRuns: {version:2,mode:'longest'},
   stockMode: 'bank-first', optimiseLapDirections: true, maxBankExtensionMm: 100,
   maxSourceBlocksPerFace: 2, selfFillTransitionMm: 100, receiverPhaseMode: 'quote-safe', receiverPhaseCoverFraction: 1,
   maxTrials: 32, maxMilliseconds: 4000, maxSheets: 600,
@@ -116,6 +124,8 @@ export interface Demand {
   reusableCut?: boolean;
   /** Canonically verified removal of nonproductive square stock, never a shorter offcut family. */
   stockEndProof?: import('./stockEnds').StockEndProof;
+  /** Keeps the original blank and exact geometry when a straight run shares a longer order length. */
+  straightRunProof?: import('./straightRuns').StraightRunProof;
   /** Shape-derived upper/lower cuts in this physical sheet's local millimetres. */
   cutEdges?: RoofEdge[];
   materialBankId?: string;
@@ -182,7 +192,7 @@ export interface BankLayout {
 export interface Solution {
   installationPlan?: import('./installationPlan').InstallationPlan;
   schemaVersion: 1; sourceRevision: string; facesRevision: string;
-  engineVersion?: '2.4' | '2.5' | '2.6' | '2.7' | '2.8' | '2.9' | '2.10' | '2.11' | '2.12' | '2.13' | '2.14' | '2.15' | '2.16' | '2.17' | '2.18' | '2.19' | '2.20' | '2.21' | '2.22' | '2.23' | '2.24' | '2.25' | '2.26' | '2.27' | '2.28' | '2.29' | '2.30';
+  engineVersion?: '2.4' | '2.5' | '2.6' | '2.7' | '2.8' | '2.9' | '2.10' | '2.11' | '2.12' | '2.13' | '2.14' | '2.15' | '2.16' | '2.17' | '2.18' | '2.19' | '2.20' | '2.21' | '2.22' | '2.23' | '2.24' | '2.25' | '2.26' | '2.27' | '2.28' | '2.29' | '2.30' | '2.31' | '2.32';
   layoutId?: string;
   layoutLabel?: string;
   objective?: PlanObjective;
@@ -301,7 +311,7 @@ export interface TraceCandidate {
   materialSaving?: MaterialSavingAssessment;
 }
 export interface DecisionTrace {
-  schemaVersion: 1; engineVersion: '2.13' | '2.14' | '2.15' | '2.16' | '2.17' | '2.18' | '2.19' | '2.20' | '2.21' | '2.22' | '2.23' | '2.24' | '2.25' | '2.26' | '2.27' | '2.28' | '2.29' | '2.30'; requestFingerprint: string;
+  schemaVersion: 1; engineVersion: '2.13' | '2.14' | '2.15' | '2.16' | '2.17' | '2.18' | '2.19' | '2.20' | '2.21' | '2.22' | '2.23' | '2.24' | '2.25' | '2.26' | '2.27' | '2.28' | '2.29' | '2.30' | '2.31' | '2.32'; requestFingerprint: string;
   objective: PlanObjective; selectedTrial: number | null;
   events: TraceEvent[]; candidates: TraceCandidate[];
   truncated: boolean; droppedEvents: number;

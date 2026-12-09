@@ -106,7 +106,7 @@ export function acceptsGlobalBank(previous:Solution,proposed:Solution,materialMo
   return{accepted:true,reason:'less-purchased-stock-with-bounded-coherent-work',assessment};
 }
 interface BankOpportunity {id:string;faces:RoofFace[];leader:RoofFace;length:number;area:number}
-/** A narrow geometry-only trigger for the bounded coordinated search. V2.30's
+/** A narrow geometry-only trigger for the bounded coordinated search. V2.31's
  * direct-complement rule can already protect these families inside a candidate;
  * this helper only ensures the complete-portfolio comparison is actually tried.
  * It does not create placements, relax fit tolerances or change scoring. */
@@ -123,7 +123,7 @@ export function hasDirectComplementOpportunity(r:SolveRequest):boolean {
       if(error<=.025)matches.push({id:source.id,error});
     }
     matches.sort((a,b)=>a.error-b.error||a.id.localeCompare(b.id));
-    // Match the existing V2.30 protection gate: ambiguous almost-identical
+    // Match the existing V2.31 protection gate: ambiguous almost-identical
     // sources remain ordinary matching opportunities rather than search triggers.
     if(matches.length&&(!matches[1]||matches[0].error+.01<matches[1].error))return true;
   }

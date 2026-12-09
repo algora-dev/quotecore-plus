@@ -97,6 +97,8 @@ export interface CalcAudit {
   entries: CalcAuditEntry[];
   /** Sum of all entries' afterWaste values = final_quantity. */
   totalQuantity: number;
+  /** Optional installed quantity when purchased sheet stock differs. */
+  labourQuantity?: number;
   /** Material rate used. */
   materialRate: number;
   /** Labour rate used. */
@@ -173,6 +175,8 @@ export interface TraceComponentParams {
     combinedFrom?: Array<{ raw: number; after: number; sort: number }>;
   }>;
   totalQuantity: number;
+  /** Optional installed quantity when purchased sheet stock differs. */
+  labourQuantity?: number;
   materialRate: number;
   labourRate: number;
   pricingStrategy: PricingStrategy;
@@ -213,6 +217,7 @@ export function traceComponentCalc(params: TraceComponentParams): CalcAudit {
     source,
     existingOverrides = [],
     coverBasis,
+    labourQuantity,
   } = params;
 
   // Re-run the material cost calculation to capture pack details.
@@ -229,7 +234,8 @@ export function traceComponentCalc(params: TraceComponentParams): CalcAudit {
   const packCount = costResult.packCount;
 
   const materialCost = costResult.cost;
-  const labourCost = decimalProduct(totalQuantity, labourRate);
+  if (labourQuantity !== undefined && (!Number.isFinite(labourQuantity) || labourQuantity < 0)) throw new RangeError('Invalid installed labour quantity');
+  const labourCost = decimalProduct(labourQuantity ?? totalQuantity, labourRate);
 
   // Build per-entry audit steps.
   const auditEntries: CalcAuditEntry[] = entries.map((e) => {
@@ -282,6 +288,7 @@ export function traceComponentCalc(params: TraceComponentParams): CalcAudit {
     overrides: existingOverrides,
     source,
     ...(coverBasis ? { coverBasis } : {}),
+    ...(labourQuantity !== undefined ? {labourQuantity} : {}),
   };
 }
 

@@ -18,6 +18,12 @@ import {
   SubscriptionInactiveError,
 } from './errors';
 import { loadCompanyEntitlements } from './entitlements';
+import type { SupabaseClient } from '@supabase/supabase-js';
+
+/** Internal, service-only binding for one native workspace per Intelligence
+ * job. The database wrapper delegates to create_quote_atomic in the same
+ * transaction. Ordinary callers and billing behaviour are unchanged. */
+export type IntelligenceQuoteBinding={jobId:string;jobRevision:number;permissionRevision:number;context:Json;defaults:Json;preferenceReceipt:string;preferenceSnapshot:Json;rules:Json;template:Json|null};
 
 /**
  * Payload accepted by create_quote_atomic. Only these columns are projected
@@ -105,6 +111,7 @@ export async function createQuoteAtomic(
   companyId: string,
   userId: string,
   payload: CreateQuotePayload,
+  intelligence?: IntelligenceQuoteBinding,
 ): Promise<string> {
   // Build the jsonb payload that create_quote_atomic projects from.
   // Field names mirror the column names exactly so the SQL function can
@@ -190,7 +197,7 @@ export async function createQuoteAtomic(
 
   // P2: custom quota is enforced in the database transaction. Do not add a
   // cached precheck here: it can reject valid replays and races at period edges.
-  const { data, error } = await admin.rpc('create_quote_atomic', {
+  const { data, error } = intelligence ? await (admin as unknown as SupabaseClient).rpc('qc_ensure_intelligence_native_workspace', {p:{company_id:companyId,user_id:userId,job_id:intelligence.jobId,job_revision:intelligence.jobRevision,permission_revision:intelligence.permissionRevision,payload:jsonbPayload,context:intelligence.context,defaults:intelligence.defaults,preference_receipt:intelligence.preferenceReceipt,preference_snapshot:intelligence.preferenceSnapshot,rules:intelligence.rules,template:intelligence.template}}) : await admin.rpc('create_quote_atomic', {
     p_company_id: companyId,
     p_user_id: userId,
     p_payload: jsonbPayload,

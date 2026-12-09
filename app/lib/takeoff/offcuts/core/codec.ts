@@ -42,5 +42,6 @@ export function parseDraft(text: string): Draft {
   const geometryReview=data.geometryReview?cleanBoundaryGraph(roof,roof.outlines.flatMap(o=>o.polygon.map((a,i)=>({id:`${o.id}:boundary:${i}`,a,b:o.polygon[(i+1)%o.polygon.length],kind:'unknown' as const})))).report:undefined;
   if(geometryReview)geometryReview.edited=faces.some(f=>f.provenance!=='derived');
   return { schemaVersion: 1, roof, faces, ...(geometryReview?{geometryReview}:{}), profile: { ...DEFAULT_PROFILE, ...(data.profile as object ?? {}), rulesConfirmed: false },
-    settings: { ...DEFAULT_SETTINGS, ...(data.settings as object ?? {}) }, ...(mappings?{componentBoundaryOverrides:{...mappings} as Draft['componentBoundaryOverrides']}:{ }), solution: null };
+    // Import/recovery must not reinterpret an older omitted policy as today's default.
+    settings: { ...DEFAULT_SETTINGS, straightRuns: undefined, ...(data.settings as object ?? {}) }, ...(mappings?{componentBoundaryOverrides:{...mappings} as Draft['componentBoundaryOverrides']}:{ }), solution: null };
 }

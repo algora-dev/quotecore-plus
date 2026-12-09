@@ -1,343 +1,97 @@
 /** Server-verified original PDF paths are proposals, not visible roof boundaries. */
-import { signedArea, validateRing } from '../../takeoff/offcuts/core/math';
-import { area, fromRing, intersect, unionAll } from '../../takeoff/offcuts/core/regions';
-import { compareRescanValues, parseRescanPolicy } from '../quantities/rescan-math';
-import { analyse, type GeometryDocument } from './core';
-export type XY = [number, number];
-export type PdfPath = {
-  id: string;
-  operator: number;
-  paint: 'fill' | 'stroke';
-  rgb: [number, number, number];
-  ring: XY[];
-  areaPoints2: number;
-  appearanceUnresolved: boolean;
-  sourceSegments?: string[];
-  sourceGroup?: 'all' | 'solid' | 'dashed';
-};
-export type PdfPaths = {
-  schemaVersion: 1;
-  sourceHash: string;
-  page: number;
-  width: number;
-  height: number;
-  paths: PdfPath[];
-  candidateCount: number;
-  omitted: Record<string, number>;
-  engine: string;
-  truncated: boolean;
-  topology?: {
-    schemaVersion: 1;
-    cells: PdfPath[];
-    issues: string[];
-    held: boolean;
-    unclosed: boolean;
-    segmentCount: number;
-    lines: { ref: string; a: XY; b: XY; style: 'solid' | 'dashed' }[];
-  };
-};
-export type PdfSelection = { ids: string[]; denominator: number; reference: string };
-export type PdfEvidence = {
-  planReview?: import('./roof-plan-review').PlanReviewReceipt;
-  dossier3d?: import('./dossier-reconstruction').DossierRoofReceipt;
-  document: PdfPaths;
-  selection?: PdfSelection;
-  reconstruction?: import('./reconstruct').Reconstruction;
-  review?: { note: string; at: string };
-};
-const obj = (x: unknown) => {
-  if (!x || typeof x !== 'object' || Array.isArray(x)) throw Error('Invalid PDF evidence');
-  return x as Record<string, unknown>;
-};
-const n = (x: unknown, min: number, max: number) => {
-  if (typeof x !== 'number' || !Number.isFinite(x) || x < min || x > max)
-    throw Error('Invalid PDF evidence number');
-  return x;
-};
-const arr = (x: unknown, max: number, min = 0) => {
-  if (!Array.isArray(x) || x.length < min || x.length > max)
-    throw Error('Invalid PDF evidence list');
-  return x as unknown[];
-};
-const xy = (p: XY) => ({ x: p[0], y: p[1] });
-export function parsePdfPaths(raw: unknown, hash: string, page: number): PdfPaths {
-  const r = obj(raw);
-  if (
-    r.schemaVersion !== 1 ||
-    r.sourceHash !== hash ||
-    !/^[0-9a-f]{64}$/.test(hash) ||
-    r.page !== page ||
-    !Number.isSafeInteger(page) ||
-    page < 1
-  )
-    throw Error('PDF path result not bound to original selected page');
-  const width = n(r.width, 1, 20000),
-    height = n(r.height, 1, 20000);
-  const used = new Set<string>();
-  const paths = arr(r.paths, 100).map((v) => {
-    const p = obj(v),
-      operator = n(p.operator, 0, 100000);
-    if (
-      !Number.isInteger(operator) ||
-      p.id !== `path-${operator}` ||
-      used.has(p.id) ||
-      (p.paint !== 'fill' && p.paint !== 'stroke') ||
-      typeof p.appearanceUnresolved !== 'boolean'
-    )
-      throw Error('Invalid path identity');
-    used.add(p.id);
-    const rgb = arr(p.rgb, 3, 3).map((v) => n(v, 0, 1)) as PdfPath['rgb'];
-    const ring = arr(p.ring, 300, 3).map((v) => {
-      const a = arr(v, 2, 2);
-      return [n(a[0], 0, width), n(a[1], 0, height)] as XY;
-    });
-    if (validateRing(ring.map(xy))) throw Error('Invalid PDF polygon');
-    const a = Math.abs(signedArea(ring.map(xy)));
-    if (Math.abs(a - n(p.areaPoints2, 0, width * height)) > Math.max(1e-6, a * 1e-8))
-      throw Error('PDF path area mismatch');
-    return {
-      id: p.id,
-      operator,
-      paint: p.paint,
-      rgb,
-      ring,
-      areaPoints2: a,
-      appearanceUnresolved: p.appearanceUnresolved,
-    } as PdfPath;
+import {signedArea,validateRing} from '../../takeoff/offcuts/core/math';
+import {area,fromRing,intersect,unionAll} from '../../takeoff/offcuts/core/regions';
+import {compareRescanValues,parseRescanPolicy} from '../quantities/rescan-math';
+import {analyse,type GeometryDocument} from './core';
+export type XY=[number,number];
+/** Perpendicular thickness of the original PDF stroke after its affine
+ * transform. Missing or device-hairline precision never authorizes repair. */
+export type PdfStrokePrecision={basis:'pdf-stroke-width';declaredWidth:number;transform:[number,number,number,number,number,number];widthPoints:number};
+export type PdfBoundaryProvenance={basis:'adjacent-fill-union';purpose:'unconfirmed';sourceRefs:string[]};
+export type PdfPath={id:string;operator:number;paint:'fill'|'stroke';rgb:[number,number,number];ring:XY[];areaPoints2:number;appearanceUnresolved:boolean;sourceSegments?:string[];sourceGroup?:'all'|'solid'|'dashed'};
+export type ProposalConnectivity={basis?:'source-relative';referenceMetresPerPoint?:number|null;tolerancePoints:number;axisTolerancePoints:number;toleranceMetres:number|null;runs:{run:number;a:XY;b:XY;aConnected:boolean;bConnected:boolean}[];joins:{run:number;end:'a'|'b';point:XY;method:'outline-corner'|'outline-edge'|'axis-junction'|'supported-axis-extension'|'collinear-gap'|'axis-to-run'|'endpoint-to-run'}[]};
+export type RoofProposal={boundaryProvenance?:PdfBoundaryProvenance;connectivity?:ProposalConnectivity;outline:XY[];outlineRefs:string[];lines:{a:XY;b:XY;refs:string[];connected:boolean;preferred:boolean}[];faces:XY[][];fallEvidence?:{face:number;pitch:number;downhill:number;shaftRef:string;headRef:string;labelPoint:XY}[];reviewRequired:true};
+export type CalibrationProposal={denominator:number;dimensions:{label:string;metres:number;a:XY;b:XY;ref:string;tickRefs:string[]}[];reviewRequired:true};
+export type PdfContentKind='vector'|'mixed'|'image'|'unknown';
+/** Review-only source text locations. Bounds use the normalized PDF frame and
+ * native font metrics; they never authorize or strengthen a calibration. */
+export type CalibrationScaleMark={id:string;text:string;denominator:number;bounds:[number,number,number,number];basis:'pdf-text-font-metrics'};
+export type CalibrationObservations={scales:number[];notToScale:boolean;incomplete:boolean;dimensions:CalibrationProposal['dimensions'];scaleMarks?:CalibrationScaleMark[]};
+export type PdfCoordinateFrame={units:'pdf-points';origin:'bottom-left';rotation:0;userUnit:1;crop:'media-box'};
+export type PdfPaths={coordinateFrame?:PdfCoordinateFrame;calibrationObservations?:CalibrationObservations;roofProposal?:RoofProposal;calibrationProposal?:CalibrationProposal;contentKind?:PdfContentKind;schemaVersion:1;sourceHash:string;page:number;width:number;height:number;paths:PdfPath[];candidateCount:number;omitted:Record<string,number>;engine:string;truncated:boolean;topology?:{schemaVersion:1;cells:PdfPath[];issues:string[];held:boolean;unclosed:boolean;segmentCount:number;lines:{ref:string;a:XY;b:XY;style:'solid'|'dashed';precision?:PdfStrokePrecision}[]}};
+export type PdfSelection={ids:string[];denominator:number;reference:string};
+export type PdfEvidence={precisionRefresh?:{sourceHash:string;page:number;algorithm:'native-source-continuity-v1';comparisonVersion?:2;status:'attempted'|'refreshed'|'unavailable'|'geometry-changed';workerEngine?:string};precisionRecovery?:import('./roof-proposal-continuity').PrecisionRecoveryReceipt;agentCalibration?:import('../owner-pilot/agent-calibration').AgentCalibration;proposalCorrection?:import('./roof-proposal-correction').ProposalCorrection;planReview?:import('./roof-plan-review').PlanReviewReceipt;dossier3d?:import('./dossier-reconstruction').DossierRoofReceipt;document:PdfPaths;selection?:PdfSelection;reconstruction?:import('./reconstruct').Reconstruction;review?:{note:string;at:string}};
+const obj=(x:unknown)=>{if(!x||typeof x!=='object'||Array.isArray(x))throw Error('Invalid PDF evidence');return x as Record<string,unknown>};
+const n=(x:unknown,min:number,max:number)=>{if(typeof x!=='number'||!Number.isFinite(x)||x<min||x>max)throw Error('Invalid PDF evidence number');return x;};
+const arr=(x:unknown,max:number,min=0)=>{if(!Array.isArray(x)||x.length<min||x.length>max)throw Error('Invalid PDF evidence list');return x as unknown[];};
+const xy=(p:XY)=>({x:p[0],y:p[1]});
+function parseStrokePrecision(raw:unknown,a:XY,b:XY):PdfStrokePrecision|undefined{
+ if(raw===undefined)return undefined;
+ const r=obj(raw);if(r.basis!=='pdf-stroke-width')throw Error('Invalid source stroke precision basis');
+ const declaredWidth=n(r.declaredWidth,Number.MIN_VALUE,1e9),transform=arr(r.transform,6,6).map(v=>n(v,-1e9,1e9)) as PdfStrokePrecision['transform'];
+ const [A,B,C,D]=transform,det=A*D-B*C,dx=b[0]-a[0],dy=b[1]-a[1];
+ if(!Number.isFinite(det)||Math.abs(det)<=1e-15)throw Error('Degenerate source stroke transform');
+ const expected=declaredWidth*Math.abs(det)*Math.hypot((D*dx-C*dy)/det,(-B*dx+A*dy)/det)/Math.hypot(dx,dy);
+ const widthPoints=n(r.widthPoints,Number.MIN_VALUE,20000);
+ if(!Number.isFinite(expected)||Math.abs(expected-widthPoints)>Math.max(1e-10,widthPoints*1e-9))throw Error('Source stroke precision disagrees with declared transform');
+ return {basis:'pdf-stroke-width',declaredWidth,transform,widthPoints};
+}
+export function proposalBoundaryProvenance(p:PdfPaths){
+ const q=p.roofProposal;if(!q)return null;
+ const filled=q.boundaryProvenance?.basis==='adjacent-fill-union'||q.outlineRefs.every(ref=>p.paths.some(path=>path.id===ref&&path.paint==='fill'));
+ return {basis:filled?'adjacent-fill-union' as const:'source-paths' as const,purpose:'unconfirmed' as const,sourceRefs:[...q.outlineRefs],description:filled?'Outline derived from filled drawing regions, which may be drainage catchments. Confirm the roof-cover, fascia or gutter boundary required for this measurement.':'Outline derived from source paths. Confirm which construction boundary the selected paths represent.'};
+}
+export function parsePdfPaths(raw:unknown,hash:string,page:number):PdfPaths{const r=obj(raw);if(r.schemaVersion!==1||r.sourceHash!==hash||!/^[0-9a-f]{64}$/.test(hash)||r.page!==page||!Number.isSafeInteger(page)||page<1)throw Error('PDF path result not bound to original selected page');const width=n(r.width,1,20000),height=n(r.height,1,20000);const coordinateFrame:PdfCoordinateFrame={units:'pdf-points',origin:'bottom-left',rotation:0,userUnit:1,crop:'media-box'};if(r.coordinateFrame!==undefined){const f=obj(r.coordinateFrame);if(f.units!==coordinateFrame.units||f.origin!==coordinateFrame.origin||f.rotation!==0||f.userUnit!==1||f.crop!==coordinateFrame.crop)throw Error('Unsupported PDF coordinate frame');}const used=new Set<string>();const paths=arr(r.paths,100).map(v=>{const p=obj(v),operator=n(p.operator,0,100000);if(!Number.isInteger(operator)||p.id!==`path-${operator}`||used.has(p.id)||p.paint!=='fill'&&p.paint!=='stroke'||typeof p.appearanceUnresolved!=='boolean')throw Error('Invalid path identity');used.add(p.id);const rgb=arr(p.rgb,3,3).map(v=>n(v,0,1)) as PdfPath['rgb'];const ring=arr(p.ring,300,3).map(v=>{const a=arr(v,2,2);return [n(a[0],0,width),n(a[1],0,height)] as XY;});if(validateRing(ring.map(xy)))throw Error('Invalid PDF polygon');const a=Math.abs(signedArea(ring.map(xy)));if(Math.abs(a-n(p.areaPoints2,0,width*height))>Math.max(1e-6,a*1e-8))throw Error('PDF path area mismatch');return {id:p.id,operator,paint:p.paint,rgb,ring,areaPoints2:a,appearanceUnresolved:p.appearanceUnresolved} as PdfPath;});if(paths.reduce((s,p)=>s+p.ring.length,0)>12000)throw Error('PDF path vertex limit');const candidateCount=n(r.candidateCount,paths.length,5000);if(!Number.isInteger(candidateCount)||r.truncated!==(candidateCount>paths.length))throw Error('Invalid path inventory');const omitted:Record<string,number>={};for(const [k,v] of Object.entries(obj(r.omitted))){if(!['clipping','externalGraphicsState','formOrImageOmitted','unsupportedOrOpenPaint'].includes(k)||!Number.isInteger(v))throw Error('Invalid omission inventory');omitted[k]=n(v,0,100000);}let topology:PdfPaths['topology'];if(r.topology!==undefined){const t=obj(r.topology);if(t.schemaVersion!==1||typeof t.held!=='boolean'||typeof t.unclosed!=='boolean')throw Error('Invalid topology result');const cellIds=new Set<string>();const cells=arr(t.cells,80).map((v):PdfPath=>{const c=obj(v);if(typeof c.id!=='string'||!/^cell-[1-9][0-9]*$/.test(c.id)||cellIds.has(c.id))throw Error('Invalid cell identity');cellIds.add(c.id);const ring=arr(c.ring,300,3).map(v=>{const a=arr(v,2,2);return [n(a[0],0,width),n(a[1],0,height)] as XY;});if(validateRing(ring.map(xy)))throw Error('Invalid cell polygon');const a=Math.abs(signedArea(ring.map(xy)));if(Math.abs(a-n(c.areaPoints2,0,width*height))>Math.max(1e-6,a*1e-8))throw Error('Cell area mismatch');if(c.sourceGroup!=='all'&&c.sourceGroup!=='solid'&&c.sourceGroup!=='dashed')throw Error('Invalid cell source group');const sourceGroup=c.sourceGroup;const sourceSegments=arr(c.sourceSegments,300,1).map(v=>{if(typeof v!=='string'||!/^\d{1,6}:\d{1,6}:\d{1,6}$/.test(v))throw Error('Invalid source segment');return v;});return {id:c.id,operator:Number(sourceSegments[0].split(':')[0]),paint:'stroke' as const,rgb:[0,0,0] as PdfPath['rgb'],ring,areaPoints2:a,appearanceUnresolved:t.held as boolean,sourceSegments,sourceGroup};});if(cells.reduce((sum,c)=>sum+c.ring.length,0)>1200)throw Error('Cell vertex limit');const segmentCount=n(t.segmentCount,0,3000);if(!Number.isInteger(segmentCount))throw Error('Invalid segment count');const refs=new Set<string>();const lines=arr(t.lines,3000).map((v):NonNullable<PdfPaths['topology']>['lines'][number]=>{const l=obj(v);if(typeof l.ref!=='string'||!/^\d{1,6}:\d{1,6}:\d{1,6}$/.test(l.ref)||refs.has(l.ref))throw Error('Invalid line identity');refs.add(l.ref);const pt=(v:unknown):XY=>{const a=arr(v,2,2);return [n(a[0],0,width),n(a[1],0,height)];};const a=pt(l.a),b=pt(l.b);if(a[0]===b[0]&&a[1]===b[1])throw Error('Degenerate source line');if(l.style!=='solid'&&l.style!=='dashed')throw Error('Invalid line style');const precision=parseStrokePrecision(l.precision,a,b);return {ref:l.ref,a,b,style:l.style,...(precision?{precision}:{})};});if(lines.length!==segmentCount||cells.some(c=>c.sourceSegments!.some(r=>!refs.has(r)||c.sourceGroup!=='all'&&lines.find(l=>l.ref===r)?.style!==c.sourceGroup)))throw Error('Incomplete cell source inventory');topology={schemaVersion:1,cells,segmentCount,lines,held:t.held,unclosed:t.unclosed,issues:arr(t.issues,100).map(v=>{if(typeof v!=='string'||v.length>500)throw Error('Invalid topology issue');return v;})};}const proposals=parseReviewProposals(r,width,height,paths,topology);return {schemaVersion:1,sourceHash:hash,page,width,height,coordinateFrame,paths,candidateCount,omitted,...(topology?{topology}:{}),...proposals,engine:'pypdf top-level straight paint paths',truncated:r.truncated as boolean};}
+/** Supplementary derived candidates are deliberately excluded from pdfCandidates and commercial selection. */
+function parseReviewProposals(r:Record<string,unknown>,width:number,height:number,paths:PdfPath[],topology:PdfPaths['topology']):Pick<PdfPaths,'roofProposal'|'calibrationProposal'|'calibrationObservations'|'contentKind'>{
+ const out:Pick<PdfPaths,'roofProposal'|'calibrationProposal'|'calibrationObservations'|'contentKind'>={};
+ const pt=(v:unknown):XY=>{const a=arr(v,2,2);return [n(a[0],0,width),n(a[1],0,height)];};
+ const ring=(v:unknown)=>{const a=arr(v,100,3).map(pt);if(validateRing(a.map(xy)))throw Error('Invalid proposed roof ring');return a;};
+ const byRef=new Map(topology?.lines.map(l=>[l.ref,l])??[]);
+ const ref=(v:unknown)=>{if(typeof v!=='string'||!byRef.has(v))throw Error('Unknown proposal stroke');return v;};
+ const distinct=(xs:string[])=>{if(new Set(xs).size!==xs.length)throw Error('Duplicate proposal source');return xs;};
+ if(r.contentKind!==undefined){if(!['vector','mixed','image','unknown'].includes(r.contentKind as string))throw Error('Invalid PDF content kind');out.contentKind=r.contentKind as PdfContentKind;}
+ if(r.roofProposal!==undefined){const p=obj(r.roofProposal);if(p.reviewRequired!==true||!topology)throw Error('Roof proposal must remain review-only');const outline=ring(p.outline);const outlineRefs=distinct(arr(p.outlineRefs,40,2).map(v=>{if(typeof v!=='string'||!paths.some(x=>x.id===v))throw Error('Unknown outline paint path');return v;}));const lines=arr(p.lines,500,p.connectivity===undefined?1:0).map(v=>{const l=obj(v),a=pt(l.a),b=pt(l.b),refs=distinct(arr(l.refs,300,1).map(ref));if(typeof l.connected!=='boolean'||typeof l.preferred!=='boolean'||p.connectivity===undefined&&l.preferred&&!l.connected||Math.hypot(a[0]-b[0],a[1]-b[1])<1e-7)throw Error('Invalid proposed roof line');return {a,b,refs,connected:l.connected,preferred:l.preferred};});distinct(lines.flatMap(l=>l.refs));const faces=arr(p.faces,80).map(ring);if(faces.reduce((a,f)=>a+f.length,0)>1200)throw Error('Proposal vertex limit');const fallEvidence=p.fallEvidence===undefined?undefined:arr(p.fallEvidence,80).map(v=>{const f=obj(v),face=n(f.face,0,faces.length-1),pitch=n(f.pitch,.001,75),downhill=n(f.downhill,0,360),shaftRef=ref(f.shaftRef),headRef=f.headRef,labelPoint=pt(f.labelPoint);if(!Number.isInteger(face)||typeof headRef!=='string'||!paths.some(x=>x.id===headRef&&x.paint==='fill'&&x.ring.length===3))throw Error('Invalid fall arrow evidence');const head=paths.find(x=>x.id===headRef)!,shaft=byRef.get(shaftRef)!;const angle=downhill*Math.PI/180,dx=Math.cos(angle),dy=Math.sin(angle),vx=shaft.b[0]-shaft.a[0],vy=shaft.b[1]-shaft.a[1];if(Math.abs(vx*dy-vy*dx)/Math.hypot(vx,vy)>.001)throw Error('Fall arrow direction is not aligned with source shaft');const end=vx*dx+vy*dy>=0?shaft.b:shaft.a;const base=head.ring.some((a,i)=>{const b=head.ring[(i+1)%3],tip=head.ring[(i+2)%3],mx=(a[0]+b[0])/2,my=(a[1]+b[1])/2;return Math.hypot(mx-end[0],my-end[1])<=.15&&(tip[0]-mx)*dx+(tip[1]-my)*dy>0;});if(!base)throw Error('Fall arrowhead does not support direction');return {face,pitch,downhill,shaftRef,headRef,labelPoint};});if(fallEvidence&&new Set(fallEvidence.map(x=>x.face)).size!==fallEvidence.length)throw Error('Duplicate face direction');out.roofProposal={outline,outlineRefs,lines,faces,...(fallEvidence?{fallEvidence}:{}),reviewRequired:true};if(p.boundaryProvenance!==undefined){const b=obj(p.boundaryProvenance),refs=arr(b.sourceRefs,40,2);if(b.basis!=='adjacent-fill-union'||b.purpose!=='unconfirmed'||JSON.stringify(refs)!==JSON.stringify(outlineRefs)||outlineRefs.some(id=>paths.find(x=>x.id===id)?.paint!=='fill'))throw Error('Invalid roof boundary provenance');out.roofProposal.boundaryProvenance={basis:'adjacent-fill-union',purpose:'unconfirmed',sourceRefs:[...outlineRefs]};}}
+ const dimensionSpans=(raw:unknown,denominator?:number)=>{const dimensions=arr(raw,12).map(v=>{const d=obj(v),a=pt(d.a),b=pt(d.b),metres=n(d.metres,.001,10000),id=ref(d.ref),tickRefs=distinct(arr(d.tickRefs,2,2).map(ref));if(typeof d.label!=='string'||!/^\d[\d,]{0,9}(?:\s*mm)?$/i.test(d.label)||Number(d.label.replace(/,|\s*mm/gi,''))/1000!==metres)throw Error('Invalid dimension label');const l=byRef.get(id)!;if(JSON.stringify([a,b])!==JSON.stringify([l.a,l.b]))throw Error('Calibration endpoints do not match source');if(denominator!==undefined&&Math.abs(Math.hypot(b[0]-a[0],b[1]-a[1])*denominator*.0254/72-metres)>Math.max(.001,metres*.005))throw Error('Calibration proposal disagrees with printed scale');return {label:d.label,metres,a,b,ref:id,tickRefs};});distinct(dimensions.map(d=>d.ref));return dimensions;};
+ if(r.calibrationProposal!==undefined){const c=obj(r.calibrationProposal),denominator=n(c.denominator,1,100000);if(c.reviewRequired!==true||!Number.isInteger(denominator)||!topology)throw Error('Invalid calibration proposal');out.calibrationProposal={denominator,dimensions:dimensionSpans(c.dimensions,denominator),reviewRequired:true};}
+ if(r.calibrationObservations!==undefined){
+  const c=obj(r.calibrationObservations);if(!topology||typeof c.notToScale!=='boolean'||typeof c.incomplete!=='boolean')throw Error('Invalid independent calibration observations');
+  const scales=arr(c.scales,12).map(x=>n(x,1,100000));if(new Set(scales).size!==scales.length||!scales.every(Number.isInteger))throw Error('Invalid printed scale inventory');
+  const scaleMarks=c.scaleMarks===undefined?undefined:arr(c.scaleMarks,12).map((v):CalibrationScaleMark=>{
+   const mark=obj(v),denominator=n(mark.denominator,1,100000),rawBounds=arr(mark.bounds,4,4),bounds=[n(rawBounds[0],0,width),n(rawBounds[1],0,height),n(rawBounds[2],0,width),n(rawBounds[3],0,height)] as CalibrationScaleMark['bounds'];
+   if(typeof mark.id!=='string'||!/^scale-text-[1-9][0-9]?$/.test(mark.id)||typeof mark.text!=='string'||mark.text.length>60||Number(mark.text.match(/^\s*scale\s*1\s*:\s*(\d{1,5})\s*$/i)?.[1])!==denominator||!scales.includes(denominator)||mark.basis!=='pdf-text-font-metrics'||bounds[2]<=bounds[0]||bounds[3]<=bounds[1])throw Error('Invalid printed scale location');
+   return {id:mark.id,text:mark.text,denominator,bounds,basis:mark.basis};
   });
-  if (paths.reduce((s, p) => s + p.ring.length, 0) > 12000) throw Error('PDF path vertex limit');
-  const candidateCount = n(r.candidateCount, paths.length, 5000);
-  if (!Number.isInteger(candidateCount) || r.truncated !== candidateCount > paths.length)
-    throw Error('Invalid path inventory');
-  const omitted: Record<string, number> = {};
-  for (const [k, v] of Object.entries(obj(r.omitted))) {
-    if (
-      ![
-        'clipping',
-        'externalGraphicsState',
-        'formOrImageOmitted',
-        'unsupportedOrOpenPaint',
-      ].includes(k) ||
-      !Number.isInteger(v)
-    )
-      throw Error('Invalid omission inventory');
-    omitted[k] = n(v, 0, 100000);
+  if(scaleMarks)distinct(scaleMarks.map(mark=>mark.id));
+  out.calibrationObservations={scales,notToScale:c.notToScale,incomplete:c.incomplete,dimensions:dimensionSpans(c.dimensions),...(scaleMarks?{scaleMarks}:{})};
+ }
+ // Optional v2 review-only connectivity receipt. It is tied to source runs,
+ // not a second commercial geometry contract. Older saved jobs remain valid.
+ if(out.roofProposal&&r.roofProposal!==undefined){
+  const raw=obj(r.roofProposal),p=out.roofProposal;
+  if(raw.connectivity!==undefined){
+   const c=obj(raw.connectivity),tol=n(c.tolerancePoints,0.000001,20),axis=n(c.axisTolerancePoints,tol,20),cal=out.calibrationProposal;
+   const independent=cal?.dimensions.some((a,i)=>cal.dimensions.slice(i+1).some(b=>{const ax=a.b[0]-a.a[0],ay=a.b[1]-a.a[1],bx=b.b[0]-b.a[0],by=b.b[1]-b.a[1];return Math.abs(ax*by-ay*bx)/(Math.hypot(ax,ay)*Math.hypot(bx,by))>.2;}));
+   const factor=independent?cal!.denominator*.0254/72:null;
+   const metres=c.toleranceMetres===null?null:n(c.toleranceMetres,0,.150000001);
+   if(factor===null?(metres!==null||tol!==5||axis!==5):(metres===null||Math.abs(metres-tol*factor)>1e-8||axis*factor>Math.max(.2,metres)+1e-8))throw Error('Invalid connectivity scale');
+   const runIndex=(v:unknown)=>{const i=n(v,0,p.lines.length-1);if(!Number.isInteger(i)||!p.lines[i].preferred)throw Error('Invalid graph run');return i;};
+   const runs=arr(c.runs,100).map(v=>{const g=obj(v),run=runIndex(g.run),a=pt(g.a),b=pt(g.b);if(typeof g.aConnected!=='boolean'||typeof g.bConnected!=='boolean'||Math.hypot(a[0]-b[0],a[1]-b[1])<1e-7||p.lines[run].connected!==(g.aConnected&&g.bConnected))throw Error('Invalid connectivity run');return {run,a,b,aConnected:g.aConnected,bConnected:g.bConnected};});
+   if(new Set(runs.map(g=>g.run)).size!==runs.length||runs.length!==p.lines.filter(l=>l.preferred).length)throw Error('Incomplete connectivity runs');
+   const methods=['outline-corner','outline-edge','axis-junction','supported-axis-extension','collinear-gap','axis-to-run','endpoint-to-run'];
+   const joins=arr(c.joins,200).map((v):ProposalConnectivity['joins'][number]=>{const j=obj(v),run=runIndex(j.run),end=j.end,point=pt(j.point);if(end!=='a'&&end!=='b'||!methods.includes(j.method as string))throw Error('Invalid inferred join');const method=j.method as ProposalConnectivity['joins'][number]['method'];const a=p.lines[run][end],g=runs.find(x=>x.run===run)!;if(Math.hypot(point[0]-a[0],point[1]-a[1])>(method==='supported-axis-extension'?axis:tol)+1e-7||method==='supported-axis-extension'&&p.lines[run].refs.length<2||JSON.stringify(point)!==JSON.stringify(g[end]))throw Error('Inferred join exceeds bounded source movement');return {run,end,point,method};});
+   if(new Set(joins.map(j=>`${j.run}:${j.end}`)).size!==joins.length)throw Error('Duplicate inferred join');
+   for(const g of runs)for(const end of ['a','b'] as const){const a=p.lines[g.run][end],b=g[end];if(Math.hypot(a[0]-b[0],a[1]-b[1])>1e-7&&!joins.some(j=>j.run===g.run&&j.end===end))throw Error('Missing inferred join evidence');}
+   if(c.basis!==undefined&&c.basis!=='source-relative'||c.referenceMetresPerPoint!==undefined&&c.referenceMetresPerPoint!==factor)throw Error('Invalid connectivity provenance');
+   p.connectivity={basis:'source-relative',referenceMetresPerPoint:factor,tolerancePoints:tol,axisTolerancePoints:axis,toleranceMetres:metres,runs,joins};
   }
-  let topology: PdfPaths['topology'];
-  if (r.topology !== undefined) {
-    const t = obj(r.topology);
-    if (t.schemaVersion !== 1 || typeof t.held !== 'boolean' || typeof t.unclosed !== 'boolean')
-      throw Error('Invalid topology result');
-    const cellIds = new Set<string>();
-    const cells = arr(t.cells, 80).map((v): PdfPath => {
-      const c = obj(v);
-      if (typeof c.id !== 'string' || !/^cell-[1-9][0-9]*$/.test(c.id) || cellIds.has(c.id))
-        throw Error('Invalid cell identity');
-      cellIds.add(c.id);
-      const ring = arr(c.ring, 300, 3).map((v) => {
-        const a = arr(v, 2, 2);
-        return [n(a[0], 0, width), n(a[1], 0, height)] as XY;
-      });
-      if (validateRing(ring.map(xy))) throw Error('Invalid cell polygon');
-      const a = Math.abs(signedArea(ring.map(xy)));
-      if (Math.abs(a - n(c.areaPoints2, 0, width * height)) > Math.max(1e-6, a * 1e-8))
-        throw Error('Cell area mismatch');
-      if (c.sourceGroup !== 'all' && c.sourceGroup !== 'solid' && c.sourceGroup !== 'dashed')
-        throw Error('Invalid cell source group');
-      const sourceGroup = c.sourceGroup;
-      const sourceSegments = arr(c.sourceSegments, 300, 1).map((v) => {
-        if (typeof v !== 'string' || !/^\d{1,6}:\d{1,6}:\d{1,6}$/.test(v))
-          throw Error('Invalid source segment');
-        return v;
-      });
-      return {
-        id: c.id,
-        operator: Number(sourceSegments[0].split(':')[0]),
-        paint: 'stroke' as const,
-        rgb: [0, 0, 0] as PdfPath['rgb'],
-        ring,
-        areaPoints2: a,
-        appearanceUnresolved: t.held as boolean,
-        sourceSegments,
-        sourceGroup,
-      };
-    });
-    if (cells.reduce((sum, c) => sum + c.ring.length, 0) > 1200) throw Error('Cell vertex limit');
-    const segmentCount = n(t.segmentCount, 0, 3000);
-    if (!Number.isInteger(segmentCount)) throw Error('Invalid segment count');
-    const refs = new Set<string>();
-    const lines = arr(t.lines, 3000).map(
-      (v): NonNullable<PdfPaths['topology']>['lines'][number] => {
-        const l = obj(v);
-        if (
-          typeof l.ref !== 'string' ||
-          !/^\d{1,6}:\d{1,6}:\d{1,6}$/.test(l.ref) ||
-          refs.has(l.ref)
-        )
-          throw Error('Invalid line identity');
-        refs.add(l.ref);
-        const pt = (v: unknown): XY => {
-          const a = arr(v, 2, 2);
-          return [n(a[0], 0, width), n(a[1], 0, height)];
-        };
-        const a = pt(l.a),
-          b = pt(l.b);
-        if (a[0] === b[0] && a[1] === b[1]) throw Error('Degenerate source line');
-        if (l.style !== 'solid' && l.style !== 'dashed') throw Error('Invalid line style');
-        return { ref: l.ref, a, b, style: l.style };
-      },
-    );
-    if (
-      lines.length !== segmentCount ||
-      cells.some((c) =>
-        c.sourceSegments!.some(
-          (r) =>
-            !refs.has(r) ||
-            (c.sourceGroup !== 'all' && lines.find((l) => l.ref === r)?.style !== c.sourceGroup),
-        ),
-      )
-    )
-      throw Error('Incomplete cell source inventory');
-    topology = {
-      schemaVersion: 1,
-      cells,
-      segmentCount,
-      lines,
-      held: t.held,
-      unclosed: t.unclosed,
-      issues: arr(t.issues, 100).map((v) => {
-        if (typeof v !== 'string' || v.length > 500) throw Error('Invalid topology issue');
-        return v;
-      }),
-    };
-  }
-  return {
-    schemaVersion: 1,
-    sourceHash: hash,
-    page,
-    width,
-    height,
-    paths,
-    candidateCount,
-    omitted,
-    ...(topology ? { topology } : {}),
-    engine: 'pypdf top-level straight paint paths',
-    truncated: r.truncated as boolean,
-  };
+ }
+ return out;
 }
-export const pdfCandidates = (d: PdfPaths) => [...d.paths, ...(d.topology?.cells ?? [])];
-export function parseSelection(d: PdfPaths, raw: unknown): PdfSelection {
-  const r = obj(raw);
-  const ids = arr(r.ids, 40, 1).map((id) => {
-    if (typeof id !== 'string' || !pdfCandidates(d).some((p) => p.id === id))
-      throw Error('Unknown path');
-    return id;
-  });
-  if (
-    new Set(ids).size !== ids.length ||
-    typeof r.reference !== 'string' ||
-    !r.reference.trim() ||
-    r.reference.length > 500 ||
-    /[\u0000-\u001f]/.test(r.reference)
-  )
-    throw Error('Provide a scale and selection reference');
-  return { ids, denominator: n(r.denominator, 1, 100000), reference: r.reference.trim() };
-}
-export function selectedPdf(d: PdfPaths, raw: unknown) {
-  const s = parseSelection(d, raw),
-    factor = (s.denominator * 0.0254) / 72;
-  const paths = s.ids.map((id) => pdfCandidates(d).find((p) => p.id === id)!);
-  const regions = paths.map((p) => fromRing(p.ring.map(xy)));
-  const sum = paths.reduce((a, p) => a + p.areaPoints2, 0),
-    union = area(unionAll(regions));
-  return {
-    rows: paths.map((p) => ({
-      id: p.id,
-      projected: p.areaPoints2 * factor * factor,
-      appearanceUnresolved: p.appearanceUnresolved,
-    })),
-    projected: Math.max(0, sum - union) > Math.max(1e-6, sum * 1e-8) ? null : sum * factor * factor,
-    unionProjected: union * factor * factor,
-    overlapProjected: Math.max(0, sum - union) * factor * factor,
-    metresPerPoint: factor,
-    absoluteAccuracyVerified: false as const,
-    commercialAuthorized: false as const,
-  };
-}
+
+export const pdfCandidates=(d:PdfPaths)=>[...d.paths,...(d.topology?.cells??[])];
+export function parseSelection(d:PdfPaths,raw:unknown):PdfSelection{const r=obj(raw);const ids=arr(r.ids,40,1).map(id=>{if(typeof id!=='string'||!pdfCandidates(d).some(p=>p.id===id))throw Error('Unknown path');return id;});if(new Set(ids).size!==ids.length||typeof r.reference!=='string'||!r.reference.trim()||r.reference.length>500||/[\u0000-\u001f]/.test(r.reference))throw Error('Provide a scale and selection reference');return {ids,denominator:n(r.denominator,1,100000),reference:r.reference.trim()};}
+export function selectedPdf(d:PdfPaths,raw:unknown){const s=parseSelection(d,raw),factor=s.denominator*.0254/72;const paths=s.ids.map(id=>pdfCandidates(d).find(p=>p.id===id)!);const regions=paths.map(p=>fromRing(p.ring.map(xy)));const sum=paths.reduce((a,p)=>a+p.areaPoints2,0),union=area(unionAll(regions));return {rows:paths.map(p=>({id:p.id,projected:p.areaPoints2*factor*factor,appearanceUnresolved:p.appearanceUnresolved})),projected:Math.max(0,sum-union)>Math.max(1e-6,sum*1e-8)?null:sum*factor*factor,unionProjected:union*factor*factor,overlapProjected:Math.max(0,sum-union)*factor*factor,metresPerPoint:factor,absoluteAccuracyVerified:false as const,commercialAuthorized:false as const};}
 /** Rigid XY registration: user gives two corresponding points in source PDF points and model local metres.
  * No scale fitting, reflection or best-fit automation; mismatched baseline held. */
-export function compareRegistered(
-  d: GeometryDocument,
-  p: PdfPaths,
-  s: PdfSelection,
-  anchors: { pdf: [XY, XY]; model: [XY, XY] },
-  policy: unknown,
-  sameScope: boolean,
-) {
-  if (!sameScope || d.basis || !analyse(d).totals)
-    throw Error('Confirm matching source revision and roof-face scope on a non-held model first');
-  const selection = selectedPdf(p, s);
-  if (selection.projected === null) throw Error('Selected PDF paths overlap');
-  const factor = selection.metresPerPoint;
-  const valid = (v: XY) => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite);
-  if (
-    !anchors ||
-    !Array.isArray(anchors.pdf) ||
-    anchors.pdf.length !== 2 ||
-    !Array.isArray(anchors.model) ||
-    anchors.model.length !== 2 ||
-    ![...anchors.pdf, ...anchors.model].every(valid)
-  )
-    throw Error('Provide two corresponding control points');
-  const [a, b] = anchors.pdf,
-    [c, e] = anchors.model;
-  if ([a, b].some((v) => v[0] < 0 || v[0] > p.width || v[1] < 0 || v[1] > p.height))
-    throw Error('PDF control point outside source page');
-  const pl = Math.hypot(b[0] - a[0], b[1] - a[1]) * factor,
-    ml = Math.hypot(e[0] - c[0], e[1] - c[1]);
-  const tol = parseRescanPolicy(policy);
-  if (pl < 0.1 || ml < 0.1 || !compareRescanValues(pl, ml, 'm', tol.limitPercent).within)
-    throw Error('Control span disagrees with stated scale');
-  const angle = Math.atan2(e[1] - c[1], e[0] - c[0]) - Math.atan2(b[1] - a[1], b[0] - a[0]);
-  const map = (v: XY) => {
-    const x = (v[0] - a[0]) * factor,
-      y = (v[1] - a[1]) * factor;
-    return {
-      x: c[0] + x * Math.cos(angle) - y * Math.sin(angle),
-      y: c[1] + x * Math.sin(angle) + y * Math.cos(angle),
-    };
-  };
-  const paths = s.ids.map((id) => pdfCandidates(p).find((v) => v.id === id)!);
-  const pr = paths.map((v) => fromRing(v.ring.map(map))),
-    mr = d.faces.map((f) => fromRing(f.outer.map((v) => ({ x: v[0], y: v[1] }))));
-  const scores = mr.map((m) =>
-    pr.map((r) => {
-      const i = area(intersect(m, r));
-      return i / (area(m) + area(r) - i || 1);
-    }),
-  );
-  const matches = d.faces.map((f, i) => {
-    const ranked = scores[i].map((score, j) => ({ score, j })).sort((x, y) => y.score - x.score);
-    const top = ranked[0];
-    const unique =
-      top &&
-      top.score >= 0.5 &&
-      (!ranked[1] || top.score - ranked[1].score > 0.1) &&
-      scores.filter((row) => row[top.j] >= 0.5).length === 1;
-    return {
-      face: f.id,
-      path: unique ? paths[top.j].id : null,
-      iou: unique ? top.score : null,
-      areaComparison: unique
-        ? compareRescanValues(area(mr[i]), area(pr[top.j]), 'm2', tol.limitPercent)
-        : null,
-    };
-  });
-  return {
-    matches,
-    unmatchedPaths: paths.filter((v) => !matches.some((m) => m.path === v.id)).map((v) => v.id),
-    controlSpan: { pdfMetres: pl, modelMetres: ml },
-    absoluteAccuracyVerified: false as const,
-    commercialAuthorized: false as const,
-  };
-}
+export function compareRegistered(d:GeometryDocument,p:PdfPaths,s:PdfSelection,anchors:{pdf:[XY,XY];model:[XY,XY]},policy:unknown,sameScope:boolean){if(!sameScope||d.basis||!analyse(d).totals)throw Error('Confirm matching source revision and roof-face scope on a non-held model first');const selection=selectedPdf(p,s);if(selection.projected===null)throw Error('Selected PDF paths overlap');const factor=selection.metresPerPoint;const valid=(v:XY)=>Array.isArray(v)&&v.length===2&&v.every(Number.isFinite);if(!anchors||!Array.isArray(anchors.pdf)||anchors.pdf.length!==2||!Array.isArray(anchors.model)||anchors.model.length!==2||![...anchors.pdf,...anchors.model].every(valid))throw Error('Provide two corresponding control points');const [a,b]=anchors.pdf,[c,e]=anchors.model;if([a,b].some(v=>v[0]<0||v[0]>p.width||v[1]<0||v[1]>p.height))throw Error('PDF control point outside source page');const pl=Math.hypot(b[0]-a[0],b[1]-a[1])*factor,ml=Math.hypot(e[0]-c[0],e[1]-c[1]);const tol=parseRescanPolicy(policy);if(pl<.1||ml<.1||!compareRescanValues(pl,ml,'m',tol.limitPercent).within)throw Error('Control span disagrees with stated scale');const angle=Math.atan2(e[1]-c[1],e[0]-c[0])-Math.atan2(b[1]-a[1],b[0]-a[0]);const map=(v:XY)=>{const x=(v[0]-a[0])*factor,y=(v[1]-a[1])*factor;return {x:c[0]+x*Math.cos(angle)-y*Math.sin(angle),y:c[1]+x*Math.sin(angle)+y*Math.cos(angle)};};const paths=s.ids.map(id=>pdfCandidates(p).find(v=>v.id===id)!);const pr=paths.map(v=>fromRing(v.ring.map(map))),mr=d.faces.map(f=>fromRing(f.outer.map(v=>({x:v[0],y:v[1]}))));const scores=mr.map(m=>pr.map(r=>{const i=area(intersect(m,r));return i/(area(m)+area(r)-i||1);}));const matches=d.faces.map((f,i)=>{const ranked=scores[i].map((score,j)=>({score,j})).sort((x,y)=>y.score-x.score);const top=ranked[0];const unique=top&&top.score>=.5&&(!ranked[1]||top.score-ranked[1].score>.1)&&scores.filter(row=>row[top.j]>=.5).length===1;return {face:f.id,path:unique?paths[top.j].id:null,iou:unique?top.score:null,areaComparison:unique?compareRescanValues(area(mr[i]),area(pr[top.j]),'m2',tol.limitPercent):null};});return {matches,unmatchedPaths:paths.filter(v=>!matches.some(m=>m.path===v.id)).map(v=>v.id),controlSpan:{pdfMetres:pl,modelMetres:ml},absoluteAccuracyVerified:false as const,commercialAuthorized:false as const};}

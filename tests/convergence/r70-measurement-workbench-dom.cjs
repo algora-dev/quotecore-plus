@@ -1,0 +1,52 @@
+/** Actual React controls; synthetic native source features, no hosted state or AI.
+ * QC_UI_TEST_DEPS=/absolute/existing/node_modules node this-file.cjs */
+const assert=require('node:assert/strict'),path=require('node:path');
+const root=path.resolve(__dirname,'../..'),deps=process.env.QC_UI_TEST_DEPS;
+const dependency=name=>require(deps?path.join(deps,name):require.resolve(name,{paths:[root]}));
+const {JSDOM,VirtualConsole}=dependency('jsdom'),{within,fireEvent,waitFor}=dependency('@testing-library/dom');
+const esbuild=require(require.resolve('esbuild',{paths:[root]}));
+const entry=String.raw`import React,{useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import {MeasurementGroups} from './app/components/intelligence/MeasurementGroups';
+import {MaterialPlanning} from './app/components/intelligence/MaterialPlanning';
+import {updateMeasurementGroups} from './app/lib/intelligence/roofing/measurement-entries';
+import {initialState} from './app/lib/intelligence/owner-pilot/core';
+const hash='a'.repeat(64),componentId='11111111-1111-4111-8111-111111111111';
+const roof:any={schemaVersion:1,source:'pdf',sourceHash:hash,locator:'Synthetic PDF page 1',frame:'Native metres',inputFingerprint:'b'.repeat(64),faces:[],edges:[2,3,4].map((n,i)=>({id:'ridge-'+(i+1),kind:'ridge',faces:['face-a','face-b'],projected:n,physical:n})),quantities:[],findings:[],repeatabilityTolerance:1,absoluteAccuracyVerified:false,quantityApproved:false,commercialAuthorized:false};
+const calls:any[]=[];(window as any).__calls=calls;
+function App(){const [saved,setSaved]=useState<any>(),[scale,setScale]=useState(1),[busy,setBusy]=useState(false);
+ const current={...roof,edges:roof.edges.map((e:any)=>({...e,physical:e.physical*scale,projected:e.projected*scale}))};
+ (window as any).__scale=()=>setScale(2);(window as any).__busy=()=>setBusy(true);(window as any).__groups=()=>saved;
+ const state={...initialState('Synthetic roof','Roof covering'),source:{name:'source.pdf',hash,bytes:1}};
+ return <><MeasurementGroups roof={current} saved={saved} busy={busy} save={async change=>{calls.push({action:'groups',change});if((window as any).__reject)return false;setSaved(updateMeasurementGroups(current,saved,change));return true;}}/><MaterialPlanning state={state} component={{componentId,componentRevision:'c'.repeat(64),name:'Test-only sheet product',sheetProfile:{coverMm:750}}} busy={busy} current={true} save={async settings=>{calls.push({action:'material',settings});return true;}} clear={async()=>{calls.push({action:'material-clear'});}}/></>;
+}
+createRoot(document.getElementById('app')!).render(<App/>);`;
+const bundle=esbuild.buildSync({stdin:{contents:entry,resolveDir:root,loader:'tsx'},bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',tsconfig:path.join(root,'tsconfig.json'),loader:{'.css':'empty'},logLevel:'silent'}).outputFiles[0].text;
+const errors=[],virtualConsole=new VirtualConsole();virtualConsole.on('jsdomError',error=>errors.push(String(error)));
+const dom=new JSDOM('<!doctype html><div id="app"></div>',{url:'https://local.test/',runScripts:'dangerously',pretendToBeVisual:true,virtualConsole});
+dom.window.eval(bundle);const ui=within(dom.window.document.body),tick=()=>new Promise(resolve=>setTimeout(resolve,15));
+const click=async element=>{fireEvent.click(element);await tick();};
+const change=async(element,value)=>{fireEvent.change(element,{target:{value}});await tick();};
+const button=name=>ui.getByRole('button',{name}),calls=()=>dom.window.__calls,last=()=>calls().at(-1);
+(async()=>{const passed=[];try{
+ await waitFor(()=>assert.ok(ui.getByText('Individual measurements and allowances')),{container:dom.window.document.body});
+ await click(ui.getByText('Individual measurements and allowances').closest('summary'));
+ assert.equal(ui.getAllByRole('checkbox',{name:/Select ridge-/}).length,3);
+ assert.equal(button('Group selected and recalculate').disabled,true);
+ await click(ui.getByLabelText('Select ridge-1'));await click(ui.getByLabelText('Select ridge-2'));
+ await change(ui.getByLabelText('Group name'),'Main ridge group');await change(ui.getByLabelText('Allowance'),'fixed');await change(ui.getByLabelText('Additional m'),'0.5');
+ assert.ok(ui.getByText(/Measured 5 m \+ 1 m allowance = 6 m/));await click(button('Group selected and recalculate'));
+ assert.equal(last().change.operation,'upsert');assert.deepEqual(Array.from(last().change.group.featureIds),['ridge-1','ridge-2']);assert.equal(last().change.group.allowanceBasis,'per-feature');assert.equal(last().change.group.waste.value,.5);
+ assert.equal(dom.window.__groups().groups.length,1);assert.ok(ui.getAllByText('ridge-3').length);passed.push('Partial grouping preserves all three originals; fixed allowance is per source length');
+ await click(ui.getAllByRole('button',{name:'Edit allowance or grouping'})[0]);await change(ui.getByLabelText('Apply allowance'),'per-group');assert.ok(ui.getByText(/Measured 5 m \+ 0.5 m allowance = 5.5 m/));await click(button('Save group and recalculate'));assert.equal(last().change.group.allowanceBasis,'per-group');passed.push('A single explicit group allowance replaces per-length allowance without changing originals');
+ dom.window.__scale();await tick();assert.ok(ui.getByText(/2 original measurement\(s\) · 10 m measured/));assert.equal(dom.window.__groups().groups[0].featureIds.length,2);passed.push('Recalibration updates grouped values and keeps feature identities');
+ await click(button('Restore individual entries'));assert.equal(dom.window.__groups().groups.length,0);assert.equal(ui.getAllByRole('checkbox',{name:/Select ridge-/}).length,3);passed.push('Ungroup restores original source entries reversibly');
+ await click(ui.getByLabelText('Select ridge-1'));dom.window.__reject=true;await click(button('Group selected and recalculate'));assert.equal(ui.getByLabelText('Select ridge-1').checked,true);assert.equal(dom.window.__groups().groups.length,0);passed.push('Rejected server mutation keeps unsaved selection and saved originals');
+ await click(ui.getByText('Sheet layout and purchased material').closest('summary'));
+ assert.equal(ui.getByLabelText('Effective cover (mm)').value,'750');assert.equal(ui.getByLabelText('Maximum stock length (mm)').value,'');assert.equal(button('Prepare sheet plan and recalculate').disabled,true);
+ await change(ui.getByLabelText('Maximum stock length (mm)'),'18000');await click(ui.getByLabelText(/I checked these product and stock rules/));await click(button('Prepare sheet plan and recalculate'));
+ assert.equal(last().action,'material');assert.equal(last().settings.profile.coverMm,750);assert.equal(last().settings.profile.maxLengthMm,18000);assert.equal(last().settings.componentId,'11111111-1111-4111-8111-111111111111');assert.equal(last().settings.confirmed,true);passed.push('Sheet setup uses actual library cover and explicit product-rule confirmation; no guessed maximum');
+ await change(ui.getByLabelText('End allowance (mm)'),'100');assert.equal(button('Prepare sheet plan and recalculate').disabled,true);passed.push('Changing product settings invalidates the prior product confirmation');
+ dom.window.__busy();await tick();assert.equal(ui.getByLabelText('Select ridge-1').disabled,true);assert.equal(ui.getByLabelText('Effective cover (mm)').disabled,true);passed.push('Controls remain locked while the parent is processing');
+ assert.deepEqual(errors,[]);process.stdout.write(JSON.stringify({passed:passed.length,checks:passed,uncaughtErrors:errors.length,qualification:'Actual React measurement grouping and material controls. Synthetic source/callback state. No hosted DB, network, geometry worker, or paid API.'},null,2)+'\n');
+}finally{dom.window.close();}})().catch(error=>{console.error(error);process.exitCode=1;});
