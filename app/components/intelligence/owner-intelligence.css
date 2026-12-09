@@ -31,3 +31,64 @@
 @media(max-width:640px){.qc-owner-line>.qc-owner-finding-actions{flex-basis:100%;justify-content:flex-start}.qc-owner-review-task{padding:12px}}
 
 @media(max-width:767px){.qc-owner-actions .qc-button,.qc-owner-finding-actions .qc-button{min-height:44px}}
+
+/* ─── Clean v2 Dashboard, Dropzone, KPI Hero, Loader & Pills ─── */
+.qc-intel-dashboard{display:grid;gap:16px}
+.qc-intel-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.qc-intel-stat{text-align:left;background:var(--qc-bg-surface);border:1px solid var(--qc-border-divider);border-radius:var(--qc-radius-card);padding:14px 16px;display:grid;gap:4px;cursor:pointer;transition:border-color .15s ease,box-shadow .15s ease,background-color .15s ease}
+.qc-intel-stat:hover,.qc-intel-stat.is-active{border-color:#ff6b35;box-shadow:0 0 0 1px rgba(255,107,53,.25);background:rgba(255,107,53,.03)}
+.qc-intel-stat-label{font-size:12px;font-weight:600;color:var(--qc-text-secondary)}
+.qc-intel-stat-value{font-size:24px;font-weight:700;line-height:1.1;color:var(--qc-text-primary)}
+.qc-intel-stat-value[data-tone="success"]{color:#059669}
+.qc-intel-stat-value[data-tone="accent"]{color:#ea580c}
+
+.qc-intel-kpi-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.qc-intel-kpi{background:var(--qc-bg-surface);border:1px solid var(--qc-border-divider);border-radius:var(--qc-radius-card);padding:14px 16px;display:grid;gap:2px}
+.qc-intel-kpi strong{font-size:20px;font-weight:700;color:var(--qc-text-primary);line-height:1.2}
+.qc-intel-kpi span{font-size:12px;color:var(--qc-text-secondary)}
+
+.qc-intel-new-job{background:var(--qc-bg-subtle);border:1px solid var(--qc-border-divider);border-radius:12px;padding:18px;display:grid;gap:12px}
+.qc-intel-toolbar{display:flex;gap:10px;flex-wrap:wrap}
+.qc-intel-search{flex:1 1 240px}
+.qc-intel-sort{flex:0 0 180px;width:auto}
+.qc-intel-job-list{list-style:none;padding:0;margin:0;display:grid;gap:8px}
+.qc-intel-job-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-radius:12px;border:1px solid var(--qc-border-divider);background:var(--qc-bg-surface);transition:border-color .15s ease,background-color .15s ease;flex-wrap:wrap}
+.qc-intel-job-item:hover{border-color:rgba(255,107,53,.45);background:rgba(255,107,53,.02)}
+.qc-intel-job-open{flex:1 1 240px;min-width:0;text-align:left;background:transparent;border:0;padding:2px 0;cursor:pointer;display:grid;gap:3px}
+.qc-intel-job-open:disabled{cursor:not-allowed;opacity:.6}
+.qc-intel-job-open strong{font-size:15px;font-weight:650;color:var(--qc-text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qc-intel-job-open span{font-size:13px;color:var(--qc-text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qc-intel-job-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.qc-intel-job-time{font-size:12px;color:var(--qc-text-secondary);white-space:nowrap}
+.qc-intel-empty{text-align:center;padding:32px 20px;border:1px dashed var(--qc-border-control);border-radius:12px;display:grid;gap:8px;justify-items:center}
+
+.qc-intel-pill{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;border:1px solid var(--qc-border-divider);background:var(--qc-bg-subtle);color:var(--qc-text-secondary)}
+.qc-intel-pill[data-tone="success"]{background:#ecfdf5;border-color:#a7f3d0;color:#047857}
+.qc-intel-pill[data-tone="warning"]{background:#fffbeb;border-color:#fde68a;color:#b45309}
+.qc-intel-pill[data-tone="accent"]{background:#fff7ed;border-color:#fed7aa;color:#c2410c}
+.qc-intel-pill[data-tone="danger"]{background:#fef2f2;border-color:#fecaca;color:#b91c1c}
+
+.qc-intel-dropzone-wrap{display:grid;gap:8px}
+.qc-intel-dropzone{position:relative;border:2px dashed var(--qc-border-control);border-radius:14px;padding:28px 20px;background:var(--qc-bg-surface);display:grid;justify-items:center;text-align:center;gap:6px;cursor:pointer;transition:border-color .15s ease,background-color .15s ease,box-shadow .15s ease}
+.qc-intel-dropzone:hover:not(.is-disabled),.qc-intel-dropzone.is-dragging{border-color:#ff6b35;background:rgba(255,107,53,.05);box-shadow:0 0 0 3px rgba(255,107,53,.12)}
+.qc-intel-dropzone.is-disabled{opacity:.6;cursor:not-allowed}
+.qc-intel-dropzone-input{display:none}
+.qc-intel-dropzone-icon{width:40px;height:40px;border-radius:999px;background:rgba(255,107,53,.12);color:#ea580c;display:inline-flex;align-items:center;justify-content:center;font-size:18px;font-weight:700}
+.qc-intel-dropzone-label{font-size:15px;color:var(--qc-text-primary)}
+.qc-intel-dropzone-hint{font-size:13px;color:var(--qc-text-secondary)}
+.qc-intel-dropzone-cta{margin-top:2px;font-size:12px;font-weight:600;color:#ea580c}
+.qc-intel-file-chips{display:flex;flex-wrap:wrap;gap:8px}
+.qc-intel-file-chip{display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:var(--qc-bg-surface);border:1px solid var(--qc-border-divider);font-size:13px}
+.qc-intel-file-chip button{border:0;background:transparent;color:var(--qc-text-secondary);cursor:pointer;font-weight:700;padding:0 4px}
+.qc-intel-file-chip button:hover{color:#dc2626}
+
+.qc-intel-loader-backdrop{position:fixed;inset:0;z-index:60;background:rgba(15,23,42,.3);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;padding:20px}
+.qc-intel-loader-card{width:100%;max-width:400px;background:var(--qc-bg-surface);border:1px solid var(--qc-border-divider);border-radius:16px;padding:22px;box-shadow:0 20px 50px rgba(15,23,42,.22);display:grid;gap:12px;justify-items:center;text-align:center}
+.qc-intel-spinner{width:34px;height:34px;border-radius:999px;border:3px solid rgba(255,107,53,.2);border-top-color:#ff6b35;animation:qc-intel-spin .8s linear infinite}
+.qc-intel-loader-copy{display:grid;gap:4px}
+.qc-intel-loader-copy strong{font-size:15px;color:var(--qc-text-primary)}
+.qc-intel-loader-copy p{font-size:13px;margin:0}
+.qc-intel-progress-track{width:100%;height:5px;border-radius:999px;background:var(--qc-bg-subtle);overflow:hidden}
+.qc-intel-progress-bar{width:45%;height:100%;border-radius:999px;background:linear-gradient(90deg,#ff6b35,#fb923c);animation:qc-intel-indeterminate 1.4s ease-in-out infinite}
+@keyframes qc-intel-spin{to{transform:rotate(360deg)}}
+@keyframes qc-intel-indeterminate{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}

@@ -1,11 +1,11 @@
 /** Browser rows are read-only views. Full workspaces and provider continuation
  * stay in the owned server record and are reloaded for every operation. */
 import type {State,Attempt} from './core';
-export type OwnerJobSummary={status:string;sourceCount:number;model?:{format:'dxf'|'ifc';sourceHash:string;basis?:string;faceCount:number}};
+export type OwnerJobSummary={status:string;sourceCount:number;archived?:boolean;model?:{format:'dxf'|'ifc';sourceHash:string;basis?:string;faceCount:number}};
 
 function summary(s:State):OwnerJobSummary{
  const m=s.structured,d=m?.document,a=s.estimatingAgent,processing=s.jobSources?.processing;
- return {status:processing?.status==='running'?'Preparation saved in progress':processing?.status==='paused'?'Preparation paused':processing?.status==='review'?'Prepared for review':a?.stage==='review'?'Prepared for review':m?.reviewedAt?'Model review recorded':d?.faces.length?'Model faces extracted':m?'Model uploaded':s.reviewedAt?'Review recorded':s.plan?'Plan ready':s.source?'Drawing uploaded':'Awaiting drawings',sourceCount:s.jobSources?.files.filter(f=>f.status==='ready'&&!f.excluded).length??Number(!!s.source)+Number(!!m),...(d?{model:{format:m!.source.format,sourceHash:d.sourceHash,basis:d.basis,faceCount:d.faces.length}}:{})};
+ return {status:s.archivedAt?'Archived':processing?.status==='running'?'Preparation saved in progress':processing?.status==='paused'?'Preparation paused':processing?.status==='review'?'Prepared for review':a?.stage==='review'?'Prepared for review':m?.reviewedAt?'Model review recorded':d?.faces.length?'Model faces extracted':m?'Model uploaded':s.reviewedAt?'Review recorded':s.plan?'Plan ready':s.source?'Drawing uploaded':'Awaiting drawings',sourceCount:s.jobSources?.files.filter(f=>f.status==='ready'&&!f.excluded).length??Number(!!s.source)+Number(!!m),...(s.archivedAt?{archived:true}:{}),...(d?{model:{format:m!.source.format,sourceHash:d.sourceHash,basis:d.basis,faceCount:d.faces.length}}:{})};
 }
 const publicAttempt=(attempt:Attempt,compact:boolean):Attempt=>{
  const {scan,receipt,...rest}=attempt;
@@ -17,6 +17,7 @@ function publicWorkspace(s:State,view:'current'|'source'|'list'):Record<string,u
  const next:Record<string,unknown>=compact?{
   title:s.title,scope:s.scope,source:s.source??null,plan:s.plan??null,policy:s.policy,waste:s.waste,
   attempts:view==='list'?[]:s.attempts.map(a=>publicAttempt(a,true)),calibration:null,reviewNote:'',reviewedAt:s.reviewedAt??null,
+  ...(s.archivedAt?{archivedAt:s.archivedAt}:{}),
   ...(s.structured?{structured:{source:s.structured.source,reviewedAt:s.structured.reviewedAt}}:{})
  }:{...s,attempts:s.attempts.map(a=>publicAttempt(a,false))};
  if(s.estimatingAgent&&view!=='list'){

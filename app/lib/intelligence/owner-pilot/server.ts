@@ -284,7 +284,47 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   const legacyLabels:Record<string,string>={covering:'Roof covering',ridge:'Ridge',hip:'Hip',valley:'Valley',barge:'Barge',gutter:'Gutter / spouting',underlay:'Underlay',fixings:'Fixings',labour:'Labour'};
   return {matches:body.requirements===true?matches:matches.filter(m=>legacyLabels[m.id]).map(m=>({...m,label:legacyLabels[m.id]})),vocabularyAvailable:metadata.available,proposalCostEnabled:process.env.QC_INTELLIGENCE_ROOF_COST_REVIEW_QUALIFIED==='true'&&scanRoutingQualified()};
  }
- if(action==='open'){const kind=body.kind==='pdf'?'pdf':body.kind==='png'?'png':null;if(!kind||!(kind==='pdf'?s.source&&s.source.kind!=='image':s.plan))throw Error('File unavailable');const b=await bytes(a,row,kind);if(digest(b)!==(kind==='pdf'?s.source!.hash:s.plan!.hash))throw Error('File changed');const {data,error}=await a.db.storage.from(bucket).createSignedUrl(path(a,row,kind),300);if(error||!data)throw Error('File unavailable');return {url:data.signedUrl};}
+ if(action==='open'){
+  const kind=body.kind==='pdf'?'pdf':body.kind==='png'?'png':null;
+  if(!kind||!(kind==='pdf'?s.source&&s.source.kind!=='image':s.plan))throw Error('File unavailable');
+  const {data,error}=await a.db.storage.from(bucket).createSignedUrl(path(a,row,kind),300);
+  if(error||!data)throw Error('File unavailable');
+  return {url:data.signedUrl};
+ }
+ if(action==='job-archive'){
+  if(row.id[14]==='8')throw Error('Reserved identity');
+  current(row,body.revision);
+  if(typeof body.archived!=='boolean')throw Error('Choose archive or restore');
+  return {job:await save(a,row,{...s,archivedAt:body.archived?new Date().toISOString():null})};
+ }
+ if(action==='job-delete'){
+  if(row.id[14]==='8')throw Error('Reserved identity');
+  if(body.confirmed!==true)throw Error('Confirm permanent deletion');
+  const ownerPaths=new Set<string>(),modelPaths=new Set<string>();
+  const prefix=`${a.company}/${a.user}/${row.id}`;
+  ownerPaths.add(`${prefix}/source.pdf`);
+  ownerPaths.add(`${prefix}/source.png`);
+  if(s.plan?.asset)ownerPaths.add(`${prefix}/${sourceStorageSegment(s)}${s.plan.asset}`);
+  for(const img of s.pageImages??[])ownerPaths.add(`${prefix}/${sourceStorageSegment(s)}${img.asset}`);
+  if(s.structured)modelPaths.add(modelPath(a,row,s.structured.source.format));
+  for(const file of s.jobSources?.files??[]){
+   const ref=fileStorage(a,row,file);
+   if(ref.bucket===bucket)ownerPaths.add(ref.path);
+   else modelPaths.add(ref.path);
+   const ws=file.workspace as State|undefined;
+   const filePrefix=`${prefix}/${file.legacy?'':`files/${file.id}/`}`;
+   if(ws?.plan?.asset)ownerPaths.add(`${filePrefix}${ws.plan.asset}`);
+   for(const img of ws?.pageImages??[])ownerPaths.add(`${filePrefix}${img.asset}`);
+  }
+  await Promise.all([
+   ownerPaths.size?a.db.storage.from(bucket).remove([...ownerPaths]).catch(()=>null):Promise.resolve(null),
+   modelPaths.size?a.db.storage.from(modelBucket).remove([...modelPaths]).catch(()=>null):Promise.resolve(null),
+  ]);
+  await a.db.from('intelligence_native_workspaces').delete().eq('job_id',row.id).eq('company_id',a.company);
+  const {error}=await a.db.from(jobs).delete().eq('id',row.id).eq('company_id',a.company).eq('user_id',a.user);
+  if(error)throw Error('Could not permanently delete job');
+  return {deletedJobId:row.id};
+ }
  const sourceOperation=typeof action==='string'&&action.startsWith('file-');
  if(sourceOperation){
   if(!agentEnabled())throw Error('Intelligence source intake is not enabled');

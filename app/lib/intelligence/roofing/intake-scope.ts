@@ -11,7 +11,7 @@ export const roofScopeGroups=[
  ['labour','Labour / installation',['labour']],
 ] as const;
 export type RoofScopeGroup=typeof roofScopeGroups[number][0];
-export const defaultRoofScope=roofScopeGroups.map(g=>g[0]);
+export const defaultRoofScope:RoofScopeGroup[]=['covering','underlay','fixings','flashings','drainage','labour'];
 const prefix='Requested roofing scope: ';
 const reviewNote='Review additional observed features separately; requested scope is not approval of quantities or products.';
 export function scopeText(groups:readonly RoofScopeGroup[],note:string){

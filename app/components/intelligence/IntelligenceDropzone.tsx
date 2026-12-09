@@ -5,21 +5,25 @@ interface IntelligenceDropzoneProps {
   label: string;
   hint: string;
   accept: string;
+  multiple?: boolean;
   disabled?: boolean;
-  onFile: (file: File) => void;
+  onFile?: (file: File) => void;
+  onFiles?: (files: File[]) => void;
   error?: string;
 }
 
 /**
- * Consistent drag-and-drop + click-to-upload dropzone matching the rest of
- * QuoteCore+ (FileUploader / AiUploadModal pattern).
+ * Clean v2 drag-and-drop + click-to-upload dropzone supporting single or
+ * multi-file plan intake.
  */
 export function IntelligenceDropzone({
   label,
   hint,
   accept,
+  multiple = false,
   disabled = false,
   onFile,
+  onFiles,
   error,
 }: IntelligenceDropzoneProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -38,14 +42,20 @@ export function IntelligenceDropzone({
     return allowedTokens.some((tok) => (tok.startsWith('.') ? name.endsWith(tok) : mime === tok));
   }
 
-  function handleSelected(file: File | undefined) {
-    if (!file || disabled) return;
-    if (!acceptsFile(file)) {
-      setLocalError(`Unsupported file type (${file.name}). Please choose: ${accept}`);
+  function handleSelectedList(list: FileList | null | undefined) {
+    if (!list || !list.length || disabled) return;
+    const files = Array.from(list);
+    const invalid = files.find((f) => !acceptsFile(f));
+    if (invalid) {
+      setLocalError(`Unsupported file (${invalid.name}). Supported: PDF, PNG, JPEG, DXF.`);
       return;
     }
     setLocalError('');
-    onFile(file);
+    if (onFiles) {
+      onFiles(multiple ? files : [files[0]]);
+    } else if (onFile) {
+      onFile(files[0]);
+    }
   }
 
   return (
@@ -78,26 +88,27 @@ export function IntelligenceDropzone({
           e.preventDefault();
           e.stopPropagation();
           setDragging(false);
-          handleSelected(e.dataTransfer.files?.[0]);
+          handleSelectedList(e.dataTransfer.files);
         }}
       >
         <input
           ref={inputRef}
           type="file"
           accept={accept}
+          multiple={multiple}
           disabled={disabled}
           className="qc-intel-dropzone-input"
           onChange={(e) => {
-            const f = e.target.files?.[0];
+            const files = e.target.files;
+            handleSelectedList(files);
             e.target.value = '';
-            handleSelected(f);
           }}
         />
         <span className="qc-intel-dropzone-icon" aria-hidden="true">
           ⬆
         </span>
         <strong className="qc-intel-dropzone-label">
-          {dragging ? 'Drop file to upload' : label}
+          {dragging ? 'Drop drawings to upload' : label}
         </strong>
         <span className="qc-intel-dropzone-hint">{hint}</span>
         <span className="qc-intel-dropzone-cta">Drag &amp; drop or click to browse</span>

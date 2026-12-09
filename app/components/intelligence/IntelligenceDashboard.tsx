@@ -3,69 +3,88 @@ import { useId, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { QcButton } from '../ui/v2/QcButton';
 import { QcIcon } from '../ui/v2/QcIcon';
+import { IntelligenceDropzone } from './IntelligenceDropzone';
+import { roofScopeGroups, type RoofScopeGroup } from '@/app/lib/intelligence/roofing/intake-scope';
 import type { State } from '@/app/lib/intelligence/owner-pilot/core';
+import type { OwnerJobSummary } from '@/app/lib/intelligence/owner-pilot/client-result';
 
 export type DashboardJobRow = {
   id: string;
   revision: number;
   state: State;
   updated_at: string;
+  summary?: OwnerJobSummary;
 };
 
-type FilterKey = 'all' | 'ready' | 'in_progress' | 'needs_drawing';
+type FilterKey = 'active' | 'ready' | 'in_progress' | 'archived';
 type SortKey = 'updated' | 'oldest' | 'name';
 
 function jobStage(job: DashboardJobRow): {
-  bucket: Exclude<FilterKey, 'all'>;
+  archived: boolean;
+  ready: boolean;
   label: string;
   tone: 'neutral' | 'success' | 'warning' | 'accent';
   detail: string;
 } {
   const s = job.state;
-  const hasCostReview =
-    !!s.roofCostReview &&
-    !s.roofCostReview.revokedAt &&
-    s.roofCostReview.jobRevision + 1 === job.revision;
-  const hasMeasurements = !!(
-    s.pdfEvidence?.selection ||
-    s.structured?.document?.faces.length ||
-    s.calibration
-  );
-  const hasDrawing = !!(s.source || s.structured);
+  const statusText = job.summary?.status ?? '';
+  const isArchived = !!(s.archivedAt || job.summary?.archived || statusText === 'Archived');
 
-  if (hasCostReview) {
+  if (isArchived) {
     return {
-      bucket: 'ready',
-      label: 'Ready for Job Space',
+      archived: true,
+      ready: false,
+      label: 'Archived',
+      tone: 'neutral',
+      detail: s.source?.name ?? 'Saved in archive',
+    };
+  }
+
+  const isPrepared =
+    statusText === 'Prepared for review' ||
+    statusText === 'Review recorded' ||
+    !!(
+      s.roofCostReview &&
+      !s.roofCostReview.revokedAt &&
+      s.roofCostReview.jobRevision + 1 === job.revision
+    );
+
+  if (isPrepared) {
+    return {
+      archived: false,
+      ready: true,
+      label: 'Ready to review',
       tone: 'success',
-      detail: 'Pricing reviewed — ready to open as a draft quote',
+      detail: s.source?.name ? `${s.source.name} · Measurements & pricing ready` : 'Measurements & pricing ready',
     };
   }
-  if (hasMeasurements) {
+
+  if (statusText === 'Preparation saved in progress' || statusText === 'Preparation paused') {
     return {
-      bucket: 'in_progress',
-      label: 'Measurements ready',
+      archived: false,
+      ready: false,
+      label: statusText === 'Preparation paused' ? 'Paused' : 'In progress',
       tone: 'accent',
-      detail: s.roofScopeHistory?.length
-        ? 'Scope reviewed — ready for pricing'
-        : 'Plan measured — ready for scope & pricing',
+      detail: s.source?.name ?? 'Click to resume preparation',
     };
   }
-  if (hasDrawing) {
+
+  if (s.source || s.structured || (job.summary?.sourceCount ?? 0) > 0) {
     return {
-      bucket: 'in_progress',
-      label: 'Drawing uploaded',
-      tone: 'warning',
-      detail: s.source?.name
-        ? `${s.source.name} — select roof plan`
-        : 'Model uploaded — inspect geometry',
+      archived: false,
+      ready: false,
+      label: 'In progress',
+      tone: 'accent',
+      detail: s.source?.name ?? `${job.summary?.sourceCount ?? 1} drawing(s) uploaded`,
     };
   }
+
   return {
-    bucket: 'needs_drawing',
-    label: 'Awaiting drawings',
-    tone: 'neutral',
-    detail: 'Upload a PDF plan or image to start extraction',
+    archived: false,
+    ready: false,
+    label: 'Needs drawings',
+    tone: 'warning',
+    detail: 'Open to upload roof plans',
   };
 }
 
@@ -85,68 +104,97 @@ interface Props {
   workspaceSlug: string;
   jobs: DashboardJobRow[];
   busy: boolean;
+  agentEnabled: boolean;
+  agentLive: boolean;
   newJobOpen: boolean;
   onToggleNewJob: (open: boolean) => void;
+  draftFiles: File[];
+  onAddFiles: (files: File[]) => void;
+  onRemoveFile: (index: number) => void;
   title: string;
   scope: string;
   onTitleChange: (v: string) => void;
   onScopeChange: (v: string) => void;
-  onCreateJob: () => void;
+  scopeGroups: RoofScopeGroup[];
+  onToggleScopeGroup: (group: RoofScopeGroup, checked: boolean) => void;
+  intakeMode: 'native' | 'agent';
+  onIntakeModeChange: (mode: 'native' | 'agent') => void;
+  intakeConsent: boolean;
+  onIntakeConsentChange: (checked: boolean) => void;
+  onSubmitNewJob: () => void;
   onOpenJob: (id: string) => void;
+  onArchiveJob: (job: DashboardJobRow, archived: boolean) => void;
+  onDeleteJob: (job: DashboardJobRow) => void;
   onRefresh: () => void;
-  onOpenKnowledge: () => void;
-  onOpenBip: () => void;
-  monthlyUsage?: { used: number; limit: number } | null;
 }
 
-/**
- * Job-Spaces-style Intelligence Dashboard covering all active Intelligence
- * jobs, summary stats, search/status filtering, and quick creation.
- */
 export function IntelligenceDashboard({
   workspaceSlug,
   jobs,
   busy,
+  agentEnabled,
+  agentLive,
   newJobOpen,
   onToggleNewJob,
+  draftFiles,
+  onAddFiles,
+  onRemoveFile,
   title,
   scope,
   onTitleChange,
   onScopeChange,
-  onCreateJob,
+  scopeGroups,
+  onToggleScopeGroup,
+  intakeMode,
+  onIntakeModeChange,
+  intakeConsent,
+  onIntakeConsentChange,
+  onSubmitNewJob,
   onOpenJob,
+  onArchiveJob,
+  onDeleteJob,
   onRefresh,
-  onOpenKnowledge,
-  onOpenBip,
-  monthlyUsage,
 }: Props) {
   const id = useId();
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<FilterKey>('all');
+  const [filter, setFilter] = useState<FilterKey>('active');
   const [sort, setSort] = useState<SortKey>('updated');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const counts = useMemo(() => {
+    let active = 0;
     let ready = 0;
     let inProgress = 0;
-    let needsDrawing = 0;
+    let archived = 0;
     for (const j of jobs) {
-      const b = jobStage(j).bucket;
-      if (b === 'ready') ready++;
-      else if (b === 'in_progress') inProgress++;
-      else needsDrawing++;
+      const st = jobStage(j);
+      if (st.archived) {
+        archived++;
+      } else {
+        active++;
+        if (st.ready) ready++;
+        else inProgress++;
+      }
     }
-    return { total: jobs.length, ready, inProgress, needsDrawing };
+    return { active, ready, inProgress, archived };
   }, [jobs]);
+
+  const showUploadBox = newJobOpen || counts.active === 0;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = jobs.filter((j) => {
-      const stage = jobStage(j);
-      if (filter !== 'all' && stage.bucket !== filter) return false;
+      const st = jobStage(j);
+      if (filter === 'archived') {
+        if (!st.archived) return false;
+      } else {
+        if (st.archived) return false;
+        if (filter === 'ready' && !st.ready) return false;
+        if (filter === 'in_progress' && st.ready) return false;
+      }
       if (!q) return true;
       return (
         j.state.title.toLowerCase().includes(q) ||
-        j.state.scope.toLowerCase().includes(q) ||
         (j.state.source?.name ?? '').toLowerCase().includes(q)
       );
     });
@@ -157,65 +205,20 @@ export function IntelligenceDashboard({
     });
   }, [jobs, search, filter, sort]);
 
+  const canSubmit =
+    !busy &&
+    draftFiles.length > 0 &&
+    scopeGroups.length > 0 &&
+    !(agentEnabled && agentLive && intakeMode === 'agent' && !intakeConsent);
+
   return (
     <section className="qc-intel-dashboard" aria-labelledby={`${id}-dash`}>
-      <div className="qc-intel-stats" aria-label="Intelligence summary">
-        <button
-          type="button"
-          className={`qc-intel-stat${filter === 'all' ? ' is-active' : ''}`}
-          onClick={() => setFilter('all')}
-        >
-          <span className="qc-intel-stat-label">All jobs</span>
-          <strong className="qc-intel-stat-value">{counts.total}</strong>
-        </button>
-        <button
-          type="button"
-          className={`qc-intel-stat${filter === 'ready' ? ' is-active' : ''}`}
-          onClick={() => setFilter('ready')}
-        >
-          <span className="qc-intel-stat-label">Ready for Job Space</span>
-          <strong className="qc-intel-stat-value" data-tone="success">
-            {counts.ready}
-          </strong>
-        </button>
-        <button
-          type="button"
-          className={`qc-intel-stat${filter === 'in_progress' ? ' is-active' : ''}`}
-          onClick={() => setFilter('in_progress')}
-        >
-          <span className="qc-intel-stat-label">In progress</span>
-          <strong className="qc-intel-stat-value" data-tone="accent">
-            {counts.inProgress}
-          </strong>
-        </button>
-        <button
-          type="button"
-          className={`qc-intel-stat${filter === 'needs_drawing' ? ' is-active' : ''}`}
-          onClick={() => setFilter('needs_drawing')}
-        >
-          <span className="qc-intel-stat-label">Awaiting drawings</span>
-          <strong className="qc-intel-stat-value">{counts.needsDrawing}</strong>
-        </button>
-      </div>
-
+      {/* Step 1: Clean Drag-and-Drop Upload Front Door */}
       <div className="qc-owner-card">
-        <div className="qc-owner-line">
+        <div className="qc-owner-line" style={{ borderBottom: showUploadBox ? undefined : 0, paddingBottom: showUploadBox ? undefined : 0 }}>
           <div>
-            <h2 id={`${id}-dash`}>
-              Intelligence jobs{' '}
-              {monthlyUsage && monthlyUsage.limit > 0 && (
-                <span
-                  className="qc-intel-pill"
-                  data-tone={monthlyUsage.used >= monthlyUsage.limit ? 'warning' : 'accent'}
-                  style={{ verticalAlign: 'middle', marginLeft: 6 }}
-                >
-                  {monthlyUsage.used} / {monthlyUsage.limit} jobs this month
-                </span>
-              )}
-            </h2>
-            <p>
-              Upload plans, confirm measurements &amp; pricing, then open directly in Job Space.
-            </p>
+            <h2 id={`${id}-dash`}>Upload roof plans</h2>
+            <p>Drop a PDF or drawing file to measure, price, and prepare your quote automatically.</p>
           </div>
           <div className="qc-owner-actions">
             <Link
@@ -227,144 +230,279 @@ export function IntelligenceDashboard({
               <QcIcon name="folder" />
               Job Spaces
             </Link>
-            <QcButton disabled={busy} onClick={onRefresh}>
-              Refresh
-            </QcButton>
-            <QcButton variant="primary" disabled={busy} onClick={() => onToggleNewJob(!newJobOpen)}>
-              {newJobOpen ? 'Cancel' : '+ New Intelligence job'}
-            </QcButton>
-          </div>
-        </div>
-
-        {newJobOpen && (
-          <form
-            className="qc-intel-new-job"
-            onSubmit={(e) => {
-              e.preventDefault();
-              onCreateJob();
-            }}
-          >
-            <h3>Start a new Intelligence job</h3>
-            <label>
-              Job name / address
-              <input
-                required
-                maxLength={120}
-                className="qc-owner-input"
-                value={title}
-                onChange={(e) => onTitleChange(e.target.value)}
-                placeholder="e.g. Lot 7 — 42 Ocean View Rd"
-              />
-            </label>
-            <label>
-              What should Intelligence measure and price?
-              <textarea
-                required
-                maxLength={4000}
-                className="qc-owner-input"
-                rows={2}
-                value={scope}
-                onChange={(e) => onScopeChange(e.target.value)}
-              />
-            </label>
-            <div className="qc-owner-actions">
-              <QcButton type="submit" variant="primary" disabled={busy || !title.trim()}>
-                Create &amp; upload drawings
-              </QcButton>
-              <QcButton type="button" disabled={busy} onClick={() => onToggleNewJob(false)}>
-                Cancel
-              </QcButton>
-            </div>
-          </form>
-        )}
-
-        <div className="qc-intel-toolbar">
-          <input
-            type="search"
-            className="qc-owner-input qc-intel-search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by job name, scope, or drawing filename…"
-            aria-label="Search Intelligence jobs"
-          />
-          <select
-            className="qc-owner-input qc-intel-sort"
-            value={sort}
-            onChange={(e) => setSort(e.target.value as SortKey)}
-            aria-label="Sort jobs"
-          >
-            <option value="updated">Recently updated</option>
-            <option value="oldest">Oldest first</option>
-            <option value="name">Job name (A–Z)</option>
-          </select>
-        </div>
-
-        {filtered.length === 0 ? (
-          <div className="qc-intel-empty">
-            <strong>{jobs.length === 0 ? 'No Intelligence jobs yet' : 'No matching jobs'}</strong>
-            <p>
-              {jobs.length === 0
-                ? 'Start a job and drag in your PDF drawings to extract roof measurements and pricing.'
-                : 'Try clearing your search or choosing a different status filter.'}
-            </p>
-            {jobs.length === 0 ? (
-              <QcButton variant="primary" disabled={busy} onClick={() => onToggleNewJob(true)}>
-                + New Intelligence job
-              </QcButton>
-            ) : (
+            {counts.active > 0 && (
               <QcButton
-                onClick={() => {
-                  setSearch('');
-                  setFilter('all');
-                }}
+                variant={showUploadBox ? 'ghost' : 'primary'}
+                disabled={busy}
+                onClick={() => onToggleNewJob(!showUploadBox)}
               >
-                Clear filters
+                {showUploadBox ? 'Hide upload' : '+ New job'}
               </QcButton>
             )}
           </div>
-        ) : (
-          <ul className="qc-intel-job-list" aria-label="Intelligence jobs">
-            {filtered.map((j) => {
-              const stage = jobStage(j);
-              return (
-                <li key={j.id}>
-                  <button
-                    type="button"
-                    className="qc-intel-job-row"
+        </div>
+
+        {showUploadBox && (
+          <form
+            className="qc-owner-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (canSubmit) onSubmitNewJob();
+            }}
+          >
+            <IntelligenceDropzone
+              label="Drop your roof plans or drawings here"
+              hint="PDF building consent sets, roof plans, PNG/JPEG images, or DXF files"
+              accept={
+                agentEnabled
+                  ? '.pdf,.png,.jpg,.jpeg,.dxf,.ifc,.txt,.csv,.docx,.xlsx'
+                  : 'application/pdf,.pdf,image/png,image/jpeg,.png,.jpg,.jpeg'
+              }
+              multiple={agentEnabled}
+              disabled={busy}
+              onFiles={onAddFiles}
+            />
+
+            {draftFiles.length > 0 && (
+              <div className="qc-intel-file-chips" aria-label="Selected files">
+                {draftFiles.map((f, i) => (
+                  <span className="qc-intel-file-chip" key={`${i}:${f.name}`}>
+                    <strong>{f.name}</strong>
+                    <small>({(f.size / 1048576).toFixed(1)} MB)</small>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Remove ${f.name}`}
+                      onClick={() => onRemoveFile(i)}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <details>
+              <summary>Optional: job name, scope &amp; AI options</summary>
+              <div className="qc-owner-form" style={{ marginTop: 10 }}>
+                <label>
+                  Job name (defaults to file name)
+                  <input
+                    maxLength={120}
+                    className="qc-owner-input"
                     disabled={busy}
-                    onClick={() => onOpenJob(j.id)}
-                  >
-                    <div className="qc-intel-job-main">
-                      <strong>{j.state.title}</strong>
-                      <span>{stage.detail}</span>
-                    </div>
-                    <span className="qc-intel-pill" data-tone={stage.tone}>
-                      {stage.label}
-                    </span>
-                    <span className="qc-intel-job-time">{relativeTime(j.updated_at)}</span>
-                    <span className="qc-intel-chevron" aria-hidden="true">
-                      →
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                    value={title}
+                    onChange={(e) => onTitleChange(e.target.value)}
+                    placeholder="e.g. Lot 7 Eccles Green"
+                  />
+                </label>
+                <label>
+                  Extra notes for this job
+                  <textarea
+                    maxLength={3000}
+                    className="qc-owner-input"
+                    rows={2}
+                    disabled={busy}
+                    value={scope}
+                    onChange={(e) => onScopeChange(e.target.value)}
+                    placeholder="Optional — e.g. exclude garage or use Colorsteel Endura 0.40mm"
+                  />
+                </label>
+                <fieldset>
+                  <legend style={{ fontSize: 13, marginBottom: 4 }}>Work to include</legend>
+                  <div className="qc-owner-scope">
+                    {roofScopeGroups.map(([gid, label]) => (
+                      <label
+                        key={gid}
+                        className="qc-owner-scope-choice"
+                        data-selected={scopeGroups.includes(gid)}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={scopeGroups.includes(gid)}
+                          disabled={busy}
+                          onChange={(e) => onToggleScopeGroup(gid, e.target.checked)}
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+                {agentEnabled && agentLive && (
+                  <div className="qc-owner-form">
+                    <label className="qc-owner-check">
+                      <input
+                        type="checkbox"
+                        checked={intakeMode === 'agent' && intakeConsent}
+                        disabled={busy}
+                        onChange={(e) => {
+                          onIntakeModeChange(e.target.checked ? 'agent' : 'native');
+                          onIntakeConsentChange(e.target.checked);
+                        }}
+                      />
+                      <span>
+                        Also allow AI image scan fallback if the PDF has no vector roof lines
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            </details>
+
+            {draftFiles.length > 0 && (
+              <div className="qc-owner-actions">
+                <QcButton type="submit" variant="primary" disabled={!canSubmit}>
+                  Upload &amp; prepare estimate →
+                </QcButton>
+              </div>
+            )}
+          </form>
         )}
       </div>
 
-      <div className="qc-intel-quick-links">
-        <button type="button" className="qc-intel-quick-card" onClick={onOpenBip}>
-          <strong>Business Intelligence Profile (BIP)</strong>
-          <span>
-            Upload past quotes &amp; supplier price sheets so Intelligence learns how you price.
-          </span>
-        </button>
-        <button type="button" className="qc-intel-quick-card" onClick={onOpenKnowledge}>
-          <strong>Teach Intelligence</strong>
-          <span>Add company quoting rules and roofing preferences for future jobs.</span>
-        </button>
-      </div>
+      {/* Saved Jobs Dashboard */}
+      {jobs.length > 0 && (
+        <>
+          <div className="qc-intel-stats" aria-label="Job filters">
+            <button
+              type="button"
+              className={`qc-intel-stat${filter === 'active' ? ' is-active' : ''}`}
+              onClick={() => setFilter('active')}
+            >
+              <span className="qc-intel-stat-label">Active jobs</span>
+              <strong className="qc-intel-stat-value">{counts.active}</strong>
+            </button>
+            <button
+              type="button"
+              className={`qc-intel-stat${filter === 'ready' ? ' is-active' : ''}`}
+              onClick={() => setFilter('ready')}
+            >
+              <span className="qc-intel-stat-label">Ready to review</span>
+              <strong className="qc-intel-stat-value" data-tone="success">
+                {counts.ready}
+              </strong>
+            </button>
+            <button
+              type="button"
+              className={`qc-intel-stat${filter === 'in_progress' ? ' is-active' : ''}`}
+              onClick={() => setFilter('in_progress')}
+            >
+              <span className="qc-intel-stat-label">In progress</span>
+              <strong className="qc-intel-stat-value" data-tone="accent">
+                {counts.inProgress}
+              </strong>
+            </button>
+            <button
+              type="button"
+              className={`qc-intel-stat${filter === 'archived' ? ' is-active' : ''}`}
+              onClick={() => setFilter('archived')}
+            >
+              <span className="qc-intel-stat-label">Archived</span>
+              <strong className="qc-intel-stat-value">{counts.archived}</strong>
+            </button>
+          </div>
+
+          <div className="qc-owner-card">
+            <div className="qc-intel-toolbar">
+              <input
+                type="search"
+                className="qc-owner-input qc-intel-search"
+                placeholder="Search jobs…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                aria-label="Search jobs"
+              />
+              <select
+                className="qc-owner-input qc-intel-sort"
+                value={sort}
+                onChange={(e) => setSort(e.target.value as SortKey)}
+                aria-label="Sort jobs"
+              >
+                <option value="updated">Recently updated</option>
+                <option value="oldest">Oldest first</option>
+                <option value="name">Name (A–Z)</option>
+              </select>
+              <QcButton disabled={busy} onClick={onRefresh}>
+                Refresh
+              </QcButton>
+            </div>
+
+            {filtered.length === 0 ? (
+              <div className="qc-intel-empty">
+                <p>No jobs match this view.</p>
+              </div>
+            ) : (
+              <ul className="qc-intel-job-list" aria-label="Saved Intelligence jobs">
+                {filtered.map((j) => {
+                  const st = jobStage(j);
+                  const confirming = confirmDeleteId === j.id;
+                  return (
+                    <li key={j.id} className="qc-intel-job-item">
+                      <button
+                        type="button"
+                        className="qc-intel-job-open"
+                        disabled={busy}
+                        onClick={() => onOpenJob(j.id)}
+                      >
+                        <strong>{j.state.title}</strong>
+                        <span>{st.detail}</span>
+                      </button>
+                      <div className="qc-intel-job-meta">
+                        <span className="qc-intel-pill" data-tone={st.tone}>
+                          {st.label}
+                        </span>
+                        <span className="qc-intel-job-time">{relativeTime(j.updated_at)}</span>
+                        {confirming ? (
+                          <>
+                            <QcButton
+                              size="sm"
+                              variant="primary"
+                              disabled={busy}
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                onDeleteJob(j);
+                              }}
+                            >
+                              Confirm delete
+                            </QcButton>
+                            <QcButton
+                              size="sm"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => setConfirmDeleteId(null)}
+                            >
+                              Cancel
+                            </QcButton>
+                          </>
+                        ) : (
+                          <>
+                            <QcButton
+                              size="sm"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => onArchiveJob(j, !st.archived)}
+                            >
+                              {st.archived ? 'Restore' : 'Archive'}
+                            </QcButton>
+                            <QcButton
+                              size="sm"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => setConfirmDeleteId(j.id)}
+                            >
+                              Delete
+                            </QcButton>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </>
+      )}
     </section>
   );
 }
