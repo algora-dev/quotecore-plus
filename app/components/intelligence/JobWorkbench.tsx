@@ -32,8 +32,8 @@ export type JobWorkbenchProps={
  review:ReviewTaskPacket|null;candidate:CanonicalRoof|null;preview?:CostPreview;reviewed?:boolean;handoffEnabled?:boolean;focusAction?:string;
  command:(action:string,fields?:Record<string,unknown>)=>Promise<unknown>;
  prepare:(mode:'native'|'agent',consent:boolean)=>void;resume:()=>void;pause?:()=>void;openSource:()=>Promise<string>;openPlan:()=>Promise<string>;
- nativeDraft?:ReactNode;initialReviewStage?:ReviewStage;openWorkspace?:(jobName?:string)=>void;completeQuotation?:(fingerprint:string,jobName?:string)=>void;
- onReviewAction:(request:ReviewTaskActionRequest)=>void;advanced:()=>void;reviewEstimate:()=>void;confirmReview:(fingerprint:string)=>void;handoff:()=>void;
+ nativeDraft?:ReactNode;initialReviewStage?:ReviewStage;openWorkspace?:(jobName?:string)=>void;openTakeoff?:(jobName?:string)=>void;completeQuotation?:(fingerprint:string,jobName?:string)=>void;
+ onReviewAction:(request:ReviewTaskActionRequest)=>void;onReviewBatch?:(packetFingerprint:string,items:{taskId:string;actionId:string}[])=>void;advanced:()=>void;reviewEstimate:()=>void;confirmReview:(fingerprint:string)=>void;handoff:()=>void;
 };
 const fmt=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:3});
 const money=(n:number,currency:string)=>`${currency} ${n.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}`;
@@ -182,7 +182,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
    <QcButton size="sm" variant="ghost" disabled={locked} onClick={()=>{chooseStage('materials');setMaterialsTab('list');void openPicker('covering');}}>{coveringLine?'Change covering':'Match covering'}</QcButton>
   </div>}
 
-  <JobReadiness readiness={readiness} packet={packet} expanded={stage==='overview'} busy={locked} onOverview={()=>chooseStage('calibration')} onReview={reviewAction} openWorkspace={props.openWorkspace?()=>props.openWorkspace!(jobName.trim()||suggestedName):undefined}/>
+  <JobReadiness readiness={readiness} packet={packet} expanded={stage==='overview'} busy={locked} onOverview={()=>chooseStage('calibration')} onReview={reviewAction} onReviewBatch={props.onReviewBatch} openWorkspace={props.openWorkspace?()=>props.openWorkspace!(jobName.trim()||suggestedName):undefined}/>
 
   {(error||props.actionError||props.busyMessage||props.nativeDestination)&&<div ref={feedbackSection} tabIndex={-1} className="qc-owner-action-feedback">{(error||props.actionError)&&<p role="alert" className="qc-owner-warning">{error||props.actionError}</p>}{props.busyMessage&&<p role="status" aria-live="polite" className="qc-owner-progress">{props.busyMessage}</p>}{props.nativeDestination&&<p role="status">Your Job Space is ready. <a href={props.nativeDestination.href} className="underline font-semibold">{props.nativeDestination.label} →</a></p>}</div>}
 
@@ -222,7 +222,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
   </div>}
 
   {/* Tab 2 (Measurements 2D Plan) & Tab 3 (3D Roof) — kept mounted when candidate exists to preserve camera/selection */}
-  {!focus&&(activeHubTab==='plan'||activeHubTab==='model')&&<div ref={reviewSection} tabIndex={-1}><UnifiedRoofReview state={s} busy={locked} sourceIdentity={set?.activeId??hash??undefined} openSource={props.openSource} openPlan={props.openPlan} sharedPreview={sharedPreview} reviewMode={activeHubTab==='model'?'3d':'plan'} focusSelection={selection} onSelect={setSelection} focusRequest={focusRequest} onEdit={()=>navigate('edit_geometry')}/></div>}
+  {!focus&&(activeHubTab==='plan'||activeHubTab==='model')&&<div ref={reviewSection} tabIndex={-1}><UnifiedRoofReview state={s} busy={locked} sourceIdentity={set?.activeId??hash??undefined} openSource={props.openSource} openPlan={props.openPlan} sharedPreview={sharedPreview} reviewMode={activeHubTab==='model'?'3d':'plan'} focusSelection={selection} onSelect={setSelection} focusRequest={focusRequest} takeoffHref={linked?.takeoffHref} onOpenTakeoff={props.openTakeoff?()=>props.openTakeoff!(jobName.trim()||suggestedName):undefined} onEdit={()=>navigate('edit_geometry')}/></div>}
 
   {/* Tab 4: Materials Hub (Materials List | Cut List | Offcuts Map) */}
   {activeHubTab==='materials'&&!focus&&<div ref={estimateSection} tabIndex={-1} className="qc-owner-form">
@@ -302,11 +302,13 @@ export function JobWorkbench(props:JobWorkbenchProps){
     {linked?<>
      <div className="qc-owner-head" style={{alignItems:'center'}}>
       <div>
-       <h3>Linked to Job Space</h3>
-       <p>This job has been saved into QuoteCore+ Job Space{linked.jobName?` as “${linked.jobName}”`:''}. Later edits here will not overwrite your Job Space.</p>
+       <h3>{linked.componentCount===0?'Job Space created — items not transferred yet':'Linked to Job Space'}</h3>
+       <p>{linked.componentCount===0?'An earlier transfer did not finish importing your measurements into this Job Space. Click below to finish importing all priced and measured items now.':`This job has been saved into QuoteCore+ Job Space${linked.jobName?` as “${linked.jobName}”`:''}. Later edits here will not overwrite your Job Space.`}</p>
       </div>
       <div className="qc-owner-actions">
-       <a href={linked.href} className="qc-button" data-qc-component="C02" data-qc-variant="primary" data-qc-size="md">Open linked Job Space →</a>
+       {linked.componentCount===0&&props.completeQuotation&&canTransferMeasured&&<QcButton variant="primary" disabled={locked||(canCompletePriced&&!props.handoffEnabled)} onClick={handlePrimaryTransfer}>{canCompletePriced&&!readyFingerprint?'Prepare & Finish Transfer →':'Finish Transfer to Job Space →'}</QcButton>}
+       <a href={linked.href} className="qc-button" data-qc-component="C02" data-qc-variant={linked.componentCount===0?'ghost':'primary'} data-qc-size="md">Open linked Job Space →</a>
+       {linked.takeoffHref&&<a href={linked.takeoffHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Digital Takeoff</a>}
        <a href={linked.customerHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Customer quote</a>
       </div>
      </div>

@@ -6,8 +6,8 @@ import {classifyOutlineCorners} from '../../takeoff/cornerCount';
 import type {RoofReviewEdge,RoofReviewView} from './roof-review-view';
 import type {XY} from './pdf-evidence';
 
-export type PerimeterPointKind='external-corner'|'internal-corner'|'gable-apex';
-export type PerimeterSystem='fascia'|'spouting'|'barge';
+export type PerimeterPointKind='external-corner'|'internal-corner'|'gable-apex'|'downpipe';
+export type PerimeterSystem='fascia'|'spouting'|'barge'|'drainage';
 
 export type PerimeterPointFeature={
  id:string;
@@ -94,6 +94,7 @@ function estimateVertex3d(view:RoofReviewView,pt:XY):[number,number,number]|unde
  for(const group of view.groups){
   const doc=group.document;
   if(!doc||!doc.faces.length)continue;
+  // Pass 1: exact vertex-index match when 2D and 3D face rings share vertex count
   for(const face3d of doc.faces){
    const face2d=view.faces.find(f=>f.id===face3d.id);
    if(!face2d||face2d.ring.length!==face3d.outer.length)continue;
@@ -101,6 +102,32 @@ function estimateVertex3d(view:RoofReviewView,pt:XY):[number,number,number]|unde
    const tol=Math.max(1e-3,span2d*1e-4);
    for(let i=0;i<face2d.ring.length;i++){
     if(pointDist(face2d.ring[i],pt)<=tol)return [face3d.outer[i][0],face3d.outer[i][1],face3d.outer[i][2]];
+   }
+  }
+  // Pass 2: bounding-box affine projection fallback when 2D & 3D rings differ in vertex order/count
+  const pts2d:XY[]=[],pts3d:[number,number,number][]=[];
+  for(const face3d of doc.faces){
+   const face2d=view.faces.find(f=>f.id===face3d.id);
+   if(!face2d)continue;
+   pts2d.push(...face2d.ring);
+   for(const v of face3d.outer)pts3d.push([v[0],v[1],v[2]]);
+  }
+  if(pts2d.length>=3&&pts3d.length>=3){
+   const minX2=Math.min(...pts2d.map(p=>p[0])),maxX2=Math.max(...pts2d.map(p=>p[0]));
+   const minY2=Math.min(...pts2d.map(p=>p[1])),maxY2=Math.max(...pts2d.map(p=>p[1]));
+   const minX3=Math.min(...pts3d.map(p=>p[0])),maxX3=Math.max(...pts3d.map(p=>p[0]));
+   const minY3=Math.min(...pts3d.map(p=>p[1])),maxY3=Math.max(...pts3d.map(p=>p[1]));
+   const w2=maxX2-minX2,h2=maxY2-minY2,w3=maxX3-minX3,h3=maxY3-minY3;
+   if(w2>1e-6&&h2>1e-6&&w3>1e-6&&h3>1e-6){
+    const tx=minX3+((pt[0]-minX2)/w2)*w3;
+    const ty=minY3+((pt[1]-minY2)/h2)*h3;
+    let best:[number,number,number]|undefined,bestD=Infinity;
+    for(const v of pts3d){
+     const d=Math.hypot(v[0]-tx,v[1]-ty);
+     if(d<bestD){bestD=d;best=v;}
+    }
+    const maxSnap=Math.max(w3,h3)*0.05;
+    if(best&&bestD<=maxSnap)return best;
    }
   }
  }

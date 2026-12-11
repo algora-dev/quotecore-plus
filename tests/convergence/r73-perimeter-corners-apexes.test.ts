@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {derivePerimeterFeatures} from '../../app/lib/intelligence/structured-geometry/roof-perimeter-features';
+import {extractRoofSpecialFeatures} from '../../app/lib/intelligence/structured-geometry/roof-special-features';
+import {initialState} from '../../app/lib/intelligence/owner-pilot/core';
 import type {RoofReviewView} from '../../app/lib/intelligence/structured-geometry/roof-review-view';
 import type {GeometryDocument} from '../../app/lib/intelligence/structured-geometry/core';
 
@@ -148,4 +150,49 @@ test('scale changes alter lineal lengths without changing topology-derived corne
  assert.equal(a.externalCorners.length,b.externalCorners.length);
  assert.equal(a.internalCorners.length,b.internalCorners.length);
  assert.equal(b.fasciaLengthM,a.fasciaLengthM!*2.5);
+});
+
+test('extractRoofSpecialFeatures parses downpipe diameter, catchment limit, min downpipes, and special features',()=>{
+ const hash='a'.repeat(64);
+ const view=makeView({
+  sourceHash:hash,
+  faces:[
+   {id:'f1',label:'F1',ring:[[0,0],[10,0],[10,10],[0,10]],holes:[],labelPoint:[5,5],sourceRefs:[],projected:100,gross:110,pitch:25,groups:['g1'],issues:[]},
+   {id:'f2',label:'F2',ring:[[10,0],[18,0],[18,10],[10,10]],holes:[],labelPoint:[14,5],sourceRefs:[],projected:80,gross:88,pitch:25,groups:['g1'],issues:[]},
+  ],
+  edges:[
+   {id:'e1',label:'E1',a:[0,0],b:[10,0],faces:['f1'],kind:'eave-candidate',projected:10,physical:10,observedPhysical:10,sourceRefs:[],issues:[]},
+   {id:'e2',label:'E2',a:[10,0],b:[18,0],faces:['f2'],kind:'eave-candidate',projected:8,physical:8,observedPhysical:8,sourceRefs:[],issues:[]},
+  ],
+ });
+ const state={
+  ...initialState('Test Roof','Roofing'),
+  dossier:{
+   schemaVersion:1 as const,
+   sourceHash:hash,
+   pageCount:14,
+   truncated:false,
+   engine:'test',
+   pages:[
+    {page:1,drawingIndex:true,status:'text' as const,roles:['components' as const],hits:[{kind:'components' as const,line:1,excerpt:'Dormer detail in index',degrees:[]}]},
+    {page:14,status:'text' as const,roles:['roof-plan' as const],hits:[
+     {kind:'components' as const,line:1,excerpt:'Selected 80mm Dia. Colorsteel Downpipes with 85m² max catchment area for roof pitch',degrees:[]},
+     {kind:'components' as const,line:2,excerpt:'Provide 2x Velux skylight flashings and chimney saddle apron',degrees:[]},
+     {kind:'components' as const,line:3,excerpt:'Front gablet / dutch gable over entry porch',degrees:[]},
+    ]},
+   ],
+  },
+ };
+ const perim=derivePerimeterFeatures(view);
+ const out=extractRoofSpecialFeatures(state,view,perim);
+ assert.equal(out.drainage.downpipeDiameterMm,80);
+ assert.equal(out.drainage.maxCatchmentPerDownpipeM2,85);
+ assert.equal(out.drainage.roofPlanAreaM2,180);
+ assert.equal(out.drainage.minRequiredDownpipes,3);
+ assert.equal(out.drainage.spoutingRuns.length,2);
+ // Drawing index hits are excluded; real page 14 features are captured
+ assert.equal(out.features.some(f=>f.category==='dormer'),false);
+ assert.equal(out.features.some(f=>f.category==='skylight'),true);
+ assert.equal(out.features.some(f=>f.category==='chimney'),true);
+ assert.equal(out.features.some(f=>f.category==='dutch-gable'),true);
 });

@@ -30,7 +30,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
  const bound=component&&saved?.componentId===component.componentId&&saved.componentRevision===component.componentRevision?saved:undefined;
  const knownWidth=component?.sheetProfile?.coverMm;
  const initial=bound??stockPreset;
- const fields=(stock?:AgentStockProfile)=>({coverMm:String(stock?.profile.coverMm??knownWidth??760),maxLengthMm:String(stock?.profile.maxLengthMm??12000),lengthIncrementMm:String(stock?.profile.lengthIncrementMm??1),leftLapMm:String(stock?.profile.leftLapMm??0),rightLapMm:String(stock?.profile.rightLapMm??0),endAllowanceMm:String(stock?.profile.endAllowanceMm??0),cutGapMm:String(stock?.profile.cutGapMm??5)});
+ const fields=(stock?:AgentStockProfile)=>({coverMm:String(stock?.profile.coverMm??knownWidth??760),maxLengthMm:String(stock?.profile.maxLengthMm??25000),lengthIncrementMm:String(stock?.profile.lengthIncrementMm??50),leftLapMm:String(stock?.profile.leftLapMm??0),rightLapMm:String(stock?.profile.rightLapMm??0),endAllowanceMm:String(stock?.profile.endAllowanceMm??0),cutGapMm:String(stock?.profile.cutGapMm??5)});
  const [values,setValues]=useState(()=>fields(initial)),[reuse,setReuse]=useState(initial?.profile.allowEndForEnd??true),[rememberForProduct,setRememberForProduct]=useState(false),[stockMode,setStockMode]=useState<AgentMaterialSettings['stockMode']>(initial?.stockMode??'bank-first'),[straightMode,setStraightMode]=useState<'longest'|'exact'>(()=>lengthMode(initial)),[profileStatus,setProfileStatus]=useState(''),[savingProfile,setSavingProfile]=useState(false);
  const [previewPlan,setPreviewPlan]=useState<State['agentMaterialPlan']|undefined>(undefined),[previewBusy,setPreviewBusy]=useState(false);
  const edited=useRef(false),touch=()=>{edited.current=true;setProfileStatus('');};
@@ -46,7 +46,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
   if(savedVisible?.status==='prepared'||!loadPreviewRef.current||!sourceHash)return;
   let cancelled=false;
   setPreviewBusy(true);
-  void loadPreviewRef.current(previewCover,12000).then(res=>{if(!cancelled)setPreviewPlan(res);}).finally(()=>{if(!cancelled)setPreviewBusy(false);});
+  void loadPreviewRef.current(previewCover,25000).then(res=>{if(!cancelled)setPreviewPlan(res);}).finally(()=>{if(!cancelled)setPreviewBusy(false);});
   return()=>{cancelled=true;};
  },[savedVisible?.status,sourceHash,previewCover,component?.componentId,component?.componentRevision]);
  const visible=savedVisible??(previewPlan?.sourceHash===sourceHash?previewPlan:undefined);
@@ -107,9 +107,9 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
  const systemBadge=bound?`${bound.stockMode==='bank-first'?'Shared cutting stock (bank-first)':'Individual lanes (per-lane)'} · End-for-end reuse: ${bound.profile.allowEndForEnd?'On':'Off'} · Straight runs: ${lengthMode(bound)==='longest'?'Longest':'Exact'} · Cover ${bound.profile.coverMm} mm · Max ${bound.profile.maxLengthMm.toLocaleString()} mm`:null;
 
  const settingsForm=component?(
-  <details open={!purchase} className="qc-owner-card" style={{padding:16}}>
-   <summary>{purchase&&!isPreviewOnly?'Change product & offcut rules':'Confirm or adjust supplier sheet rules'}</summary>
-   <p style={{margin:'6px 0 0'}}>Default long-run sheet settings are pre-filled for <strong>{component.name}</strong> ({values.coverMm} mm cover · {Number(values.maxLengthMm).toLocaleString()} mm max). Adjust if your supplier has different limits, then apply to lock into quote pricing.</p>
+  <details open={false} className="qc-owner-card" style={{padding:16}}>
+   <summary>{purchase&&!isPreviewOnly?'Adjust sheet & offcut rules':'Adjust sheet & offcut rules (defaults: 25 m max · 50 mm rounding)'}</summary>
+   <p style={{margin:'6px 0 0'}}>Automatically using <strong>{component.name}</strong> ({values.coverMm} mm cover · {Number(values.maxLengthMm).toLocaleString()} mm max · {values.lengthIncrementMm} mm rounding). Only change these if your rollformer has different limits.</p>
    {stockPreset&&!bound&&<p style={{margin:'4px 0 0'}}>Pre-filled from your saved company rules for this product.</p>}
    <div className="qc-owner-grid">
     <label>{labels.coverMm}<input className="qc-owner-input" type="number" min="100" max="3000" step="any" value={values.coverMm} disabled={busy} onChange={e=>{setValues(v=>({...v,coverMm:e.target.value}));touch();}}/></label>
@@ -141,7 +141,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    <div className="qc-owner-line" style={{alignItems:'center'}}>
     <div>
      <h3 style={{margin:0}}>{viewMode==='offcuts'?'Installer offcuts map':viewMode==='cutlist'?'Sheet cut list':'Sheet layout & offcuts'}</h3>
-     <p style={{margin:'4px 0 0'}}><strong>{component?.name??'Default Long Run (760 mm cover)'}</strong>{systemBadge?` · ${systemBadge}`:isPreviewOnly?` · Default long-run preview (${previewCover} mm cover · 12,000 mm max · bank-first)`:knownWidth?` · ${knownWidth} mm effective cover`:''}</p>
+     <p style={{margin:'4px 0 0'}}><strong>{component?.name??'Default Long Run (760 mm cover)'}</strong>{systemBadge?` · ${systemBadge}`:isPreviewOnly?` · Default long-run (${previewCover} mm cover · 25,000 mm max · 50 mm rounding · bank-first)`:knownWidth?` · ${knownWidth} mm effective cover`:''}</p>
     </div>
     {purchase&&<span className="qc-intel-pill" data-tone={isPreviewOnly?'accent':'success'}>{purchase.newSheets} sheets · {fmt(purchase.purchasedLinealM)} lm{isPreviewOnly?' (preview)':''}</span>}
    </div>
@@ -149,7 +149,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    {previewBusy&&!purchase&&<p role="status" style={{margin:0,fontSize:13}}>Calculating default long-run sheet layout &amp; offcuts…</p>}
    {isPreviewOnly&&purchase&&<div className="qc-intel-spec-banner">
     <div>
-     <strong style={{fontSize:13}}>Default long-run sheet preview ({previewCover} mm cover · 12,000 mm max · shared offcut bank)</strong>
+     <strong style={{fontSize:13}}>Default long-run cut list ({previewCover} mm cover · 25 m max · 50 mm rounding)</strong>
      <p style={{margin:'2px 0 0',fontSize:12,color:'var(--qc-text-secondary)'}}>{component?`Showing live sheet lengths & offcuts for ${component.name}. Click Apply to lock these exact sheet lengths into your quote pricing.`:'No library covering component assigned yet — showing standard 760 mm long-run lengths. Choose a component to price these sheets.'}</p>
     </div>
     <div className="qc-owner-actions">

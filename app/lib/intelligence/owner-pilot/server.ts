@@ -104,11 +104,12 @@ async function verifyActiveSource(a:Access,row:Row){
  const value=Buffer.from(await data.arrayBuffer());if(digest(value)!==hash)throw Error('Retained model changed');return value;
 }
 async function verifyAgentSources(a:Access,row:Row){
- await verifyActiveSource(a,row);
+ const activeBytes=await verifyActiveSource(a,row);
  if(currentSourceKind(row.state)==='pdf'&&currentAgent(row.state)?.extraction==='image'){
   const plan=row.state.plan;if(!plan)throw Error('Retained calibration image unavailable');
   const image=await bytes(a,row,'png');if(image.byteLength!==plan.bytes||digest(image)!==plan.hash)throw Error('Retained calibration image changed');
  }
+ return activeBytes;
 }
 const memoryContext=(a:Access)=>({companyId:a.company,userId:a.user,nowMs:Date.now()});
 const visibleRules=(a:Access)=>readVisibleBusinessRules(a.db,memoryContext(a));
@@ -399,6 +400,36 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    read:async image=>{const {data,error}=await a.db.storage.from(bucket).download(pagePath(image));if(error||!data||data.size!==image.bytes)throw Error('Retained page upload unavailable');return new Uint8Array(await data.arrayBuffer());}
   });
  }
+ if(action==='review-action-batch'){
+  if(!agentEnabled())throw Error('Intelligence review is not enabled');idle(row);
+  const items=body.items;
+  if(!Array.isArray(items)||!items.length||items.length>40||typeof body.packetFingerprint!=='string')throw Error('Choose one or more items to update');
+  const packet=await reviewPacket(a,row);
+  let nextResolutions=s.reviewTaskResolutions;
+  let nextScopeHistory=s.roofScopeHistory;
+  let scopeChanged=false;
+  const nowIso=new Date().toISOString();
+  for(const rawItem of items){
+   if(!rawItem||typeof rawItem!=='object'||Array.isArray(rawItem))throw Error('Invalid batch item');
+   const item=rawItem as Record<string,unknown>;
+   const req={packetFingerprint:body.packetFingerprint,taskId:item.taskId,actionId:item.actionId,...(item.note===undefined?{}:{note:item.note})};
+   const validated=validateReviewTaskAction(packet,req);
+   if(['acknowledge_check','not_applicable','ignore_check','restore_check'].includes(validated.action.kind)){
+    nextResolutions=recordReviewTaskResolution(packet,req,a.user,nowIso,nextResolutions);
+   }else if(validated.action.kind==='ignore_scope'||validated.action.kind==='restore_scope'){
+    nextScopeHistory=prepareReviewScopeAction({...s,roofScopeHistory:nextScopeHistory},row.revision,packet,req,a.user,nowIso);
+    scopeChanged=true;
+   }
+  }
+  if(scopeChanged){
+   const prior=currentAgent(s)!;
+   const next=markSourceContext({...invalidateAgentReview(s),reviewTaskResolutions:nextResolutions,roofScopeHistory:nextScopeHistory,estimatingAgent:{...prior,reviewRefresh:{kind:'scope-choice',geometryFingerprint:agentGeometryFingerprint(s)},componentSelectionMemoryRevision:prior.componentSelectionMemoryRevision??(!prior.prepared?.reconfirmComponentRequirements?.length?prior.prepared?.businessMemoryRevision:undefined)??undefined,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,revision:row.revision+1,message:'Selected exclusions saved. Refreshing included prices.'}});
+   const saved=await save(a,row,next);
+   return {job:saved,reviewReprice:true};
+  }
+  const saved=await save(a,row,{...s,reviewTaskResolutions:nextResolutions,...(currentAgent(s)?{estimatingAgent:{...currentAgent(s)!,revision:row.revision+1}}:{})});
+  return {job:saved,jobReview:await reviewPacket(a,saved)};
+ }
  if(action==='review-action'){
   if(!agentEnabled())throw Error('Intelligence review is not enabled');idle(row);
   if(Object.keys(body).some(k=>!['action','id','revision','packetFingerprint','taskId','actionId','note'].includes(k)))throw Error('Unexpected review action field');
@@ -560,19 +591,20 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    await requirePurchasedTool(a.company,'offcuts');
    if(!sourceHash)throw Error('Current measurement source required.');
    const rawCover=Number(body.coverMm),coverMm=Number.isFinite(rawCover)&&rawCover>=100&&rawCover<=3000?rawCover:760;
-   const rawMax=Number(body.maxLengthMm),maxLengthMm=Number.isFinite(rawMax)&&rawMax>=100&&rawMax<=30000?rawMax:12000;
+   const rawMax=Number(body.maxLengthMm),maxLengthMm=Number.isFinite(rawMax)&&rawMax>=100&&rawMax<=30000?rawMax:25000;
+   const rawInc=Number(body.lengthIncrementMm),lengthIncrementMm=Number.isFinite(rawInc)&&rawInc>=1&&rawInc<=100?rawInc:50;
    const previewSettings=parseAgentMaterialSettings({
     version:1,
     sourceHash,
     componentId:typeof body.componentId==='string'&&body.componentId.trim()?body.componentId.trim():'default-longrun-preview',
     componentRevision:typeof body.componentRevision==='string'&&body.componentRevision.trim()?body.componentRevision.trim():'preview-v1',
-    profile:{id:'default-longrun-preview',coverMm,maxLengthMm,lengthIncrementMm:1,leftLapMm:0,rightLapMm:0,endAllowanceMm:0,cutGapMm:5,allowEndForEnd:true,rulesConfirmed:true},
+    profile:{id:'default-longrun-preview',coverMm,maxLengthMm,lengthIncrementMm,leftLapMm:0,rightLapMm:0,endAllowanceMm:0,cutGapMm:5,allowEndForEnd:true,rulesConfirmed:true},
     stockMode:'bank-first',
     straightRuns:{version:2,mode:'longest'},
     confirmed:true,
    });
    const previewPlan=prepareAgentMaterialPlan(s,previewSettings);
-   return {previewPlan,coverMm,maxLengthMm};
+   return {previewPlan,coverMm,maxLengthMm,lengthIncrementMm};
   }
   if(action==='agent-material-clear'){
    return {job:await persist(row,dismissJobStockSettings(invalidateAgentReview(s),sourceHash),{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,message:'Sheet plan removed from this job. Refreshing the measured-quantity estimate.'})};
@@ -850,34 +882,42 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   const methodEnabled=process.env.QC_INTELLIGENCE_ROOF_METHODS_QUALIFIED==='true'&&access.permissions.settings==='edit';
   const methodPorts=methodEnabled?{authorize:methodCheck,read:()=>visibleRules(a),insert:async(m:import('../contracts/memory').MemoryRecord)=>insertRoofMethod(a,m),revoke:async(id:string)=>revokeRoofMethod(a,id)}:undefined;
   if(action==='roof-cost-prepare-proposal'&&!scanRoutingQualified()&&!(agentEnabled()&&currentAgent(s)))throw Error('Derived PDF proposal preparation is not enabled');
-  if(action==='roof-cost-agent-preview'||action==='roof-cost-agent-confirm'||action==='roof-cost-complete'){if(!agentEnabled()||!currentAgent(s))throw Error('Current single-job estimate required');await verifyAgentSources(a,row);}
+  let verifiedActiveBytes:Buffer|null=null;
+  if(action==='roof-cost-agent-preview'||action==='roof-cost-agent-confirm'||action==='roof-cost-complete'){if(!agentEnabled()||!currentAgent(s))throw Error('Current single-job estimate required');verifiedActiveBytes=await verifyAgentSources(a,row);}
   const {id,...command}=body;
   const ports:CostPorts={authorize:check,methods:methodPorts,read:()=>get(a,row.id),cas:async(job,state)=>save(a,{...job,updated_at:row.updated_at},state),readLibrary:async()=>{
    return readOwnerCostLibrary(a,client);
   }};
   if(action==='roof-cost-handoff-options'||action==='roof-cost-handoff'||action==='roof-cost-handoff-confirm'||action==='roof-cost-complete'){
    const checkHandoff=async()=>{await check();const current=await freshIntelligenceNativeAccess(client,access,'p3');if(process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED!=='true'||process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED!=='true'||!current.phases.p2||current.permissions.draft_quotes!=='edit')throw Error('Native draft handoff is not enabled or permitted');};
-   const reviewed=async(expectedRevision:unknown=body.revision)=>{await checkHandoff();const retained=await get(a,row.id);if(retained.state.agentRoofReview)await verifyAgentSources(a,retained);const r=await executeCostReview(a.company,a.user,{action:'roof-cost-read-reviewed',revision:expectedRevision,source:body.source},ports);if(!r.preview)throw Error('Current reviewed candidate unavailable');return r.preview;};
+   const reviewed=async(expectedRevision:unknown=body.revision,skipSourceDownload=false)=>{await checkHandoff();const retained=await get(a,row.id);if(retained.state.agentRoofReview&&!skipSourceDownload)await verifyAgentSources(a,retained);const r=await executeCostReview(a.company,a.user,{action:'roof-cost-read-reviewed',revision:expectedRevision,source:body.source},ports);if(!r.preview)throw Error('Current reviewed candidate unavailable');return r.preview;};
    if(action==='roof-cost-complete'){
     const intent=parseQuoteCompletionIntent(command),alreadyReviewed=validateCompletionRevision(row,a.user,intent);
     await checkHandoff();
     const findings=await reviewPacket(a,row);
     if(findings.tasks.some(isHardTransferBlocker))throw Error('Scale, geometry or current pricing still needs attention before transferring verified measurements. Resolve those items or finish manually in Job Space.');
     if(!alreadyReviewed)await executeCostReview(a.company,a.user,{action:'roof-cost-agent-confirm',revision:row.revision,fingerprint:intent.fingerprint,approved:true},ports);
-    const saved=await get(a,row.id),preview=await reviewed(saved.revision);
+    const saved=await get(a,row.id),preview=await reviewed(saved.revision,true);
     if(!isCurrentReviewedCompletion(saved,a.user,intent)||preview.fingerprint!==intent.fingerprint||preview.source!==intent.source)throw Error('Reviewed estimate changed. Review the current quantities and prices again.');
-    const ruleSnapshot=await nativeWorkspaceRuleSnapshot(a.db,a.company);
+    const [ruleSnapshot,libSnapshot,savedPacket]=await Promise.all([nativeWorkspaceRuleSnapshot(a.db,a.company),ports.readLibrary(),reviewPacket(a,saved)]);
+    // Lightweight, authoritative freshness check: verifies live permissions,
+    // unchanged job revision & review fingerprint, and unchanged company rules
+    // without re-downloading the 20MB+ source PDF 10 times inside one request.
+    // qc_confirm_reviewed_roof_handoff enforces the full atomic DB lock.
     const checkCurrent=async()=>{
-     current(await get(a,saved.id),saved.revision);
-     if((await reviewed(saved.revision)).fingerprint!==preview.fingerprint||canonicalJson(await nativeWorkspaceRuleSnapshot(a.db,a.company))!==canonicalJson(ruleSnapshot))throw Error('Candidate or company knowledge changed. Return to Intelligence.');
+     await checkHandoff();
+     const [latest,currentRules]=await Promise.all([get(a,saved.id),nativeWorkspaceRuleSnapshot(a.db,a.company)]);
+     current(latest,saved.revision);
+     if(latest.state.roofCostReview?.fingerprint!==preview.fingerprint||latest.state.roofCostReview?.revokedAt)throw Error('Candidate review changed. Return to Intelligence.');
+     if(canonicalJson(currentRules)!==canonicalJson(ruleSnapshot))throw Error('Company knowledge changed. Return to Intelligence.');
     };
     const readPlanFile=async()=>{
      if(!saved.state.source)return null;
      const kind=saved.state.source.kind==='image'?'png':'pdf';
-     const fileBytes=await bytes(a,saved,kind);
+     const fileBytes=verifiedActiveBytes&&currentSourceHash(saved.state)===saved.state.source.hash?verifiedActiveBytes:await bytes(a,saved,kind);
      return {name:saved.state.source.name,bytes:fileBytes,hash:saved.state.source.hash,mimeType:kind==='png'?'image/png':'application/pdf'};
     };
-    const nativeWorkspace=await completeNativeQuotation(access,saved,preview,await ports.readLibrary(),ruleSnapshot,{check:checkCurrent,packet:await reviewPacket(a,saved),sources:jobSourceSummaries(saved.state),...(intent.jobName?{jobName:intent.jobName}:{}),unpricedRoof:agentScopeCandidateRoof(saved.state),readPlanFile},trace);
+    const nativeWorkspace=await completeNativeQuotation(access,saved,preview,libSnapshot,ruleSnapshot,{check:checkCurrent,packet:savedPacket,sources:jobSourceSummaries(saved.state),...(intent.jobName?{jobName:intent.jobName}:{}),unpricedRoof:agentScopeCandidateRoof(saved.state),readPlanFile},trace);
     return {job:saved,nativeWorkspace};
    }
    if(action==='roof-cost-handoff-confirm'){

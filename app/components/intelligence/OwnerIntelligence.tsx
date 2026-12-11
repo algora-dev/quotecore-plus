@@ -205,6 +205,33 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
   }catch(error){setError(error instanceof Error?error.message:'Review change was not confirmed');throw error;}
   finally{lock.current=false;setBusy('');}
  }
+ function handleReviewBatch(packetFingerprint:string,items:{taskId:string;actionId:string}[]){
+  if(!items.length)return;
+  run(`Updating ${items.length} selected items…`,async()=>{
+   const r=latestRow.current;if(!r)throw Error('Current job required');
+   const out=await request({action:'review-action-batch',id:r.id,revision:r.revision,packetFingerprint,items});
+   if(out.job)setRow(out.job);
+   if(out.reviewReprice&&out.job){setAgentReviewPreview(undefined);setJobReview(null);setCandidate(null);await advancePreparedJob(out.job,false);return;}
+   if(out.jobReview){setJobReview(out.jobReview);}
+  });
+ }
+ function openDigitalTakeoff(jobName?:string){
+  if(linkedWorkspace?.quoteId){
+   window.location.assign(`/${workspaceSlug}/quotes/${linkedWorkspace.quoteId}/takeoff`);
+   return;
+  }
+  run('Opening roof plan in Digital Takeoff…',async()=>{
+   const current=latestRow.current;if(!current)throw Error('Current job required');
+   const cleanName=jobName?.trim();
+   const out=await request({action:'native-workspace-open',id:current.id,revision:current.revision,...(cleanName?{jobName:cleanName}:{})});
+   const result=out.nativeWorkspace;
+   if(!result||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(result.quoteId))throw Error('Digital Takeoff workspace could not be opened. Refresh and try again.');
+   const href=`/${workspaceSlug}/quotes/${result.quoteId}`;
+   if(out.job)setRow(out.job);
+   setLinkedWorkspace({quoteId:result.quoteId,href,customerHref:`${href}/customer-edit`,takeoffHref:`${href}/takeoff`,contextRevision:out.job?.revision??current.revision});
+   window.location.assign(`${href}/takeoff`);
+  });
+ }
  function handleReviewAction(input:ReviewTaskActionRequest){run(['ignore_scope','restore_scope','ignore_check','restore_check'].includes(input.actionId)?'Saving your choice…':'Opening the review action…',async()=>{
   const r=latestRow.current;if(!r)throw Error('Current job required');const out=await request({action:'review-action',id:r.id,revision:r.revision,...input});
   if(out.job)setRow(out.job);
@@ -225,7 +252,7 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
   const saved=out.job??latestRow.current;
   if(!saved||saved.id!==latestRow.current?.id||saved.revision<(latestRow.current?.revision??0))throw Error('Native workspace job changed. Refresh the saved job.');
   if(out.job)setRow(out.job);
-  setLinkedWorkspace({quoteId:result.quoteId,href,customerHref:`${href}/customer-edit`,contextRevision:saved.revision});
+  setLinkedWorkspace({quoteId:result.quoteId,href,customerHref:`${href}/customer-edit`,takeoffHref:`${href}/takeoff`,contextRevision:saved.revision,componentCount:(result.imported??0)+(result.unpricedImported??0)});
   setNativeDestination({href,jobId:saved.id,revision:saved.revision,label:'Open linked Job Space'});
   window.location.assign(href);
  }
@@ -314,12 +341,12 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
  <div className="qc-owner-line" style={{alignItems:'center'}}><div><h2 style={{margin:0}}>{state.title}</h2></div><div className="qc-owner-actions">{state.source&&state.source.kind!=='image'&&<QcButton variant="ghost" disabled={!!busy} onClick={()=>run('Opening original PDF…',async()=>{const url=await sourceUrl(row);const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener noreferrer';a.click();})}>View PDF</QcButton>}<QcButton disabled={!!busy} onClick={()=>run('Loading saved jobs…',async()=>{setRow(null);setNewJob(false);await list();})}>← All jobs</QcButton></div></div>
  <details><summary style={{fontSize:13,color:'var(--qc-text-secondary)'}}>Job files &amp; scope details</summary><div className="qc-owner-card" style={{marginTop:8}}><p style={{fontSize:13}}>{state.scope}</p><label>Add additional files<input type="file" multiple className={input} disabled={!!busy||state.jobSources?.processing?.status==='running'} accept=".pdf,.png,.jpg,.jpeg,.dxf,.ifc,.txt,.csv,.docx,.xlsx" onChange={e=>{const files=Array.from(e.target.files??[]);e.target.value='';run('Adding job drawings…',async()=>{const current=latestRow.current;if(!current)throw Error('Current job required');await uploadJobFiles(current,files);await load(current.id);});}}/></label></div></details>
  {pending?.kind==='png'&&!state.plan&&(!pending.fileId||pending.fileId===state.jobSources?.activeId)&&(!pending.sourceHash||pending.sourceHash===state.source?.hash)&&<section className="qc-owner-card"><p>A prepared page is awaiting registration.</p><QcButton disabled={!!busy} onClick={()=>run('Checking the retained page…',async()=>{const current=await mutate(row,'register',pending);storePending(row.id,null);await advancePreparedJob(current,current.state.jobSources?.processing?.status==='running');})}>Check saved page and continue</QcButton></section>}
- <JobWorkbench key={row.id} state={state} revision={row.revision} busy={!!busy} busyMessage={busy} actionError={error} linkedWorkspace={linkedWorkspace?{...linkedWorkspace,href:`/${workspaceSlug}/quotes/${linkedWorkspace.quoteId}`,customerHref:`/${workspaceSlug}/quotes/${linkedWorkspace.quoteId}/customer-edit`}:null} nativeDestination={nativeDestination?.jobId===row.id&&nativeDestination.revision===row.revision?nativeDestination:undefined} advancing={advancing} live={agentLive} budget={budget} workerStatus={workerStatus} review={jobReview} candidate={candidate} preview={agentReviewPreview} focusAction={focusAction}
+ <JobWorkbench key={row.id} state={state} revision={row.revision} busy={!!busy} busyMessage={busy} actionError={error} linkedWorkspace={linkedWorkspace?{...linkedWorkspace,href:`/${workspaceSlug}/quotes/${linkedWorkspace.quoteId}`,customerHref:`/${workspaceSlug}/quotes/${linkedWorkspace.quoteId}/customer-edit`,takeoffHref:`/${workspaceSlug}/quotes/${linkedWorkspace.quoteId}/takeoff`}:null} nativeDestination={nativeDestination?.jobId===row.id&&nativeDestination.revision===row.revision?nativeDestination:undefined} advancing={advancing} live={agentLive} budget={budget} workerStatus={workerStatus} review={jobReview} candidate={candidate} preview={agentReviewPreview} focusAction={focusAction}
  command={workbenchCommand} prepare={(mode,consent)=>run('Preparing the job…',async()=>{const wholeJob=!!row.state.jobSources;const current=await mutate(row,wholeJob?'job-start':'agent-start',{mode,consent});await advancePreparedJob(current,wholeJob);})}
  resume={()=>run('Resuming saved preparation…',async()=>{const current=state.jobSources?.processing?await mutate(row,'job-resume'):currentAgent(state)?.stage==='held'?await mutate(row,'agent-resume'):row;await advancePreparedJob(current,!!current.state.jobSources?.processing);})}
  pause={()=>{if(advancingRef.current){stopPreparation.current=true;setBusy('Finishing the current operation, then pausing…');}else run('Pausing saved preparation…',async()=>{await mutate(row,'job-pause');await load(row.id);});}}
  openSource={()=>sourceUrl(row)} openPlan={async()=>{const out=await request({action:'open',id:row.id,kind:'png'});if(!out.url)throw Error('Retained plan image unavailable');return out.url;}}
- onReviewAction={handleReviewAction} advanced={()=>setAgentAdvanced(true)} reviewEstimate={()=>run('Preparing the final review…',()=>previewJobEstimate(row))}
+ onReviewAction={handleReviewAction} onReviewBatch={handleReviewBatch} openTakeoff={openDigitalTakeoff} advanced={()=>setAgentAdvanced(true)} reviewEstimate={()=>run('Preparing the final review…',()=>previewJobEstimate(row))}
  openWorkspace={openJobWorkspace} completeQuotation={completeQuotation}
  confirmReview={fingerprint=>run('Saving your reviewed estimate…',async()=>{await mutate(row,'roof-cost-agent-confirm',{fingerprint,approved:true});await load(row.id);})}
  reviewed={!!state.agentRoofReview&&!!state.roofCostReview&&!state.roofCostReview.revokedAt&&state.roofCostReview.jobRevision+1===row.revision}

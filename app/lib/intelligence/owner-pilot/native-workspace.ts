@@ -6,7 +6,7 @@ import {isRoutineEstimateReview} from './job-readiness';
 
 export type NativeWorkspaceContext={version:1;jobId:string;jobRevision:number;title:string;sourceFingerprint:string;reviewFingerprint:string;sources:{id:string;name:string;kind:string}[];findings:{id:string;status:'held'|'needs-review';title:string;found:string;how:string[]}[];totalSources?:number;totalFindings?:number;preferenceIssues:string[];sourceContextOnly:true;createdFrom:'intelligence'};
 export type NativeWorkspaceResult={quoteId:string;href:string;customerHref?:string;reused:boolean;reviewRequired:boolean;findings:number;completion:'editable-workspace'|'draft-ready';imported?:number;unpricedImported?:number;sourceHref:string};
-export type LinkedWorkspaceSummary={quoteId:string;href:string;customerHref:string;jobName?:string;contextRevision:number};
+export type LinkedWorkspaceSummary={quoteId:string;href:string;customerHref:string;takeoffHref?:string;jobName?:string;contextRevision:number;componentCount?:number};
 export function nativeWorkspaceContext(job:{id:string;revision:number;state:{title:string}},packet:ReviewTaskPacket,sources:readonly ReviewSourceSummary[],preferenceIssues:string[]=[]):NativeWorkspaceContext{
  ensure(isUuid(job.id)&&packet.jobId===job.id&&packet.revision===job.revision,'workspace current review context');
  ensure(preferenceIssues.length<=20,'workspace preference notices');

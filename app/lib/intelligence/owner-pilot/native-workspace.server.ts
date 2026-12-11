@@ -36,13 +36,21 @@ export async function readLinkedWorkspaces(db:SupabaseClient,companyId:string,us
  if(jobIds?.length)q=q.in('job_id',jobIds);
  const res=await q.limit(200);
  if(res.error||!res.data?.length)return {};
+ const quoteIds=res.data.map(r=>r.quote_id).filter(isUuid);
+ const compCounts=new Map<string,number>();
+ if(quoteIds.length){
+  const comps=await db.from('quote_components').select('quote_id').in('quote_id',quoteIds).limit(5000);
+  if(!comps.error&&comps.data){
+   for(const c of comps.data)compCounts.set(c.quote_id,(compCounts.get(c.quote_id)??0)+1);
+  }
+ }
  const out:Record<string,LinkedWorkspaceSummary>={};
  for(const row of res.data){
   if(!isUuid(row.job_id)||!isUuid(row.quote_id))continue;
   const href=workspaceSlug?`/${workspaceSlug}/quotes/${row.quote_id}`:`/quotes/${row.quote_id}`;
   let title:string|undefined;
   try{title=parseNativeWorkspaceContext(row.context).title;}catch{}
-  out[row.job_id]={quoteId:row.quote_id,href,customerHref:`${href}/customer-edit`,jobName:title,contextRevision:Number(row.context_revision??1)};
+  out[row.job_id]={quoteId:row.quote_id,href,customerHref:`${href}/customer-edit`,takeoffHref:`${href}/takeoff`,jobName:title,contextRevision:Number(row.context_revision??1),componentCount:compCounts.get(row.quote_id)??0};
  }
  return out;
 }

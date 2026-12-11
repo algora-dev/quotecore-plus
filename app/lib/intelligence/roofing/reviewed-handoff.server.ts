@@ -72,7 +72,7 @@ export async function confirmReviewedHandoff(access:Access,p:CostPreview,quoteId
  // a native quote. Verify only identity, not a claim that prices remain locked.
  if(lines.some(l=>l.status==='imported'))return verify(lines);
  ensure(lines.every(l=>l.component_id===null),'previous native component requires manual inspection');const native=nativeHandoffPlan(p,lib);const components=lines.flatMap((l,i)=>l.status==='selected'?[{line_id:l.id,...native[i]}]:[]);ensure(components.length>0,'select the lines to add');
- for(const c of components)await assertComponentCompatibleWithQuote({quoteId,componentId:String(c.native.library_id),companyId:access.companyId});
+ await Promise.all(components.map(c=>assertComponentCompatibleWithQuote({quoteId,componentId:String(c.native.library_id),companyId:access.companyId})));
  await check();trace?.log('confirm','start');const result=await admin.rpc('qc_confirm_reviewed_roof_handoff',{p:{...handoffIdentity(p,quoteId,access),approved:true,session:expected,lines,components,rules,collection:lib.collection}});if(result.error){trace?.log('confirm','error',result.error);throw Error('Native confirmation could not be verified. Refresh the import or inspect the draft before retrying.');}trace?.log('confirm','ok');
  trace?.log('readback','start');const saved=await read();const verified=await verify(saved);ensure(components.every(c=>saved.some(l=>l.id===c.line_id&&l.status==='imported'&&l.component_id===c.native.id)),'native confirmation readback changed');trace?.log('readback','ok');return verified;
 }

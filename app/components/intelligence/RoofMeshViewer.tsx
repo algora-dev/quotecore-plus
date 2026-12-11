@@ -80,23 +80,39 @@ export function RoofMeshViewer({document:sourceDocument,held,reference,focusFeat
    scene.add(new THREE.HemisphereLight(0xffffff,0x64748b,2));const light=new THREE.DirectionalLight(0xffffff,2);light.position.set(1,-2,3);scene.add(light);
    const center=bbox.getCenter(new THREE.Vector3()),span=Math.max(bbox.getSize(new THREE.Vector3()).length(),.1);
    const markerGroup=new THREE.Group();
+   const pointBadges:{node:HTMLSpanElement;point:THREE.Vector3}[]=[];
    if(points3d.length){
-    const r=Math.max(span*0.015,0.08);
-    const extGeo=new THREE.OctahedronGeometry(r),extMat=new THREE.MeshStandardMaterial({color:0x0891b2,roughness:.35,metalness:.1});
-    const intGeo=new THREE.SphereGeometry(r*0.92,14,14),intMat=new THREE.MeshStandardMaterial({color:0x9333ea,roughness:.35,metalness:.1});
-    const apexGeo=new THREE.ConeGeometry(r*1.05,r*2.2,4),apexMat=new THREE.MeshStandardMaterial({color:0xea580c,roughness:.35,metalness:.1});
-    apexGeo.rotateX(Math.PI/2);
-    disposables.push(extGeo,extMat,intGeo,intMat,apexGeo,apexMat);
-    const expandedBox=bbox.clone().expandByScalar(span*0.2);
+    const r=Math.max(span*0.022,0.16),stemH=r*2.4;
+    const stemGeo=new THREE.CylinderGeometry(r*0.18,r*0.18,stemH,8);stemGeo.rotateX(Math.PI/2);
+    const stemMat=new THREE.MeshBasicMaterial({color:0x0f172a,depthTest:false,transparent:true,opacity:.75});
+    const extGeo=new THREE.OctahedronGeometry(r),extMat=new THREE.MeshBasicMaterial({color:0x06b6d4,depthTest:false});
+    const intGeo=new THREE.SphereGeometry(r*0.95,14,14),intMat=new THREE.MeshBasicMaterial({color:0x9333ea,depthTest:false});
+    const apexGeo=new THREE.ConeGeometry(r*1.15,r*2.3,4),apexMat=new THREE.MeshBasicMaterial({color:0xea580c,depthTest:false});
+    const dpGeo=new THREE.CylinderGeometry(r*0.75,r*0.75,r*1.8,12),dpMat=new THREE.MeshBasicMaterial({color:0x2563eb,depthTest:false});
+    apexGeo.rotateX(Math.PI/2);dpGeo.rotateX(Math.PI/2);
+    disposables.push(stemGeo,stemMat,extGeo,extMat,intGeo,intMat,apexGeo,apexMat,dpGeo,dpMat);
+    const expandedBox=bbox.clone().expandByScalar(span*0.35);
+    let extN=0,intN=0,apexN=0,dpN=0;
     for(const pt of points3d){
      const pos=new THREE.Vector3(...local(pt.point3d));
      if(!expandedBox.containsPoint(pos))continue;
-     const marker=pt.kind==='gable-apex'?new THREE.Mesh(apexGeo,apexMat):pt.kind==='internal-corner'?new THREE.Mesh(intGeo,intMat):new THREE.Mesh(extGeo,extMat);
-     marker.position.copy(pos);
-     if(pt.kind==='gable-apex')marker.position.z+=r*1.1;
-     else marker.position.z+=r*0.45;
+     const stem=new THREE.Mesh(stemGeo,stemMat);
+     stem.position.set(pos.x,pos.y,pos.z+stemH/2);
+     stem.renderOrder=18;
+     markerGroup.add(stem);
+     const marker=pt.kind==='gable-apex'?new THREE.Mesh(apexGeo,apexMat):pt.kind==='internal-corner'?new THREE.Mesh(intGeo,intMat):pt.kind==='downpipe'?new THREE.Mesh(dpGeo,dpMat):new THREE.Mesh(extGeo,extMat);
+     const headZ=pos.z+stemH+(pt.kind==='gable-apex'?r*0.6:0);
+     marker.position.set(pos.x,pos.y,headZ);
+     marker.renderOrder=20;
      marker.userData.perimeterPoint=pt.id;
      markerGroup.add(marker);
+     const badge=document.createElement('span');
+     const shortText=pt.kind==='gable-apex'?`A${++apexN}`:pt.kind==='internal-corner'?`I${++intN}`:pt.kind==='downpipe'?`DP${++dpN}`:`E${++extN}`;
+     const badgeBg=pt.kind==='gable-apex'?'#ea580c':pt.kind==='internal-corner'?'#9333ea':pt.kind==='downpipe'?'#2563eb':'#0891b2';
+     badge.textContent=shortText;badge.title=pt.label;badge.className='qc-roof-point-badge';
+     Object.assign(badge.style,{position:'absolute',fontSize:'10px',lineHeight:'1',fontWeight:'700',borderRadius:'999px',padding:'2px 5px',background:badgeBg,color:'#fff',border:'1.5px solid #fff',boxShadow:'0 1px 3px rgba(15,23,42,.35)',pointerEvents:'none',transform:'translate(-50%,-130%)',zIndex:'4',whiteSpace:'nowrap'});
+     mount.appendChild(badge);labelNodes.push(badge as unknown as HTMLButtonElement);
+     pointBadges.push({node:badge,point:new THREE.Vector3(pos.x,pos.y,headZ+r*0.7)});
     }
     scene.add(markerGroup);
    }
@@ -148,6 +164,13 @@ export function RoofMeshViewer({document:sourceDocument,held,reference,focusFeat
      }
      const layout=layoutRoofLabels(candidates,mount.clientWidth,mount.clientHeight);mount.dataset.hiddenLabels=String(layout.hidden.length);
      for(const positioned of layout.placed){const node=labels.find(l=>l.key===positioned.id)!.node;node.hidden=false;node.style.left=`${positioned.x}px`;node.style.top=`${positioned.y}px`;node.style.background=positioned.selected?'#bae6fd':'#fff';node.style.zIndex=positioned.selected?'3':'2';node.setAttribute('aria-pressed',String(!!positioned.selected));}
+     for(const pb of pointBadges){
+      if(!state.showPoints){pb.node.hidden=true;continue;}
+      const proj=pb.point.clone().project(camera);
+      const visibleInView=proj.z>=-1&&proj.z<=1&&Math.abs(proj.x)<=1&&Math.abs(proj.y)<=1;
+      pb.node.hidden=!visibleInView;
+      if(visibleInView){pb.node.style.left=`${(proj.x+1)*mount.clientWidth/2}px`;pb.node.style.top=`${(1-proj.y)*mount.clientHeight/2}px`;}
+     }
     }
     return moving;
    });
@@ -209,6 +232,7 @@ export function RoofMeshViewer({document:sourceDocument,held,reference,focusFeat
    <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#0891b2'}}/>External corner ({points3d.filter(p=>p.kind==='external-corner').length})</span>
    <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#9333ea'}}/>Internal corner ({points3d.filter(p=>p.kind==='internal-corner').length})</span>
    <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#ea580c'}}/>Gable apex ({points3d.filter(p=>p.kind==='gable-apex').length})</span>
+   {points3d.some(p=>p.kind==='downpipe')&&<span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#2563eb'}}/>Downpipe ({points3d.filter(p=>p.kind==='downpipe').length})</span>}
   </div>}
   {error&&<><p role="status" style={{marginTop:8}}>{error} <QcButton size="sm" onClick={()=>setAttempt(n=>n+1)}>Retry 3D</QcButton></p><RoofProjectionFallback document={d} selectedKeys={selectedKeys} select={key=>pick.current(key)} visible={visibleFaceIds} visibleEdges={visibleEdgeKeys} faceLabels={faceLabels} edgeLabels={edgeLabels} labels={labelMode} interaction={interaction} mode={mode} commands={commands} expanded={expanded} helpId={helpId} perimeterPoints={showPoints?points3d:[]}/></>}
   {linked&&selected.startsWith('face:')&&<p><a href="#qc-requirement-covering" className="underline">Review roof covering for selected face</a></p>}
@@ -240,7 +264,7 @@ function RoofProjectionFallback({document:d,selectedKeys,select,visible,visibleE
  return <>{!faces.length&&<p>Every face is hidden. Choose Show all faces to restore the model.</p>}<svg ref={viewport.ref} {...viewport.handlers} onKeyDown={e=>{if(e.target!==e.currentTarget)return;const c=roofCameraKeyboard(e.key,e.shiftKey);if(c){e.preventDefault();action(c);}}} className="qc-owner-plan" role="group" tabIndex={0} aria-describedby={helpId} aria-label="Native orthographic roof overview" data-renderer="native-svg" data-azimuth={angle.azimuth} data-elevation={angle.elevation} data-hidden-labels={layout.hidden.length} viewBox={viewport.viewBox} style={{height:expanded?'calc(100dvh - 290px)':440,minHeight:280,width:'100%',display:faces.length?undefined:'none',touchAction:'none',cursor:interaction==='pan'?'grab':'move'}}>
   {ordered.map(f=>{const key=`face:${f.id}`,path=[f.outer,...f.holes].map(r=>r.map((v,i)=>{const q=projection(v);return `${i?'L':'M'}${q[0]},${q[1]}`;}).join(' ')+'Z').join(' ');return <path key={f.id} d={path} fill={selectedKeys.includes(key)?'#7dd3fc':roofFaceColor(f.id)} data-face-color={roofFaceColor(f.id)} fillRule="evenodd" stroke="#475569" strokeWidth={selectedKeys.includes(key)?2.5:1.2} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`Select ${faceLabels[f.id]??f.id} in 3D`} aria-pressed={selectedKeys.includes(key)} onClick={()=>select(key)} onKeyDown={e=>keyboard(e,key)}/>;})}
   {visibleNativeEdges.map(({edge:e,key})=>{const a=projection(e.a),b=projection(e.b);return <line key={key} x1={a[0]} y1={a[1]} x2={b[0]} y2={b[1]} stroke={selectedKeys.includes(key)?'#0284c7':mode==='components'?`#${edgeColors[e.kind].toString(16).padStart(6,'0')}`:'#334155'} strokeWidth={selectedKeys.includes(key)?4:1.5} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`Select ${edgeLabels[key]?.description??key} in 3D`} onClick={()=>select(key)} onKeyDown={event=>keyboard(event,key)}/>;})}
-  {perimeterPoints.map(pt=>{const q=projection(pt.point3d),r=Math.max(bounds.span*0.014,0.06);if(pt.kind==='gable-apex'){return <polygon key={pt.id} points={`${q[0]},${q[1]-r*1.4} ${q[0]-r*1.2},${q[1]+r} ${q[0]+r*1.2},${q[1]+r}`} fill="#ea580c" stroke="#fff" strokeWidth={1.2} vectorEffect="non-scaling-stroke"><title>{pt.label}</title></polygon>;}const fill=pt.kind==='internal-corner'?'#9333ea':'#0891b2';return <circle key={pt.id} cx={q[0]} cy={q[1]} r={r} fill={fill} stroke="#fff" strokeWidth={1.2} vectorEffect="non-scaling-stroke"><title>{pt.label}</title></circle>;})}
+  {perimeterPoints.map(pt=>{const q=projection(pt.point3d),r=Math.max(bounds.span*0.018,0.08);if(pt.kind==='gable-apex'){return <polygon key={pt.id} points={`${q[0]},${q[1]-r*1.5} ${q[0]-r*1.3},${q[1]+r} ${q[0]+r*1.3},${q[1]+r}`} fill="#ea580c" stroke="#fff" strokeWidth={1.4} vectorEffect="non-scaling-stroke"><title>{pt.label}</title></polygon>;}const fill=pt.kind==='internal-corner'?'#9333ea':pt.kind==='downpipe'?'#2563eb':'#0891b2';return <circle key={pt.id} cx={q[0]} cy={q[1]} r={r} fill={fill} stroke="#fff" strokeWidth={1.4} vectorEffect="non-scaling-stroke"><title>{pt.label}</title></circle>;})}
   <RoofSvgLabels labels={layout.placed} view={viewport.view} width={viewport.size.width} height={viewport.size.height} describe={key=>key.startsWith('face:')?`Select ${faceLabels[key.slice(5)]??key.slice(5)} label in 3D`:edgeLabels[key]?.description??`${key} native physical length, excluding waste`} select={select}/>
  </svg></>;
 }
