@@ -58,7 +58,7 @@ import {savePdfPlanes,pdfMaterial,compareRevisions} from '../structured-geometry
 import {canonicalJson,digest as recordDigest} from '../policy/approval';
 import {applyCompanyDefaults,approvedDefaults,defaultsStatus,isNativeDefaults,previewDefaults} from './company-defaults';
 import {canonicalRoof} from '../roofing/canonical-review';
-import {discoveryMatches,classifyRoofComponent} from '../roofing/component-vocabulary';
+import {discoveryMatches,classifyRoofComponent,measurementCompatible} from '../roofing/component-vocabulary';
 import {readRoofComponentMetadata} from '../roofing/component-vocabulary.server';
 import {executeCostReview,costPreview,prepareProposalCosts,type CostPorts} from '../roofing/native-cost-review';
 import {handoffDestinations,stageReviewedHandoff,confirmReviewedHandoff} from '../roofing/reviewed-handoff.server';
@@ -235,8 +235,9 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(value.kind==='quote')raw=bindQuoteTemplatePreference(value,templates.data as unknown as QuoteTemplate[]);
    if(value.kind==='component'){
     const product=lib.rows.find(r=>r.id===value.libraryId),identity=product?classifyRoofComponent(product,lib.metadata):null;
-    if(!product||identity?.conflict||identity?.requirement!==value.requirement)throw Error('Choose a current compatible native component.');
-    raw={kind:'component',requirement:value.requirement,libraryId:product.id,libraryRevision:recordDigest(product),collectionId:lib.collection.id,collectionRevision:recordDigest(lib.collection),currency:lib.currency,profileFamily:value.profileFamily??null};
+    const req=typeof value.requirement==='string'?value.requirement as import('../roofing/requirements').RequirementId:null;
+    if(!product||!req||identity?.conflict||!measurementCompatible(req,product.measurement_type))throw Error('Choose a current compatible native component.');
+    raw={kind:'component',requirement:req,libraryId:product.id,libraryRevision:recordDigest(product),collectionId:lib.collection.id,collectionRevision:recordDigest(lib.collection),currency:lib.currency,profileFamily:value.profileFamily??null};
    }
    if(value.kind==='stock'){
     const product=lib.rows.find(r=>r.id===value.libraryId),identity=product?classifyRoofComponent(product,lib.metadata):null;
@@ -284,6 +285,32 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   const legacyLabels:Record<string,string>={covering:'Roof covering',ridge:'Ridge',hip:'Hip',valley:'Valley',barge:'Barge',gutter:'Gutter / spouting',underlay:'Underlay',fixings:'Fixings',labour:'Labour'};
   return {matches:body.requirements===true?matches:matches.filter(m=>legacyLabels[m.id]).map(m=>({...m,label:legacyLabels[m.id]})),vocabularyAvailable:metadata.available,proposalCostEnabled:process.env.QC_INTELLIGENCE_ROOF_COST_REVIEW_QUALIFIED==='true'&&scanRoutingQualified()};
  }
+ if(action==='library-picker'){
+  const client=await createSupabaseServerClient();
+  const [ownerLib,allComponents,collections]=await Promise.all([
+   readOwnerCostLibrary(a,client).catch(()=>null),
+   client.from('component_library').select('id,name,collection_id,measurement_type,sold_by,cover_width_mm,default_material_rate,default_labour_rate,takeoff_slot,assistant_call_name,is_system,pricing_setup_practice').eq('company_id',a.company).eq('is_active',true).order('name').limit(1001),
+   client.from('component_collections').select('id,name,is_bootstrap').eq('company_id',a.company).order('name').limit(201),
+  ]);
+  if(allComponents.error||!allComponents.data||collections.error||!collections.data)throw Error('Component library could not be read.');
+  const colNames=new Map(collections.data.map(c=>[c.id,c.name]));
+  const activeColId=ownerLib?String(ownerLib.collection.id):(collections.data.find(c=>c.is_bootstrap)?.id??null);
+  const revisionById=new Map((ownerLib?.rows??[]).map(r=>[String(r.id),recordDigest(r)]));
+  const items=allComponents.data.filter(r=>r.is_system===false&&r.pricing_setup_practice===false).map(r=>{
+   const c=classifyRoofComponent(r,ownerLib?.metadata);
+   return {
+    id:String(r.id),name:String(r.name),revision:revisionById.get(String(r.id))??null,
+    collectionId:r.collection_id?String(r.collection_id):null,collectionName:r.collection_id?(colNames.get(r.collection_id)??'Library'):'Library',
+    inActiveCollection:!!activeColId&&String(r.collection_id)===activeColId,
+    measurementType:String(r.measurement_type),soldBy:r.sold_by?String(r.sold_by):null,
+    coverWidthMm:typeof r.cover_width_mm==='number'?r.cover_width_mm:null,
+    materialRate:typeof r.default_material_rate==='number'?r.default_material_rate:0,
+    labourRate:typeof r.default_labour_rate==='number'?r.default_labour_rate:0,
+    requirement:c.requirement,family:c.family,
+   };
+  });
+  return {libraryPicker:{activeCollectionId:activeColId,activeCollectionName:activeColId?(colNames.get(activeColId)??'Active Library'):'Library',currency:ownerLib?.currency??'NZD',items}};
+ }
  if(action==='open'){
   const kind=body.kind==='pdf'?'pdf':body.kind==='png'?'png':null;
   if(!kind||!(kind==='pdf'?s.source&&s.source.kind!=='image':s.plan))throw Error('File unavailable');
@@ -300,8 +327,6 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
  if(action==='job-delete'){
   if(row.id[14]==='8')throw Error('Reserved identity');
   if(body.confirmed!==true)throw Error('Confirm permanent deletion');
-  const linked=await a.db.from('intelligence_native_workspaces').select('quote_id').eq('job_id',row.id).eq('company_id',a.company).maybeSingle();
-  if(!linked.error&&linked.data?.quote_id)throw Error('This job is linked to a QuoteCore+ Job Space. Archive it instead so the quote keeps its source drawings and audit trail.');
   const ownerPaths=new Set<string>(),modelPaths=new Set<string>();
   const prefix=`${a.company}/${a.user}/${row.id}`;
   ownerPaths.add(`${prefix}/source.pdf`);
@@ -531,6 +556,24 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    const measurementGroups=updateMeasurementGroups(roof,s.measurementGroups,body.change);
    return {job:await persist(row,{...invalidateAgentReview(s),measurementGroups},{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,message:'Measurement groups saved. Recalculating each original entry with its native allowance and pricing method.'})};
   }
+  if(action==='agent-material-preview'){
+   await requirePurchasedTool(a.company,'offcuts');
+   if(!sourceHash)throw Error('Current measurement source required.');
+   const rawCover=Number(body.coverMm),coverMm=Number.isFinite(rawCover)&&rawCover>=100&&rawCover<=3000?rawCover:760;
+   const rawMax=Number(body.maxLengthMm),maxLengthMm=Number.isFinite(rawMax)&&rawMax>=100&&rawMax<=30000?rawMax:12000;
+   const previewSettings=parseAgentMaterialSettings({
+    version:1,
+    sourceHash,
+    componentId:typeof body.componentId==='string'&&body.componentId.trim()?body.componentId.trim():'default-longrun-preview',
+    componentRevision:typeof body.componentRevision==='string'&&body.componentRevision.trim()?body.componentRevision.trim():'preview-v1',
+    profile:{id:'default-longrun-preview',coverMm,maxLengthMm,lengthIncrementMm:1,leftLapMm:0,rightLapMm:0,endAllowanceMm:0,cutGapMm:5,allowEndForEnd:true,rulesConfirmed:true},
+    stockMode:'bank-first',
+    straightRuns:{version:2,mode:'longest'},
+    confirmed:true,
+   });
+   const previewPlan=prepareAgentMaterialPlan(s,previewSettings);
+   return {previewPlan,coverMm,maxLengthMm};
+  }
   if(action==='agent-material-clear'){
    return {job:await persist(row,dismissJobStockSettings(invalidateAgentReview(s),sourceHash),{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,message:'Sheet plan removed from this job. Refreshing the measured-quantity estimate.'})};
   }
@@ -564,9 +607,47 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    return {job:await persist(row,invalidateAgentReview(s),{...applyChoice(prior,choice),prepared:undefined,componentOptions:undefined,componentSelections:undefined,conversation:undefined})};
   }
   if(action==='agent-select-component'){
-   const choice=validateChoice(s,{...prior,stage:'audit'},{tool:'choose_component',page:null,group:null,requirement:body.requirement,componentId:body.libraryId,componentRevision:body.libraryRevision,reason:'Owner selected this current compatible component for the job.'},{ownerSelection:true});
-   const selected=applyChoice(prior,choice),memory=await businessMemory(a);
-   return {job:await persist(row,invalidateAgentReview(s),{...selected,componentSelections:selected.componentSelections?.map(c=>c.requirement===choice.requirement?{...c,origin:'owner' as const,memoryRevision:memory.revision}:c)})};
+   const req=typeof body.requirement==='string'?body.requirement as import('../roofing/requirements').RequirementId:null;
+   if(!req||typeof body.libraryId!=='string'||!body.libraryId)throw Error('Choose a requirement and component.');
+   let libraryId=body.libraryId,libraryRevision=typeof body.libraryRevision==='string'?body.libraryRevision:'';
+   let appliedAgent=prior;
+   const memory=await businessMemory(a);
+   let usedDirectLibrary=false;
+   try{
+    const choice=validateChoice(s,{...prior,stage:'audit'},{tool:'choose_component',page:null,group:null,requirement:req,componentId:libraryId,componentRevision:libraryRevision,reason:'Owner selected this current compatible component for the job.'},{ownerSelection:true});
+    appliedAgent=applyChoice(prior,choice);
+   }catch{
+    // Allow explicit owner selection/swapping of ANY compatible active component in the job's library.
+    const client=await createSupabaseServerClient();
+    const lib=await readOwnerCostLibrary(a,client);
+    const product=lib.rows.find(r=>String(r.id)===libraryId);
+    if(!product||product.is_system!==false||!measurementCompatible(req,product.measurement_type))throw Error('Choose a compatible active component from your active library.');
+    libraryRevision=recordDigest(product);
+    const nextSelections=[...(prior.componentSelections??[]).filter(c=>c.requirement!==req&&c.libraryId!==libraryId),{requirement:req,libraryId,libraryRevision,reason:'Owner selected this component for the job.',origin:'owner' as const,memoryRevision:memory.revision}];
+    appliedAgent={...prior,stage:'cost' as const,prepared:undefined,componentOptions:undefined,conversation:undefined,componentSelections:nextSelections,message:'Updating pricing with your selected component.'};
+    usedDirectLibrary=true;
+   }
+   let finalMemoryRevision=memory.revision;
+   if(body.rememberForBusiness===true){
+    try{
+     const {client,access}=await requestIntelligenceNativeAccess('p3');
+     if(access.companyId===a.company&&access.userId===a.user&&access.permissions.settings==='edit'){
+      const lib=await readOwnerCostLibrary(a,client);
+      const product=lib.rows.find(r=>String(r.id)===libraryId);
+      if(product&&measurementCompatible(req,product.measurement_type)){
+       const profileFamily=typeof body.profileFamily==='string'&&['trapezoidal','corrugated','standing-seam','membrane','tile'].includes(body.profileFamily)?body.profileFamily:null;
+       const pref=parseBusinessPreference({kind:'component',requirement:req,libraryId:String(product.id),libraryRevision:recordDigest(product),collectionId:String(lib.collection.id),collectionRevision:recordDigest(lib.collection),currency:lib.currency,profileFamily});
+       const history=await visibleRules(a);
+       const rule=makeBusinessPreference(a.company,a.user,businessPreferenceSlot(history,a.company,a.user,pref,'company'),pref,'company',Date.now());
+       const priorRule=history.find(r=>!r.revokedAt&&activeMemory(r.record,memoryContext(a))&&r.record.scope.kind===rule.scope.kind&&r.record.subject===rule.subject);
+       if(priorRule){await a.db.from(rules).update({revoked_at:new Date().toISOString(),revoked_by:a.user}).eq('id',priorRule.record.id).eq('company_id',a.company).is('revoked_at',null);}
+       const ins=await a.db.from(rules).insert({id:rule.id,company_id:a.company,user_id:a.user,record:rule});
+       if(!ins.error)finalMemoryRevision=(await businessMemory(a)).revision;
+      }
+     }
+    }catch{/* Keep job-level component selection even if company rule permission is unavailable. */}
+   }
+   return {job:await persist(row,invalidateAgentReview(s),{...appliedAgent,componentSelections:(appliedAgent.componentSelections??[]).map(c=>c.requirement===req?{...c,origin:'owner' as const,memoryRevision:finalMemoryRevision}:c)}),...(usedDirectLibrary?{directComponentSelected:true}:{})};
   }
   if(action==='agent-resume'){
    if(prior.stage!=='held')return {job:row};

@@ -76,26 +76,72 @@ export function costOptionsForRoof(company:string,job:CostJob,roof:CanonicalRoof
  * a unique generic requirement identity using existing component metadata.
  * A stale/conflicting mapping never silently falls back. No inferred products,
  * zero-rate approval, scope approval, duplicate component, or commercial write. */
+const isLongRunCovering=(r:Row)=>{
+ const n=String(r.name??'').toLowerCase();
+ return r.sold_by==='lineal'||/\b(?:long\s*run|corrugat|rib|trapezoidal|v[\s-]?deck|standing\s*seam|custom\s*orb|sheet|iron|colorsteel|zincalume)\b/.test(n);
+};
+
 export function suggestCostSelections(choices:readonly {id:CostSelection['requirement'];label:string;items:readonly {id:string;name:string;revision:string}[]}[],lib:CostLibrary,collectionRevision:string,methods?:ReturnType<typeof methodStatus>,family:ProfileFamily|'ambiguous'|null=null):CostSelection[]{
  const out:CostSelection[]=[];
  if(choices.some(r=>{const id=requirementKeyword(r.label,true);return id!==null&&id!==r.id;}))return out;
  const key=(v:string)=>v.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+ const usedIds=new Set<string>();
  for(const r of choices){
   if(r.id==='labour'||methods?.conflicts.some(k=>k===r.id))continue;
-  const eligible=r.items.filter(i=>{const l=lib.rows.find(x=>x.id===i.id);return l?.is_system===false&&l.is_active===true&&l.pricing_setup_practice===false&&good(l.default_labour_rate)&&good(l.default_material_rate)&&(l.pricing_strategy==='per_unit'||good(l.pack_price));});
-  const compatible=(i:typeof eligible[number])=>{const l=lib.rows.find(x=>x.id===i.id)!;const c=classifyRoofComponent(l,lib.metadata);return !c.conflict&&(c.requirement===null||c.requirement===r.id)&&(r.id!=='covering'||family===null||family!=='ambiguous'&&c.family===family);};
+  const eligible=r.items.filter(i=>{
+   if(usedIds.has(i.id))return false;
+   const l=lib.rows.find(x=>x.id===i.id);
+   return l?.is_system===false&&l.is_active===true&&l.pricing_setup_practice===false&&good(l.default_labour_rate)&&good(l.default_material_rate);
+  });
+  const zeroLab=(id:string)=>Number(lib.rows.find(x=>x.id===id)?.default_labour_rate??0)===0;
+  const strictCompatible=(i:typeof eligible[number])=>{const l=lib.rows.find(x=>x.id===i.id)!;const c=classifyRoofComponent(l,lib.metadata);return !c.conflict&&(c.requirement===null||c.requirement===r.id)&&(r.id!=='covering'||family===null||family!=='ambiguous'&&c.family===family);};
+  const roleCompatible=(i:typeof eligible[number])=>{const l=lib.rows.find(x=>x.id===i.id)!;const c=classifyRoofComponent(l,lib.metadata);return !c.conflict&&c.requirement===r.id;};
   if(lib.businessMemory){
-   const saved=preferredComponent(lib.businessMemory,r.id,family,{collectionId:String(lib.collection.id),collectionRevision,currency:lib.currency,items:eligible.filter(compatible)});
-   if(saved.preference){const p=saved.preference;out.push({requirement:r.id,libraryId:p.libraryId,libraryRevision:p.libraryRevision,reason:'Current approved business product preference; review this job before handoff.',zeroMaterialApproved:false,zeroLabourApproved:false});continue;}
-   // A stale/conflicting preference is an exception for this requirement. Do
-   // not silently replace the product the business explicitly asked to use.
+   // Explicit user/company taught rules apply even for cross-profile mappings (e.g. trapezoidal -> Corrugate .40g).
+   const saved=preferredComponent(lib.businessMemory,r.id,family,{collectionId:String(lib.collection.id),collectionRevision,currency:lib.currency,items:eligible});
+   if(saved.preference){const p=saved.preference;usedIds.add(p.libraryId);out.push({requirement:r.id,libraryId:p.libraryId,libraryRevision:p.libraryRevision,reason:'Saved Intelligence preference; review or change anytime.',zeroMaterialApproved:false,zeroLabourApproved:zeroLab(p.libraryId)});continue;}
    if(saved.reason)continue;
   }
   const approved=methods?.active.filter(m=>m.settings.requirement===r.id)??[];
-  if(approved.length){const m=approved[0],i=eligible.find(i=>i.id===m.settings.libraryId&&i.revision===m.settings.libraryRevision);if(approved.length===1&&i&&compatible(i)&&m.settings.collectionRevision===collectionRevision&&m.settings.currency===lib.currency)out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'Suggested current company mapping. Check applicability for this job.',zeroMaterialApproved:false,zeroLabourApproved:false,method:m.ref});continue;}
-  const candidates=eligible.filter(i=>{const l=lib.rows.find(x=>x.id===i.id)!;const c=classifyRoofComponent(l,lib.metadata);return compatible(i)&&c.requirement===r.id;});
-  const exact=candidates.filter(i=>key(i.name)===key(r.label));const matches=exact.length?exact:candidates;
-  if(matches.length===1){const i=matches[0];out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'Suggested unique compatible requirement identity. Verify profile, specification and bundle inclusions.',zeroMaterialApproved:false,zeroLabourApproved:false});}
+  if(approved.length){const m=approved[0],i=eligible.find(i=>i.id===m.settings.libraryId&&i.revision===m.settings.libraryRevision);if(approved.length===1&&i&&strictCompatible(i)&&m.settings.collectionRevision===collectionRevision&&m.settings.currency===lib.currency){usedIds.add(i.id);out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'Suggested current company mapping. Check applicability for this job.',zeroMaterialApproved:false,zeroLabourApproved:zeroLab(i.id),method:m.ref});}continue;}
+  // 1. Exact requirement + profile family match
+  const exactCandidates=eligible.filter(i=>strictCompatible(i)&&roleCompatible(i));
+  const exactName=exactCandidates.filter(i=>key(i.name)===key(r.label));
+  const exactPool=exactName.length?exactName:exactCandidates;
+  if(exactPool.length===1){
+   const i=exactPool[0];usedIds.add(i.id);
+   out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'Matched compatible company component.',zeroMaterialApproved:false,zeroLabourApproved:zeroLab(i.id)});
+   continue;
+  }
+  if(exactPool.length>1){
+   const score=(i:typeof eligible[number])=>{
+    const l=lib.rows.find(x=>x.id===i.id)!;
+    const c=classifyRoofComponent(l,lib.metadata);
+    return (c.explicit?4:0)+(isLongRunCovering(l)&&r.id==='covering'?2:0)+(Number(l.default_labour_rate??0)>0?1:0);
+   };
+   const ranked=[...exactPool].sort((a,b)=>score(b)-score(a)||a.name.localeCompare(b.name));
+   // Auto-select only when one product strictly outscores the runner-up; true
+   // ties stay open for AI selection, company methods, or the owner picker.
+   if(score(ranked[0])>score(ranked[1])){
+    const i=ranked[0];usedIds.add(i.id);
+    out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'Best match among compatible library products. Click Change to pick another.',zeroMaterialApproved:false,zeroLabourApproved:zeroLab(i.id)});
+   }
+   continue;
+  }
+  // 2. Best-Match fallback when no exact profile match exists (e.g. plan calls
+  // for trapezoidal, library has Corrugate .40g / Long Run)
+  const fallbackPool=eligible.filter(roleCompatible);
+  if(fallbackPool.length>=1){
+   const score=(i:typeof eligible[number])=>{
+    const l=lib.rows.find(x=>x.id===i.id)!;
+    const c=classifyRoofComponent(l,lib.metadata);
+    return (r.id==='covering'&&isLongRunCovering(l)?10:0)+(c.family==='trapezoidal'||c.family==='corrugated'?4:0)+(l.sold_by==='lineal'?3:0)+(Number(l.default_labour_rate??0)>0?1:0);
+   };
+   const ranked=[...fallbackPool].sort((a,b)=>score(b)-score(a)||a.name.localeCompare(b.name));
+   const i=ranked[0];usedIds.add(i.id);
+   const profileNote=r.id==='covering'&&family&&family!=='ambiguous'?`Plan specifies ${family} roofing — closest compatible match selected. Click Change to swap or teach Intelligence.`:'Best match from your component library. Click Change to swap.';
+   out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:`Best match: ${profileNote}`,zeroMaterialApproved:false,zeroLabourApproved:zeroLab(i.id)});
+  }
  }
  return out.filter(s=>out.filter(x=>x.libraryId===s.libraryId).length===1);
 }
@@ -171,10 +217,10 @@ function prepareForRoof(company:string,user:string,job:CostJob,roof:CanonicalRoo
   const pref=lib.businessMemory?preferredComponent(lib.businessMemory,r.id,family,{collectionId:String(lib.collection.id),collectionRevision:options.collectionRevision,currency:lib.currency,items:r.items}):null;
   const ownerChoice=chosen.some(c=>c.requirement===r.id&&c.origin==='owner');
   const items=pref?.reason&&!ownerChoice?[]:r.items.filter(i=>{
-   const l=lib.rows.find(x=>x.id===i.id)!;const identity=classifyRoofComponent(l,lib.metadata);
-   return l.is_system===false&&identity.requirement===r.id&&!identity.conflict&&r.id!=='labour'&&
-    (r.id!=='covering'||family===null||family!=='ambiguous'&&identity.family===family)&&
-    good(l.default_labour_rate)&&l.default_labour_rate>0&&good(l.default_material_rate)&&
+   const l=lib.rows.find(x=>x.id===i.id)!,c=classifyRoofComponent(l,lib.metadata);
+   return l.is_system===false&&r.id!=='labour'&&!c.conflict&&(c.requirement===null||c.requirement===r.id)&&
+    (r.id!=='covering'||family===null||family!=='ambiguous'&&c.family===family)&&
+    good(l.default_labour_rate)&&good(l.default_material_rate)&&
     (l.pricing_strategy==='per_unit'?l.default_material_rate>0:good(l.pack_price)&&l.pack_price>0);
   }).map(i=>({id:i.id,name:i.name,revision:i.revision,reason:'Current compatible native component; rates and quantity rules are calculated by QuoteCore.'}));
   if(pref?.reason&&!ownerChoice)held.push({requirement:r.id,reason:pref.reason});
@@ -197,7 +243,9 @@ function prepareForRoof(company:string,user:string,job:CostJob,roof:CanonicalRoo
    held.push({requirement:c.requirement,reason:'This retained product choice has no confirmed owner or current business-guidance binding. Business guidance changed or its original revision is unknown. Confirm this job product or choose a replacement.'});
    reconfirmComponentRequirements.push(c.requirement);continue;
   }
-  const option=candidates.find(r=>r.requirement===c.requirement),item=option?.items.find(i=>i.id===c.libraryId&&i.revision===c.libraryRevision);
+  const option=candidates.find(r=>r.requirement===c.requirement);
+  const rawOption=options.requirements.find(r=>r.id===c.requirement);
+  const item=c.origin==='owner'?(option?.items.find(i=>i.id===c.libraryId&&i.revision===c.libraryRevision)??rawOption?.items.find(i=>i.id===c.libraryId&&i.revision===c.libraryRevision)):option?.items.find(i=>i.id===c.libraryId&&i.revision===c.libraryRevision);
   const index=proposed.findIndex(s=>s.requirement===c.requirement);if(index>=0)proposed.splice(index,1);
   if(!option||!item||typeof c.reason!=='string'||!c.reason.trim()||c.reason.length>500){held.push({requirement:c.requirement,reason:'Chosen component is stale, incompatible or unavailable. Review the current library choice.'});continue;}
   attempted.push(c);
@@ -205,7 +253,8 @@ function prepareForRoof(company:string,user:string,job:CostJob,roof:CanonicalRoo
    const pref=preferredComponent(lib.businessMemory,option.requirement,family,{collectionId:String(lib.collection.id),collectionRevision:options.collectionRevision,currency:lib.currency,items:option.items});
    if(pref.reason||pref.preference&&(pref.preference.libraryId!==c.libraryId||pref.preference.libraryRevision!==c.libraryRevision))componentChoiceNotices.push({requirement:c.requirement,code:'owner-choice-differs',reason:pref.reason?`The explicit owner choice for this job is retained. Current business product guidance needs review: ${pref.reason}`:'The explicit owner choice for this job differs from the current approved business product preference. Review the job-specific choice; the saved business preference was not changed.'});
   }
-  proposed.push({requirement:option.requirement,libraryId:item.id,libraryRevision:item.revision,reason:c.reason,zeroMaterialApproved:false,zeroLabourApproved:false});
+  const chosenRow=lib.rows.find(x=>x.id===item.id);
+  proposed.push({requirement:option.requirement,libraryId:item.id,libraryRevision:item.revision,reason:c.reason,zeroMaterialApproved:false,zeroLabourApproved:Number(chosenRow?.default_labour_rate??0)===0});
  }
  for(const s of proposed){
   if(proposed.some(other=>other.requirement!==s.requirement&&other.libraryId===s.libraryId)){held.push({requirement:s.requirement,reason:'One component was selected for several requirements. Resolve possible duplicated scope.'});continue;}
@@ -216,6 +265,9 @@ function prepareForRoof(company:string,user:string,job:CostJob,roof:CanonicalRoo
  let preview:ReturnType<typeof costPreview>|null=null;
  if(selections.length){try{preview=calculateCostForRoof(company,user,job,roof,lib,{sourceFingerprint:options.fingerprint,selections},methods,requested);}catch{held.push({requirement:'combined',reason:'Combined native cost calculation needs review.'});}}
  for(const r of options.requirements)if(!selections.some(s=>s.requirement===r.id)&&!held.some(h=>h.requirement===r.id)){
+  // When matched components already supply embedded installation labour, do not
+  // emit an unnecessary hold for a separate standalone labour component.
+  if(r.id==='labour'&&preview&&preview.costs.labour>0)continue;
   const relevant=lib.rows.filter(l=>classifyRoofComponent(l,lib.metadata).requirement===r.id);
   const mismatch=r.id==='covering'&&family&&relevant.some(l=>{const c=classifyRoofComponent(l,lib.metadata);return c.family&&c.family!==family;});
   const problem=relevant.map(capabilityReason).find(Boolean);

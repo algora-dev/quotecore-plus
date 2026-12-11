@@ -45,14 +45,14 @@ export function requirementReview(roof:CanonicalRoof,history:readonly ScopeDecis
   if(id==='covering'||id==='underlay'||id==='labour'||id==='fixings')quantity=roof.quantities.find(x=>x.basis==='gross-surface'&&x.value!==null)??null;
   if(id==='penetrations')quantity=roof.quantities.find(x=>x.basis==='opening-count'&&x.value!==null)??null;
   if(id==='ridge'||id==='hip'||id==='valley'||id==='barge'||id==='gutter'||id==='fascia'){
-   const kind=id==='barge'?'rake-candidate':id==='gutter'||id==='fascia'?'eave-candidate':id;
-   const es=roof.edges.filter(e=>e.kind===kind);
+   const kinds:string[]=id==='fascia'?['eave-candidate','rake-candidate']:[id==='barge'?'rake-candidate':id==='gutter'?'eave-candidate':id];
+   const es=roof.edges.filter(e=>kinds.includes(e.kind));
    const known=es.filter(e=>e.physical!==null);if(known.length)partial={basis:'physical-length',unit:'m',value:known.reduce((n,e)=>n+e.physical!,0),features:known.map(e=>e.id)};
    // Keep measured plan runs visible when no physical length qualifies. This
    // observation is deliberately never assigned to quantity or native pricing.
    else if(es.length&&es.every(e=>Number.isFinite(e.projected)&&e.projected>=0)&&es.some(e=>e.projected>0))partial={basis:'projected-length',unit:'m',value:es.reduce((n,e)=>n+e.projected,0),features:es.map(e=>e.id)};
-   if(!roof.edgeGroupHeld?.includes(kind)){
-    const exact=(kind==='ridge'||kind==='hip'||kind==='valley')?roof.edgeGroupQuantities?.[kind]:undefined;
+   if(!kinds.some(k=>roof.edgeGroupHeld?.includes(k))){
+    const exact=kinds.length===1&&(kinds[0]==='ridge'||kinds[0]==='hip'||kinds[0]==='valley')?roof.edgeGroupQuantities?.[kinds[0]]:undefined;
     if(exact)quantity=exact.value===null?null:exact;else if(es.length&&es.every(e=>e.physical!==null))quantity={basis:'physical-length',unit:'m',value:es.reduce((s,e)=>s+e.physical!,0),features:es.map(e=>e.id)};
    }
   }

@@ -480,7 +480,7 @@ export function IntelligenceDashboard({
                                 onDeleteJob(j);
                               }}
                             >
-                              Confirm delete
+                              {linked ? 'Confirm delete (quote stays safe)' : 'Confirm delete'}
                             </QcButton>
                             <QcButton
                               size="sm"
@@ -501,16 +501,14 @@ export function IntelligenceDashboard({
                             >
                               {st.archived ? 'Restore' : 'Archive'}
                             </QcButton>
-                            {!linked && (
-                              <QcButton
-                                size="sm"
-                                variant="ghost"
-                                disabled={busy}
-                                onClick={() => setConfirmDeleteId(j.id)}
-                              >
-                                Delete
-                              </QcButton>
-                            )}
+                            <QcButton
+                              size="sm"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => setConfirmDeleteId(j.id)}
+                            >
+                              Delete
+                            </QcButton>
                           </>
                         )}
                       </div>

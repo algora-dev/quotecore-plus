@@ -14,6 +14,7 @@ export type PerimeterPointFeature={
  kind:PerimeterPointKind;
  label:string;
  point:XY;
+ point3d?:[number,number,number];
  z?:number;
  incidentEdgeIds:string[];
  systems:PerimeterSystem[];
@@ -88,24 +89,25 @@ function sumEdgeLength(edges:readonly RoofReviewEdge[]):number|null{
  return null;
 }
 
-/** Estimate vertex elevation from 3D group documents when available, matching 2D plan position. */
-function estimateVertexElevation(view:RoofReviewView,pt:XY):number|undefined{
- // Build 2D->3D vertex elevation lookup lazily from reconstructed 3D faces when scale is uniform.
+/** Estimate exact 3D vertex coordinates from 3D group documents when available, matching 2D plan position. */
+function estimateVertex3d(view:RoofReviewView,pt:XY):[number,number,number]|undefined{
  for(const group of view.groups){
   const doc=group.document;
   if(!doc||!doc.faces.length)continue;
-  // Match by face outer rings against view.faces rings (exact same vertex ordering).
   for(const face3d of doc.faces){
    const face2d=view.faces.find(f=>f.id===face3d.id);
    if(!face2d||face2d.ring.length!==face3d.outer.length)continue;
    const span2d=Math.max(...face2d.ring.map(v=>Math.abs(v[0])),...face2d.ring.map(v=>Math.abs(v[1])),1);
    const tol=Math.max(1e-3,span2d*1e-4);
    for(let i=0;i<face2d.ring.length;i++){
-    if(pointDist(face2d.ring[i],pt)<=tol)return face3d.outer[i][2];
+    if(pointDist(face2d.ring[i],pt)<=tol)return [face3d.outer[i][0],face3d.outer[i][1],face3d.outer[i][2]];
    }
   }
  }
  return undefined;
+}
+function estimateVertexElevation(view:RoofReviewView,pt:XY):number|undefined{
+ return estimateVertex3d(view,pt)?.[2];
 }
 
 export function derivePerimeterFeatures(view:RoofReviewView):PerimeterSummary{
@@ -121,9 +123,10 @@ export function derivePerimeterFeatures(view:RoofReviewView):PerimeterSummary{
  const rakeEdges=view.edges.filter(e=>isRakeKind(e.kind));
  const ridgeEdges=view.edges.filter(e=>e.kind==='ridge');
 
- // Fascia & spouting derive from horizontal eave candidates by default; rakes
- // stay separate as barge runs (never automatic spouting).
- const fasciaEdgeIds=eaveEdges.map(e=>e.id);
+ // Fascia includes horizontal eaves + rakes/barges (full perimeter fascia);
+ // Spouting / Gutter = horizontal eaves only (Fascia minus rakes/barges).
+ const fasciaEdges=[...eaveEdges,...rakeEdges];
+ const fasciaEdgeIds=fasciaEdges.map(e=>e.id);
  const spoutingEdgeIds=eaveEdges.map(e=>e.id);
  const bargeEdgeIds=rakeEdges.map(e=>e.id);
 
@@ -153,12 +156,13 @@ export function derivePerimeterFeatures(view:RoofReviewView):PerimeterSummary{
     const num=kind==='external-corner'?++extIdx:++intIdx;
     const label=kind==='external-corner'?`External corner ${num}`:`Internal corner ${num}`;
     const edgeText=inc.map(e=>`${e.label} (${e.kind})`).join(' & ');
+    const p3=estimateVertex3d(view,xy);
     points.push({
      id:kind==='external-corner'?`ext-corner-${num}`:`int-corner-${num}`,
      kind,
      label,
      point:xy,
-     z:estimateVertexElevation(view,xy),
+     ...(p3?{point3d:p3,z:p3[2]}:{}),
      incidentEdgeIds:inc.map(e=>e.id),
      systems,
      reviewCandidate:false,
@@ -221,12 +225,13 @@ export function derivePerimeterFeatures(view:RoofReviewView):PerimeterSummary{
     apexIdx+=1;
     const inc=[e1.id,e2.id,...incidentAt(apex,ridgeEdges).map(r=>r.id)];
     const reviewCandidate=!hasRidge||dot>0.5;
+    const p3Apex=estimateVertex3d(view,apex);
     points.push({
      id:`gable-apex-${apexIdx}`,
      kind:'gable-apex',
      label:`Gable apex ${apexIdx}`,
      point:apex,
-     z:zApex,
+     ...(p3Apex?{point3d:p3Apex,z:p3Apex[2]}:zApex!==undefined?{z:zApex}:{}),
      incidentEdgeIds:inc,
      systems:['barge','fascia'],
      corroboratedByRidge:hasRidge,
@@ -243,7 +248,7 @@ export function derivePerimeterFeatures(view:RoofReviewView):PerimeterSummary{
   fasciaEdgeIds,
   spoutingEdgeIds,
   bargeEdgeIds,
-  fasciaLengthM:sumEdgeLength(eaveEdges),
+  fasciaLengthM:sumEdgeLength(fasciaEdges),
   spoutingLengthM:sumEdgeLength(eaveEdges),
   bargeLengthM:sumEdgeLength(rakeEdges),
   points,

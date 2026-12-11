@@ -190,6 +190,7 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
   }finally{advancingRef.current=false;setAdvancing(false);}
  }
  async function workbenchCommand(action:string,fields:Record<string,unknown>={}){
+  if(action==='library-picker'||action==='agent-material-preview'){if(!latestRow.current)return null;return request({action,id:latestRow.current.id,revision:latestRow.current.revision,...fields});}
   if(lock.current||!latestRow.current)throw Error('An operation is already running');
   lock.current=true;setBusy('Applying the review change…');setError('');
   try{

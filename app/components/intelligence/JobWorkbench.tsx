@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
+import {Fragment,useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {QcButton} from '../ui/v2/QcButton';
 import {UnifiedRoofReview} from './UnifiedRoofReview';
 import {CalibrationEvidence} from './CalibrationEvidence';
@@ -19,7 +19,8 @@ import {readRetainedPlanImage,useSharedPlanPreview} from './native-plan-preview'
 import {currentAgent,candidateGroups} from '@/app/lib/intelligence/owner-pilot/estimating-agent';
 import {currentSourceHash,currentSourceKind} from '@/app/lib/intelligence/owner-pilot/job-sources';
 import {calibrationReadyForHandoff} from '@/app/lib/intelligence/owner-pilot/agent-calibration';
-import {requirementReview} from '@/app/lib/intelligence/roofing/requirements';
+import {requirementReview,type RequirementId} from '@/app/lib/intelligence/roofing/requirements';
+import {coveringProfileEvidence,measurementCompatible,type ProfileFamily} from '@/app/lib/intelligence/roofing/component-vocabulary';
 import {requestedRequirements,suggestJobName} from '@/app/lib/intelligence/roofing/intake-scope';
 import type {State,Point} from '@/app/lib/intelligence/owner-pilot/core';
 import type {CanonicalRoof} from '@/app/lib/intelligence/roofing/canonical-review';
@@ -41,6 +42,9 @@ const priceQuantity=(line:CostPreview['lines'][number])=>`${fmt(line.nativeQuant
 type Focus='calibrate'|'choose_page'|'choose_group'|'choose_layer'|'edit_geometry'|'edit_scope'|'';
 type HubTab='calibration'|'plan'|'model'|'materials';
 type MaterialsSubTab='list'|'cutlist'|'offcuts';
+type PickerItem={id:string;name:string;revision:string|null;collectionId:string|null;collectionName:string;inActiveCollection:boolean;measurementType:string;soldBy:string|null;coverWidthMm:number|null;materialRate:number;labourRate:number;requirement:string|null;family:string|null};
+type PickerCatalog={activeCollectionId:string|null;activeCollectionName:string;currency:string;items:PickerItem[]};
+const profileDisplay=(p:ProfileFamily|'ambiguous'|null)=>p==='trapezoidal'?'Trapezoidal long run':p==='corrugated'?'Corrugated long run':p==='standing-seam'?'Standing seam':p==='membrane'?'Membrane roofing':p==='tile'?'Roof tile':p==='ambiguous'?'Multiple profiles noted':null;
 
 const HUB_TABS:{id:HubTab;step:string;label:string}[]=[
  {id:'calibration',step:'1',label:'Calibration'},
@@ -60,6 +64,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
  const jobNameEdited=useRef(false);
  useEffect(()=>{if(!jobNameEdited.current)setJobName(suggestedName);},[suggestedName]);
  const [scopeRequirement,setScopeRequirement]=useState<string>();
+ const [pickerReq,setPickerReq]=useState<RequirementId|null>(null),[pickerQuery,setPickerQuery]=useState(''),[pickerRemember,setPickerRemember]=useState(false),[pickerCatalog,setPickerCatalog]=useState<PickerCatalog|null>(null),[pickerLoading,setPickerLoading]=useState(false);
  const stageSection=useRef<HTMLElement>(null),feedbackSection=useRef<HTMLDivElement>(null),previousStage=useRef(stage);
  const sourceSection=useRef<HTMLDivElement>(null),reviewSection=useRef<HTMLDivElement>(null),focusSection=useRef<HTMLDivElement>(null),estimateSection=useRef<HTMLDivElement>(null),finalSection=useRef<HTMLDivElement>(null);
  const disabled=busy||pending,current=!!a&&a.revision===revision,prepared=current?a.prepared:undefined;
@@ -124,9 +129,35 @@ export function JobWorkbench(props:JobWorkbenchProps){
  const unmeasuredTodoCount=useMemo(()=>requirements.filter(r=>r.applicability!=='excluded'&&!pricedReqIds.has(r.id)&&(r.quantity?.value==null||r.quantity.value<=0)&&requested.has(r.id)).length,[requirements,pricedReqIds,requested]);
  const pitches=candidate?[...new Set(candidate.faces.map(f=>f.pitch).filter((x):x is number=>x!==null))]:[];
  const pitchLabel=pitches.length===1?`${fmt(pitches[0])}° pitch`:pitches.length>1?`${fmt(Math.min(...pitches))}°–${fmt(Math.max(...pitches))}°`:null;
+ const planProfile=useMemo(()=>coveringProfileEvidence(s),[s]);
+ const planProfileText=profileDisplay(planProfile);
+ const coveringSelection=prepared?.selections.find(c=>c.requirement==='covering');
+ const coveringIsBestMatch=!!coveringSelection?.reason?.startsWith('Best match');
+ const totalEmbeddedLabour=preview?.costs.labour??prepared?.estimate?.costs.labour??0;
+ const totalMaterialCost=preview?.costs.material??prepared?.estimate?.costs.material??0;
  const activeHubTab:HubTab=stage==='plan'||stage==='model'||stage==='materials'?stage:'calibration';
  const linked=props.linkedWorkspace;
  const readyFingerprint=preview?.fingerprint??(props.reviewed&&s.roofCostReview?s.roofCostReview.fingerprint:undefined);
+
+ async function openPicker(req:RequirementId){
+  if(pickerReq===req){setPickerReq(null);return;}
+  setPickerReq(req);setPickerQuery('');setPickerRemember(false);
+  if(!pickerCatalog&&!pickerLoading){
+   setPickerLoading(true);
+   try{
+    const res=await props.command('library-picker') as {libraryPicker?:PickerCatalog}|null;
+    if(res?.libraryPicker)setPickerCatalog(res.libraryPicker);
+   }catch{/* fallback to existing options */}
+   finally{setPickerLoading(false);}
+  }
+ }
+
+ async function applyPickedComponent(req:RequirementId,item:PickerItem){
+  if(!item.revision)return;
+  const profileFamily=req==='covering'&&planProfile&&planProfile!=='ambiguous'?planProfile:null;
+  const ok=await command('agent-select-component',{requirement:req,libraryId:item.id,libraryRevision:item.revision,rememberForBusiness:pickerRemember,profileFamily});
+  if(ok){setPickerReq(null);setPickerQuery('');setPickerRemember(false);}
+ }
 
  function handlePrimaryTransfer(){
   const targetName=jobName.trim()||suggestedName;
@@ -144,7 +175,11 @@ export function JobWorkbench(props:JobWorkbenchProps){
    <div className="qc-intel-kpi"><strong>{planAreaM2!==null?`${fmt(planAreaM2)} m²`:'—'}</strong><span>Plan area (before pitch)</span></div>
    <div className="qc-intel-kpi"><strong>{surfaceAreaM2!==null?`${fmt(surfaceAreaM2)} m²`:'Pending pitch'}</strong><span>Roof surface (incl. pitch)</span></div>
    <div className="qc-intel-kpi"><strong>{candidate.faces.length} faces · {candidate.edges.length} edges</strong><span>{pitchLabel??'Measured roof geometry'}</span></div>
-   <div className="qc-intel-kpi"><strong>{directCost?money(directCost.amount,directCost.currency):sheetPurchase?`${sheetPurchase.newSheets} sheets · ${fmt(sheetPurchase.purchasedLinealM)} lm`:'Measured'}</strong><span>{directCost?`${activeLines.length} priced${unpricedMeasuredRows.length?` · ${unpricedMeasuredRows.length} needs pricing`:''}`:sheetPurchase?'Sheet purchase plan':'Ready for Job Space'}</span></div>
+   <div className="qc-intel-kpi"><strong>{directCost?money(directCost.amount,directCost.currency):sheetPurchase?`${sheetPurchase.newSheets} sheets · ${fmt(sheetPurchase.purchasedLinealM)} lm`:'Measured'}</strong><span>{directCost?`${activeLines.length} priced${totalEmbeddedLabour>0?` · incl. ${money(totalEmbeddedLabour,directCost.currency)} labour`:''}`:sheetPurchase?'Sheet purchase plan':'Ready for Job Space'}</span></div>
+  </div>}
+  {candidate&&(planProfileText||coveringLine)&&<div className="qc-intel-spec-banner" aria-label="Detected roofing specification">
+   <span>{planProfileText?<>Plan calls for <strong>{planProfileText}</strong></>:<>Roof covering</>} {coveringLine?<>→ <strong>{coveringLine.name}</strong> {coveringIsBestMatch&&<span className="qc-intel-pill" data-tone="accent" style={{marginLeft:6}}>Best match</span>}</>:<>→ <span className="qc-intel-pill" data-tone="warning">Select covering product</span></>}</span>
+   <QcButton size="sm" variant="ghost" disabled={locked} onClick={()=>{chooseStage('materials');setMaterialsTab('list');void openPicker('covering');}}>{coveringLine?'Change covering':'Match covering'}</QcButton>
   </div>}
 
   <JobReadiness readiness={readiness} packet={packet} expanded={stage==='overview'} busy={locked} onOverview={()=>chooseStage('calibration')} onReview={reviewAction} openWorkspace={props.openWorkspace?()=>props.openWorkspace!(jobName.trim()||suggestedName):undefined}/>
@@ -197,15 +232,68 @@ export function JobWorkbench(props:JobWorkbenchProps){
    {materialsTab==='list'&&<>
     <section className="qc-owner-card">
      <div className="qc-owner-head" style={{alignItems:'center'}}>
-      <div><h3>Materials &amp; pricing</h3>{prepared?.estimate?<p><strong>{money(prepared.estimate.costs.direct,prepared.estimate.currency)}</strong> · direct cost before margin &amp; tax{provisional?' · provisional scale':''}</p>:<p>Measured quantities appear below. Items without a matched product transfer as Needs pricing.</p>}</div>
+      <div><h3>Materials &amp; pricing</h3>{prepared?.estimate?<p><strong>{money(prepared.estimate.costs.direct,prepared.estimate.currency)}</strong> direct cost · Materials {money(totalMaterialCost,prepared.estimate.currency)} · Component labour {money(totalEmbeddedLabour,prepared.estimate.currency)}{provisional?' · provisional scale':''}</p>:<p>Measured quantities appear below. Click <strong>Add / Change</strong> on any line to match a product from your component library.</p>}</div>
       {candidate&&<QcButton size="sm" disabled={locked} onClick={()=>void command('agent-reprice')}>Refresh prices</QcButton>}
      </div>
-     {requirements.length>0&&<div className="qc-owner-table"><table><thead><tr><th>Work</th><th>Measured</th><th>Product &amp; cost</th></tr></thead><tbody>{requirements.map(r=>{const q=r.quantity??r.observedQuantity,line=prepared?.estimate?.lines.find(l=>l.requirement===r.id),held=prepared?.held.find(h=>h.requirement===r.id);return <tr key={r.id}><td>{r.label}</td><td>{q?.value==null?'Not established':`${fmt(q.value)} ${q.unit}`}{q&&<small className="block">{quantityBasis(q.basis)} · {q.features.length} source features</small>}{r.applicability==='excluded'?' · excluded':!r.quantity&&q?(q.basis==='projected-length'?' · projected only':' · partial') :''}</td><td>{line?<>{line.name} · <strong>{money(line.materialCost+line.labourCost,prepared!.estimate!.currency)}</strong><small className="block">{priceQuantity(line)}</small></>:r.quantity?.value!=null&&r.quantity.value>0&&r.applicability!=='excluded'?<span className="qc-intel-pill" data-tone="warning">Needs pricing · transfers measured</span>:held?.reason??r.reason}</td></tr>;})}</tbody></table></div>}
-     {options.length>0&&<details open><summary>Match remaining company products ({options.length})</summary><div className="qc-owner-form" style={{marginTop:8}}>{options.map(option=><ComponentChoice key={`${option.requirement}:${option.items.map(i=>i.revision).join(',')}`} option={option} busy={locked} choose={(requirement,libraryId,libraryRevision)=>void command('agent-select-component',{requirement,libraryId,libraryRevision})}/>)}</div></details>}
+     {requirements.length>0&&<div className="qc-owner-table"><table><thead><tr><th>Work</th><th>Measured</th><th>Product &amp; cost</th><th>Action</th></tr></thead><tbody>{requirements.map(r=>{
+      const q=r.quantity??r.observedQuantity,line=prepared?.estimate?.lines.find(l=>l.requirement===r.id),held=prepared?.held.find(h=>h.requirement===r.id);
+      const sel=prepared?.selections.find(x=>x.requirement===r.id);
+      const isBest=!!sel?.reason?.startsWith('Best match');
+      const isEmbeddedLabour=r.id==='labour'&&!line&&totalEmbeddedLabour>0;
+      const canPick=r.applicability!=='excluded'&&r.id!=='labour'&&r.quantity?.value!=null&&r.quantity.value>0;
+      const isPickerOpen=pickerReq===r.id;
+      const query=pickerQuery.trim().toLowerCase();
+      const filteredItems=(pickerCatalog?.items??[]).filter(item=>{
+       if(query&&!item.name.toLowerCase().includes(query)&&!item.collectionName.toLowerCase().includes(query))return false;
+       return measurementCompatible(r.id,item.measurementType);
+      }).sort((a,b)=>{
+       const sa=(a.inActiveCollection?20:0)+(a.requirement===r.id?10:0)+(r.id==='covering'&&planProfile&&a.family===planProfile?5:0);
+       const sb=(b.inActiveCollection?20:0)+(b.requirement===r.id?10:0)+(r.id==='covering'&&planProfile&&b.family===planProfile?5:0);
+       return sb-sa||a.name.localeCompare(b.name);
+      });
+      return <Fragment key={r.id}>
+       <tr>
+        <td><strong>{r.label}</strong></td>
+        <td>{q?.value==null?'Not established':`${fmt(q.value)} ${q.unit}`}{q&&<small className="block">{quantityBasis(q.basis)} · {q.features.length} source features</small>}{r.applicability==='excluded'?' · excluded':!r.quantity&&q?(q.basis==='projected-length'?' · projected only':' · partial') :''}</td>
+        <td>
+         {line?<>
+          {line.name} · <strong>{money(line.materialCost+line.labourCost,prepared!.estimate!.currency)}</strong>
+          {isBest&&<span className="qc-intel-pill" data-tone="accent" style={{marginLeft:6}}>Best match</span>}
+          {line.labourRate===0&&<span className="qc-intel-pill" data-tone="neutral" style={{marginLeft:6}}>Material only · no labour rate</span>}
+          <small className="block">{priceQuantity(line)}{line.labourCost>0?` · incl. ${money(line.labourCost,prepared!.estimate!.currency)} labour`:''}</small>
+         </>:isEmbeddedLabour?<>
+          <span className="qc-intel-pill" data-tone="success">Derived from components</span>
+          <small className="block">{money(totalEmbeddedLabour,prepared!.estimate!.currency)} total labour included across matched components</small>
+         </>:r.quantity?.value!=null&&r.quantity.value>0&&r.applicability!=='excluded'?<span className="qc-intel-pill" data-tone="warning">Needs pricing · transfers measured</span>:held?.reason??r.reason}
+        </td>
+        <td>{canPick&&<QcButton size="sm" variant={line?'ghost':'primary'} disabled={locked} onClick={()=>void openPicker(r.id)}>{isPickerOpen?'Close':line?'Change':'+ Add component'}</QcButton>}</td>
+       </tr>
+       {isPickerOpen&&<tr><td colSpan={4} style={{background:'var(--qc-bg-subtle)',padding:14}}>
+        <div className="qc-owner-form" style={{gap:10}}>
+         <div className="qc-owner-head" style={{alignItems:'center'}}>
+          <strong>Choose component for {r.label}</strong>
+          {pickerCatalog&&<small>Active quote library: <strong>{pickerCatalog.activeCollectionName}</strong></small>}
+         </div>
+         <input type="search" className="qc-owner-input" placeholder="Search your component libraries by name or collection…" value={pickerQuery} onChange={e=>setPickerQuery(e.target.value)} aria-label={`Search components for ${r.label}`}/>
+         <label className="qc-owner-check" style={{fontSize:13}}><input type="checkbox" checked={pickerRemember} onChange={e=>setPickerRemember(e.target.checked)}/>Remember this match in Intelligence for future {r.id==='covering'&&planProfile&&planProfile!=='ambiguous'?`${planProfile} roofing`:r.label.toLowerCase()} jobs</label>
+         {pickerLoading?<p role="status">Loading your component libraries…</p>:filteredItems.length===0?<p className="qc-owner-muted">No compatible components matched “{pickerQuery}”.</p>:<div className="qc-intel-picker-list">
+          {filteredItems.slice(0,18).map(item=><div key={item.id} className="qc-intel-picker-row">
+           <div>
+            <strong>{item.name}</strong> <small>· {item.collectionName}{item.coverWidthMm?` · ${item.coverWidthMm} mm cover`:''}</small>
+            <small className="block">{money(item.materialRate,pickerCatalog?.currency??'NZD')} mat {item.labourRate>0?`· ${money(item.labourRate,pickerCatalog?.currency??'NZD')} lab`:'· Material only (no labour rate)'}</small>
+           </div>
+           {item.inActiveCollection&&item.revision?<QcButton size="sm" variant="primary" disabled={locked} onClick={()=>void applyPickedComponent(r.id,item)}>Apply</QcButton>:<span className="qc-intel-pill" data-tone="neutral" title="Move or copy this component into your active quote library to apply directly">Other library</span>}
+          </div>)}
+         </div>}
+        </div>
+       </td></tr>}
+      </Fragment>;
+     })}</tbody></table></div>}
+     {options.length>0&&<details><summary>Other suggested product options ({options.length})</summary><div className="qc-owner-form" style={{marginTop:8}}>{options.map(option=><ComponentChoice key={`${option.requirement}:${option.items.map(i=>i.revision).join(',')}`} option={option} busy={locked} choose={(requirement,libraryId,libraryRevision)=>void command('agent-select-component',{requirement,libraryId,libraryRevision})}/>)}</div></details>}
     </section>
     {candidate&&<MeasurementGroups key={`${hash}:${s.measurementGroups?.revision??0}`} roof={candidate} saved={s.measurementGroups} busy={locked||!current} materialPurchaseActive={!!coveringLine?.materialPurchase} save={change=>command('agent-measurement-groups',{change})}/>}
    </>}
-   {(materialsTab==='cutlist'||materialsTab==='offcuts')&&candidate&&<MaterialPlanning key={`${hash}:${materialComponent?.componentId??''}:${materialComponent?.componentRevision??''}:${JSON.stringify(s.agentMaterialSettings??null)}`} expanded viewMode={materialsTab} state={s} component={materialComponent} busy={locked} current={current&&['audit','review'].includes(a?.stage??'')} save={settings=>command('agent-material-settings',{settings})} clear={()=>command('agent-material-clear')} onSaveProfile={materialComponent?stock=>command('business-preference-save',{scope:'company',approved:true,preference:{kind:'stock',libraryId:materialComponent.componentId,libraryRevision:materialComponent.componentRevision,...stock}}):undefined}/>}
+   {(materialsTab==='cutlist'||materialsTab==='offcuts')&&candidate&&<MaterialPlanning key={`${hash}:${materialComponent?.componentId??''}:${materialComponent?.componentRevision??''}:${JSON.stringify(s.agentMaterialSettings??null)}`} expanded viewMode={materialsTab} state={s} component={materialComponent} onSelectCovering={()=>{setMaterialsTab('list');void openPicker('covering');}} loadPreview={async(coverMm,maxLengthMm)=>{const res=await command('agent-material-preview',{coverMm,maxLengthMm,componentId:materialComponent?.componentId,componentRevision:materialComponent?.componentRevision}) as {previewPlan?:State['agentMaterialPlan']}|null;return res?.previewPlan;}} busy={locked} current={current&&['audit','review'].includes(a?.stage??'')} save={settings=>command('agent-material-settings',{settings})} clear={()=>command('agent-material-clear')} onSaveProfile={materialComponent?stock=>command('business-preference-save',{scope:'company',approved:true,preference:{kind:'stock',libraryId:materialComponent.componentId,libraryRevision:materialComponent.componentRevision,...stock}}):undefined}/>}
   </div>}
 
   {/* Persistent Bottom Fast-Track Transfer Bar (Always accessible — bypass any tab) */}

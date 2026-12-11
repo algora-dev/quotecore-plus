@@ -97,6 +97,13 @@ test('simple 2-ended gable roof: 2 genuine gable apexes, 4 external eave-barge c
  assert.equal(out.spoutingEdgeIds.length,2);
  assert.equal(out.bargeEdgeIds.length,4);
  assert(Math.abs((out.bargeLengthM??0)-13.416)<1e-3);
+ // Fascia includes eaves + rakes/barges; spouting equals fascia minus barges.
+ assert.equal(out.fasciaEdgeIds.length,6);
+ assert(Math.abs((out.fasciaLengthM??0)-33.416)<1e-3);
+ assert(Math.abs((out.fasciaLengthM!-out.bargeLengthM!)-out.spoutingLengthM!)<1e-3);
+ // 3D coordinates are derived for 3D viewer markers on corners and gable apexes.
+ assert(out.gableApexes.every(a=>Array.isArray(a.point3d)&&a.point3d.length===3&&Math.abs(a.point3d[2]-1.5)<1e-3));
+ assert(out.externalCorners.every(c=>Array.isArray(c.point3d)&&c.point3d.length===3));
 });
 
 test('mono-pitch roof with split collinear rake produces 0 false gable apexes and 4 corners',()=>{

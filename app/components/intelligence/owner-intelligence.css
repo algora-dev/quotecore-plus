@@ -133,3 +133,10 @@
 .qc-intel-dot{width:9px;height:9px;border-radius:999px;display:inline-block}
 .qc-intel-legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--qc-text-secondary);align-items:center}
 .qc-intel-legend-item{display:inline-flex;align-items:center;gap:6px}
+
+/* ─── Plan Spec Banner & Inline Searchable Component Picker ─── */
+.qc-intel-spec-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:12px;border:1px solid rgba(255,107,53,.28);background:linear-gradient(90deg,rgba(255,107,53,.06),rgba(255,255,255,0))}
+.qc-intel-picker-list{display:grid;gap:6px;max-height:260px;overflow-y:auto;padding-right:2px}
+.qc-intel-picker-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:9px;border:1px solid var(--qc-border-divider);background:var(--qc-bg-surface);transition:border-color .15s ease}
+.qc-intel-picker-row:hover{border-color:rgba(255,107,53,.45)}
+.qc-intel-picker-row.is-current{border-color:#ff6b35;background:#fff7ed}
