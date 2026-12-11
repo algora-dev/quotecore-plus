@@ -32,7 +32,7 @@ export type JobWorkbenchProps={
  review:ReviewTaskPacket|null;candidate:CanonicalRoof|null;preview?:CostPreview;reviewed?:boolean;handoffEnabled?:boolean;focusAction?:string;
  command:(action:string,fields?:Record<string,unknown>)=>Promise<unknown>;
  prepare:(mode:'native'|'agent',consent:boolean)=>void;resume:()=>void;pause?:()=>void;openSource:()=>Promise<string>;openPlan:()=>Promise<string>;
- nativeDraft?:ReactNode;initialReviewStage?:ReviewStage;openWorkspace?:(jobName?:string)=>void;openTakeoff?:(jobName?:string)=>void;completeQuotation?:(fingerprint:string,jobName?:string)=>void;
+ nativeDraft?:ReactNode;initialReviewStage?:ReviewStage;openWorkspace?:(jobName?:string)=>void;openTakeoff?:(jobName?:string)=>void;retryDrawings?:()=>void;completeQuotation?:(fingerprint:string,jobName?:string)=>void;
  onReviewAction:(request:ReviewTaskActionRequest)=>void;onReviewBatch?:(packetFingerprint:string,items:{taskId:string;actionId:string}[])=>void;advanced:()=>void;reviewEstimate:()=>void;confirmReview:(fingerprint:string)=>void;handoff:()=>void;
 };
 const fmt=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:3});
@@ -299,20 +299,32 @@ export function JobWorkbench(props:JobWorkbenchProps){
   {/* Persistent Bottom Fast-Track Transfer Bar (Always accessible — bypass any tab) */}
   <div ref={finalSection} tabIndex={-1}>
    <section className="qc-owner-card qc-intel-transfer-bar" aria-label="Save and transfer to Job Space">
-    {linked?<>
-     <div className="qc-owner-head" style={{alignItems:'center'}}>
-      <div>
-       <h3>{linked.componentCount===0?'Job Space created — items not transferred yet':'Linked to Job Space'}</h3>
-       <p>{linked.componentCount===0?'An earlier transfer did not finish importing your measurements into this Job Space. Click below to finish importing all priced and measured items now.':`This job has been saved into QuoteCore+ Job Space${linked.jobName?` as “${linked.jobName}”`:''}. Later edits here will not overwrite your Job Space.`}</p>
+    {linked?(()=>{
+     const transferComplete=linked.pricedTransferComplete??((linked.importedLineCount??0)>0||((linked.componentCount??0)>0&&(linked.unpricedPlaceholderCount??0)===0));
+     const hasUserEdits=(linked.userEditedComponentCount??0)>0;
+     const hasOnlyLegacyPlaceholders=!transferComplete&&!hasUserEdits&&(linked.unpricedPlaceholderCount??0)>0;
+     const canFinishTransfer=!transferComplete&&!hasUserEdits;
+     const retention=linked.drawingRetention;
+     const retentionNeedsAction=retention?.status==='failed'||retention?.status==='needs-plan-image';
+     return <>
+      <div className="qc-owner-head" style={{alignItems:'center'}}>
+       <div>
+        <h3>{canFinishTransfer?(hasOnlyLegacyPlaceholders?'Job Space has unpriced placeholders — finish priced transfer':'Job Space created — items not transferred yet'):hasUserEdits&&!transferComplete?'Linked Job Space has manual edits':'Linked to Job Space'}</h3>
+        <p>{canFinishTransfer?(hasOnlyLegacyPlaceholders?'This Job Space was opened earlier with unpriced placeholders only. Click below to transfer all priced items with rates intact.':`Digital Takeoff or a blank draft was opened${linked.jobName?` as “${linked.jobName}”`:''}, and your Intelligence estimate has not been transferred yet. Click below to finish transferring all priced and measured items.`):hasUserEdits&&!transferComplete?`This Job Space${linked.jobName?` (“${linked.jobName}”)`:''} already has manual edits. Open it directly so your changes are not overwritten.`:`This job has been saved into QuoteCore+ Job Space${linked.jobName?` as “${linked.jobName}”`:''}. Later edits here will not overwrite your Job Space.`}</p>
+       </div>
+       <div className="qc-owner-actions">
+        {canFinishTransfer&&props.completeQuotation&&canTransferMeasured&&<QcButton variant="primary" disabled={locked||(canCompletePriced&&!props.handoffEnabled)} onClick={handlePrimaryTransfer}>{canCompletePriced&&!readyFingerprint?'Prepare & Finish Transfer →':'Finish Transfer to Job Space →'}</QcButton>}
+        <a href={linked.href} className="qc-button" data-qc-component="C02" data-qc-variant={canFinishTransfer?'ghost':'primary'} data-qc-size="md">Open linked Job Space →</a>
+        {props.openTakeoff?<QcButton variant="ghost" disabled={locked} onClick={()=>props.openTakeoff!(jobName.trim()||suggestedName)}>Digital Takeoff</QcButton>:linked.takeoffHref&&<a href={linked.takeoffHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Digital Takeoff</a>}
+        <a href={linked.customerHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Customer quote</a>
+       </div>
       </div>
-      <div className="qc-owner-actions">
-       {linked.componentCount===0&&props.completeQuotation&&canTransferMeasured&&<QcButton variant="primary" disabled={locked||(canCompletePriced&&!props.handoffEnabled)} onClick={handlePrimaryTransfer}>{canCompletePriced&&!readyFingerprint?'Prepare & Finish Transfer →':'Finish Transfer to Job Space →'}</QcButton>}
-       <a href={linked.href} className="qc-button" data-qc-component="C02" data-qc-variant={linked.componentCount===0?'ghost':'primary'} data-qc-size="md">Open linked Job Space →</a>
-       {linked.takeoffHref&&<a href={linked.takeoffHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Digital Takeoff</a>}
-       <a href={linked.customerHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Customer quote</a>
-      </div>
-     </div>
-    </>:<>
+      {retentionNeedsAction&&<div className="qc-owner-warning" role="alert" style={{marginTop:10,display:'flex',alignItems:'center',justifyContent:'space-between',gap:12,flexWrap:'wrap'}}>
+       <span>{retention.status==='failed'?(retention.error??'The source drawing could not be verified on this Job Space.'):`Page ${retention.selectedPage} image has not been prepared for Digital Takeoff yet.`}</span>
+       {props.retryDrawings&&<QcButton size="sm" variant="primary" disabled={locked} onClick={props.retryDrawings}>Retry drawing copy</QcButton>}
+      </div>}
+     </>;
+    })():<>
      <div className="qc-intel-transfer-top">
       <div className="qc-intel-transfer-name">
        <label>

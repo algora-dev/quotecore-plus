@@ -23,7 +23,8 @@ import {requestAgentDecision,agentProviderReady} from './agent-provider.server';
 import {AgentDecisionError} from './estimating-agent';
 import {readVisibleBusinessRules,readCurrentBusinessRules,prepareBusinessMemory,decisionBusinessMemory,makeBusinessPreference,parseBusinessPreference,isBusinessPreference,businessPreferenceSlot,preferredStockProfile,stockPreferenceDismissed,dismissJobStockSettings,dropDismissedInheritedStock,BUSINESS_PREFERENCE_PREFIX} from './business-memory';
 import {requestIntelligenceNativeAccess,freshIntelligenceNativeAccess} from './native-access.server';
-import {openNativeWorkspace,completeNativeQuotation,nativeWorkspaceRuleSnapshot,readLinkedWorkspaces} from './native-workspace.server';
+import {openNativeWorkspace,completeNativeQuotation,nativeWorkspaceRuleSnapshot,readLinkedWorkspaces,retryNativeWorkspaceDrawings,mintNativeWorkspacePlanImageUpload,commitNativeWorkspacePlanImageUpload,verifyLinkedQuoteDrawings,type WorkspacePlanFiles} from './native-workspace.server';
+import {deleteIntelligenceJobSafely,findRetainedPageImageAsset,resolveSelectedPlanSelection} from './native-workspace-helpers';
 import {parseQuoteCompletionIntent,isCurrentReviewedCompletion,validateCompletionRevision} from './quote-completion-intent';
 import {QUOTE_TEMPLATE_COLUMNS,bindQuoteTemplatePreference,type QuoteTemplate} from './quote-preferences';
 import {prepareAgentRoofReview,restoredAgentRoof,agentGeometryFingerprint} from '../roofing/agent-review';
@@ -110,6 +111,37 @@ async function verifyAgentSources(a:Access,row:Row){
   const image=await bytes(a,row,'png');if(image.byteLength!==plan.bytes||digest(image)!==plan.hash)throw Error('Retained calibration image changed');
  }
  return activeBytes;
+}
+async function readWorkspacePlanFiles(a:Access,row:Row,verifiedActiveBytes?:Buffer|null):Promise<WorkspacePlanFiles>{
+ const s=row.state;
+ if(!s.source)return {};
+ const selection=resolveSelectedPlanSelection(s);
+ if(s.source.kind==='image'){
+  const imgBytes=verifiedActiveBytes&&currentSourceHash(s)===s.source.hash?verifiedActiveBytes:await bytes(a,row,'png');
+  return {planImage:{name:s.source.name,bytes:imgBytes,hash:s.plan?.hash??s.source.hash,page:1,width:s.plan?.width,height:s.plan?.height}};
+ }
+ const pdfBytes=verifiedActiveBytes&&currentSourceHash(s)===s.source.hash?verifiedActiveBytes:await bytes(a,row,'pdf');
+ const sourcePdf={name:s.source.name,bytes:pdfBytes,hash:s.source.hash};
+ const selectedPage=selection?.page??1;
+ const retainedAsset=findRetainedPageImageAsset(s,selectedPage);
+ if(!retainedAsset)return {sourcePdf};
+ const assetPath=`${a.company}/${a.user}/${row.id}/${sourceStorageSegment(s)}${retainedAsset.asset}`;
+ const {data,error}=await a.db.storage.from(bucket).download(assetPath);
+ if(error||!data||data.size<1||data.size>MAX_PNG)return {sourcePdf};
+ const pngBytes=Buffer.from(await data.arrayBuffer());
+ if(digest(pngBytes)!==retainedAsset.hash)return {sourcePdf};
+ const baseName=s.source.name.replace(/\.pdf$/i,'');
+ return {
+  sourcePdf,
+  planImage:{
+   name:`${baseName}-page-${retainedAsset.page}.png`,
+   bytes:pngBytes,
+   hash:retainedAsset.hash,
+   page:retainedAsset.page,
+   width:retainedAsset.width||undefined,
+   height:retainedAsset.height||undefined,
+  },
+ };
 }
 const memoryContext=(a:Access)=>({companyId:a.company,userId:a.user,nowMs:Date.now()});
 const visibleRules=(a:Access)=>readVisibleBusinessRules(a.db,memoryContext(a));
@@ -275,7 +307,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
  if(action==='teach'){const id=randomUUID();if(body.scope!=='company'&&body.scope!=='user')throw Error('Choose a knowledge scope');if(isNativeDefaults(boundedText(body.subject,200))||isRoofMethod(boundedText(body.subject,200))||isBusinessPreference(boundedText(body.subject,200)))throw Error('Use the native company defaults review');const m=makeRule(a.company,a.user,id,boundedText(body.subject,200),boundedText(body.content,4000),body.scope,Date.now());if(body.approved!==true)throw Error('Explicit approval required');const {error}=await a.db.from(rules).insert({id,company_id:a.company,user_id:a.user,record:m});if(error)throw Error('Could not save rule');return {rules:(await visibleRules(a)).filter(r=>!isRoofMethod(r.record.subject))};}
  if(action==='revoke'){const id=uuid(body.ruleId),r=(await visibleRules(a)).find(x=>x.record.id===id&&!x.revokedAt);if(!r||isRoofMethod(r.record.subject))throw Error('Rule unavailable');const {error}=await a.db.from(rules).update({revoked_at:new Date().toISOString(),revoked_by:a.user}).eq('id',id).eq('company_id',a.company).is('revoked_at',null);if(error)throw Error('Could not revoke rule');const reread=await visibleRules(a);if(!reread.find(x=>x.record.id===id)?.revokedAt)throw Error('Revocation not confirmed');return {rules:reread.filter(r=>!isRoofMethod(r.record.subject))};}
  if(action==='create'){const state=applyCompanyDefaults(initialState(boundedText(body.title,120),boundedText(body.scope,4000)),await visibleRules(a),a.company,a.user,Date.now());const id=uuid(body.id);if(id[14]==='8')throw Error('Reserved identity');const {error}=await a.db.from(jobs).insert({id,company_id:a.company,user_id:a.user,state});if(error){const existing=await get(a,id);if(existing.state.title!==state.title||existing.state.scope!==state.scope)throw Error('Job identity already used. Start a new job.');return {job:existing};}const saved=await get(a,id);if(saved.revision!==1||JSON.stringify(parseRescanPolicy(saved.state.policy))!==JSON.stringify(state.policy)||saved.state.waste!==state.waste||canonicalJson(saved.state.roofDefaultsOrigin??null)!==canonicalJson(state.roofDefaultsOrigin??null))throw Error('Job created but initial settings not confirmed. Refresh jobs.');return {job:saved};}
- const row=await get(a,body.id),s=row.state;if(action==='get'){const linkedMap=await readLinkedWorkspaces(a.db,a.company,a.user,'',[row.id]).catch(()=>({} as Record<string,import('./native-workspace').LinkedWorkspaceSummary>));return {job:row,linkedWorkspace:linkedMap[row.id]??null,...(agentEnabled()?{jobReview:await reviewPacket(a,row),candidate:agentScopeCandidateRoof(s),sources:jobSourceSummaries(s)}:{}),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,report:report(s),geometryEnabled:geometryWorkerConfigured(),agentEnabled:agentEnabled(),scanRoutingEnabled:scanRoutingQualified(),ifcEnabled:ifcWorkerQualified(),budget:await budget(a)};}
+ const row=await get(a,body.id),s=row.state;if(action==='get'){const linkedMap=await readLinkedWorkspaces(a.db,a.company,a.user,'',[row.id],new Map([[row.id,s]])).catch(()=>({} as Record<string,import('./native-workspace').LinkedWorkspaceSummary>));return {job:row,linkedWorkspace:linkedMap[row.id]??null,...(agentEnabled()?{jobReview:await reviewPacket(a,row),candidate:agentScopeCandidateRoof(s),sources:jobSourceSummaries(s)}:{}),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,report:report(s),geometryEnabled:geometryWorkerConfigured(),agentEnabled:agentEnabled(),scanRoutingEnabled:scanRoutingQualified(),ifcEnabled:ifcWorkerQualified(),budget:await budget(a)};}
  if(action==='libraries'){
   const client=await createSupabaseServerClient();
   const [components,collections,metadata]=await Promise.all([
@@ -344,14 +376,33 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(ws?.plan?.asset)ownerPaths.add(`${filePrefix}${ws.plan.asset}`);
    for(const img of ws?.pageImages??[])ownerPaths.add(`${filePrefix}${img.asset}`);
   }
-  await Promise.all([
-   ownerPaths.size?a.db.storage.from(bucket).remove([...ownerPaths]).catch(()=>null):Promise.resolve(null),
-   modelPaths.size?a.db.storage.from(modelBucket).remove([...modelPaths]).catch(()=>null):Promise.resolve(null),
-  ]);
-  await a.db.from('intelligence_native_workspaces').delete().eq('job_id',row.id).eq('company_id',a.company);
-  const {error}=await a.db.from(jobs).delete().eq('id',row.id).eq('company_id',a.company).eq('user_id',a.user);
-  if(error)throw Error('Could not permanently delete job');
-  return {deletedJobId:row.id};
+  return deleteIntelligenceJobSafely(
+   {jobId:row.id,companyId:a.company,userId:a.user,hasSourceDrawing:!!s.source},
+   {
+    async findLinkedWorkspace(jobId,companyId){
+     const {data,error}=await a.db.from('intelligence_native_workspaces').select('quote_id').eq('job_id',jobId).eq('company_id',companyId).maybeSingle();
+     if(error)throw Error('Could not verify linked Job Space before deletion');
+     return data?{quoteId:typeof data.quote_id==='string'?data.quote_id:null}:null;
+    },
+    async verifyDrawingRetention(quoteId){
+     return verifyLinkedQuoteDrawings(a.db,a.company,quoteId,s);
+    },
+    async unlinkWorkspace(jobId,companyId){
+     const {error}=await a.db.from('intelligence_native_workspaces').delete().eq('job_id',jobId).eq('company_id',companyId);
+     return {error:error?.message??null};
+    },
+    async deleteJobRow(jobId,companyId,userId){
+     const {error}=await a.db.from(jobs).delete().eq('id',jobId).eq('company_id',companyId).eq('user_id',userId);
+     return {error:error?.message??null};
+    },
+    async removeIntelligenceStorage(){
+     await Promise.all([
+      ownerPaths.size?a.db.storage.from(bucket).remove([...ownerPaths]).catch(()=>null):Promise.resolve(null),
+      modelPaths.size?a.db.storage.from(modelBucket).remove([...modelPaths]).catch(()=>null):Promise.resolve(null),
+     ]);
+    },
+   },
+  );
  }
  const sourceOperation=typeof action==='string'&&action.startsWith('file-');
  if(sourceOperation){
@@ -368,9 +419,11 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
  const completionRetry=action==='roof-cost-complete'&&isCurrentReviewedCompletion(row,a.user,{revision:body.revision,source:body.source,fingerprint:body.fingerprint,approved:body.approved});
  if(!completionRetry)current(row,body.revision);
  if(action==='native-workspace-open'){
-  const hasJobName=body.jobName!==undefined;
-  if(!agentEnabled()||Object.keys(body).length!==(hasJobName?4:3))throw Error('Current Intelligence workspace request required');
-  const jobName=hasJobName?boundedText(body.jobName,120):undefined;
+  const allowedKeys=new Set(['action','id','revision','jobName','mode']);
+  if(!agentEnabled()||Object.keys(body).some(k=>!allowedKeys.has(k)))throw Error('Current Intelligence workspace request required');
+  const jobName=body.jobName!==undefined?boundedText(body.jobName,120):undefined;
+  const mode=body.mode===undefined?'workspace':body.mode==='takeoff'||body.mode==='workspace'?body.mode:null;
+  if(!mode)throw Error('Unsupported native workspace mode');
   idle(row);
   const {client,access}=await requestIntelligenceNativeAccess('p1');
   const check=async()=>{
@@ -380,15 +433,55 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   };
   await check();
   const packet=await reviewPacket(a,row);
-  const verifiedMeasurements=!packet.tasks.some(isHardTransferBlocker)?agentScopeCandidateRoof(s):null;
-  const readPlanFile=async()=>{
-   if(!s.source)return null;
-   const kind=s.source.kind==='image'?'png':'pdf';
-   const fileBytes=await bytes(a,row,kind);
-   return {name:s.source.name,bytes:fileBytes,hash:s.source.hash,mimeType:kind==='png'?'image/png':'application/pdf'};
-  };
-  const nativeWorkspace=await openNativeWorkspace(access,row,{check,packet,sources:jobSourceSummaries(s),...(jobName?{jobName}:{}),...(verifiedMeasurements?{unpricedRoof:verifiedMeasurements}:{}),readPlanFile});
+  // Opening Digital Takeoff before transfer must NOT insert unpriced placeholder
+  // components into the draft; keep the draft clean for priced completion.
+  const skipComponentTransfer=mode==='takeoff';
+  const verifiedMeasurements=!skipComponentTransfer&&!packet.tasks.some(isHardTransferBlocker)?agentScopeCandidateRoof(s):null;
+  const nativeWorkspace=await openNativeWorkspace(access,row,{
+   check,packet,sources:jobSourceSummaries(s),
+   ...(jobName?{jobName}:{}),
+   skipComponentTransfer,
+   ...(verifiedMeasurements?{unpricedRoof:verifiedMeasurements}:{}),
+   readPlanFiles:()=>readWorkspacePlanFiles(a,row),
+  });
   return {job:row,nativeWorkspace};
+ }
+ if(action==='native-workspace-retry-files'){
+  if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','revision'].includes(k)))throw Error('Current drawing retry request required');
+  idle(row);
+  const {access}=await requestIntelligenceNativeAccess('p1');
+  if(access.companyId!==a.company||access.userId!==a.user||!access.phases.p1||access.permissions.draft_quotes!=='edit')throw Error('Native workspace edit access unavailable');
+  const retried=await retryNativeWorkspaceDrawings(access,row,()=>readWorkspacePlanFiles(a,row));
+  const linkedMap=await readLinkedWorkspaces(a.db,a.company,a.user,'',[row.id],new Map([[row.id,s]])).catch(()=>({} as Record<string,import('./native-workspace').LinkedWorkspaceSummary>));
+  return {job:row,quoteId:retried.quoteId,drawingRetention:retried.drawingRetention,linkedWorkspace:linkedMap[row.id]??null};
+ }
+ if(action==='native-workspace-plan-mint'){
+  if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','revision','quoteId','page','size'].includes(k)))throw Error('Current rendered plan upload request required');
+  idle(row);
+  const {access}=await requestIntelligenceNativeAccess('p1');
+  if(access.companyId!==a.company||access.userId!==a.user||!access.phases.p1||access.permissions.draft_quotes!=='edit')throw Error('Native workspace edit access unavailable');
+  const page=num(body.page,1,500),size=num(body.size,1,MAX_PNG);
+  if(!Number.isInteger(page)||!Number.isInteger(size))throw Error('Valid page number and image size required');
+  const minted=await mintNativeWorkspacePlanImageUpload(access,row,{quoteId:uuid(body.quoteId),page,size});
+  if(minted.alreadyVerified)return {job:row,alreadyVerified:true,drawingRetention:minted.drawingRetention};
+  return {job:row,alreadyVerified:false,upload:{bucket:minted.bucket,path:minted.storagePath,token:minted.token}};
+ }
+ if(action==='native-workspace-plan-commit'){
+  if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','revision','quoteId','storagePath','page','hash','fileName'].includes(k)))throw Error('Current rendered plan confirmation required');
+  idle(row);
+  const {access}=await requestIntelligenceNativeAccess('p1');
+  if(access.companyId!==a.company||access.userId!==a.user||!access.phases.p1||access.permissions.draft_quotes!=='edit')throw Error('Native workspace edit access unavailable');
+  const page=num(body.page,1,500);
+  if(!Number.isInteger(page)||typeof body.storagePath!=='string'||typeof body.hash!=='string')throw Error('Valid plan confirmation fields required');
+  const committed=await commitNativeWorkspacePlanImageUpload(access,row,{
+   quoteId:uuid(body.quoteId),
+   storagePath:boundedText(body.storagePath,500),
+   page,
+   hash:body.hash,
+   fileName:boundedText(body.fileName??`roof-plan-page-${page}.png`,250),
+  });
+  const linkedMap=await readLinkedWorkspaces(a.db,a.company,a.user,'',[row.id],new Map([[row.id,s]])).catch(()=>({} as Record<string,import('./native-workspace').LinkedWorkspaceSummary>));
+  return {job:row,quoteId:committed.quoteId,drawingRetention:committed.drawingRetention,linkedWorkspace:linkedMap[row.id]??null};
  }
  if(action==='agent-plan-mint'||action==='agent-plan-register'||action==='agent-image-page'){
   if(!agentEnabled())throw Error('Single-job intelligence is not enabled');
@@ -912,13 +1005,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
      if(latest.state.roofCostReview?.fingerprint!==preview.fingerprint||latest.state.roofCostReview?.revokedAt)throw Error('Candidate review changed. Return to Intelligence.');
      if(canonicalJson(currentRules)!==canonicalJson(ruleSnapshot))throw Error('Company knowledge changed. Return to Intelligence.');
     };
-    const readPlanFile=async()=>{
-     if(!saved.state.source)return null;
-     const kind=saved.state.source.kind==='image'?'png':'pdf';
-     const fileBytes=verifiedActiveBytes&&currentSourceHash(saved.state)===saved.state.source.hash?verifiedActiveBytes:await bytes(a,saved,kind);
-     return {name:saved.state.source.name,bytes:fileBytes,hash:saved.state.source.hash,mimeType:kind==='png'?'image/png':'application/pdf'};
-    };
-    const nativeWorkspace=await completeNativeQuotation(access,saved,preview,libSnapshot,ruleSnapshot,{check:checkCurrent,packet:savedPacket,sources:jobSourceSummaries(saved.state),...(intent.jobName?{jobName:intent.jobName}:{}),unpricedRoof:agentScopeCandidateRoof(saved.state),readPlanFile},trace);
+    const nativeWorkspace=await completeNativeQuotation(access,saved,preview,libSnapshot,ruleSnapshot,{check:checkCurrent,packet:savedPacket,sources:jobSourceSummaries(saved.state),...(intent.jobName?{jobName:intent.jobName}:{}),unpricedRoof:agentScopeCandidateRoof(saved.state),readPlanFiles:()=>readWorkspacePlanFiles(a,saved,verifiedActiveBytes)},trace);
     return {job:saved,nativeWorkspace};
    }
    if(action==='roof-cost-handoff-confirm'){

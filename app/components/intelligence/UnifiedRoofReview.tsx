@@ -84,7 +84,7 @@ export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPr
   <div className="qc-owner-head" style={{alignItems:'center'}}>
    <div><h3 style={{margin:0}}>{mode==='3d'?'3D roof model':'Roof measurements & perimeter'}</h3><p style={{margin:'2px 0 0'}}>{v.faces.length} faces · {v.edges.length} edges{v.page?` · Page ${v.page}`:''} · {v.scaleStatus}</p></div>
    <div className="qc-owner-actions">
-    {takeoffHref?<a href={takeoffHref} className="qc-button" data-qc-component="C02" data-qc-variant="primary" data-qc-size="sm">Edit in Digital Takeoff →</a>:onOpenTakeoff?<QcButton size="sm" variant="primary" disabled={busy} onClick={onOpenTakeoff}>Edit in Digital Takeoff →</QcButton>:null}
+    {onOpenTakeoff?<QcButton size="sm" variant="primary" disabled={busy} onClick={onOpenTakeoff}>Edit in Digital Takeoff →</QcButton>:takeoffHref?<a href={takeoffHref} className="qc-button" data-qc-component="C02" data-qc-variant="primary" data-qc-size="sm">Edit in Digital Takeoff →</a>:null}
     {onEdit&&<QcButton size="sm" variant="ghost" disabled={busy} onClick={onEdit}>Pitch / edge notes</QcButton>}
    </div>
   </div>
