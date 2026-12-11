@@ -4,7 +4,7 @@ import {beginAgent,suggestedImageCalibration,confirmImageCalibration,imagePage,p
 import {agentCandidateRoof} from '../roofing/agent-candidate';
 import {agentScopeCandidateRoof,prepareAgentScopeDecisions} from './agent-scope';
 import {updateMeasurementGroups} from '../roofing/measurement-entries';
-import {parseAgentMaterialSettings,prepareAgentMaterialPlan,currentMaterialPurchase,materialPlanMatchesInput} from '../roofing/agent-material-plan';
+import {parseAgentMaterialSettings,prepareAgentMaterialPlan,prepareAgentMaterialPreviewWithSvgs,currentMaterialPurchase,materialPlanMatchesInput} from '../roofing/agent-material-plan';
 import {preparePdfPrecision,samePdfGeometryForPrecisionRefresh} from '../structured-geometry/roof-proposal-continuity';
 import {executeAgentInvestigation} from './agent-investigation';
 import {nativePrecisionRefreshRequest,recordNativePrecisionRefresh} from './agent-native-refresh';
@@ -590,10 +590,11 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   if(action==='agent-material-preview'){
    await requirePurchasedTool(a.company,'offcuts');
    if(!sourceHash)throw Error('Current measurement source required.');
+   const useSaved=body.useSaved===true&&s.agentMaterialSettings?.sourceHash===sourceHash;
    const rawCover=Number(body.coverMm),coverMm=Number.isFinite(rawCover)&&rawCover>=100&&rawCover<=3000?rawCover:760;
    const rawMax=Number(body.maxLengthMm),maxLengthMm=Number.isFinite(rawMax)&&rawMax>=100&&rawMax<=30000?rawMax:25000;
-   const rawInc=Number(body.lengthIncrementMm),lengthIncrementMm=Number.isFinite(rawInc)&&rawInc>=1&&rawInc<=100?rawInc:50;
-   const previewSettings=parseAgentMaterialSettings({
+   const rawInc=Number(body.lengthIncrementMm),lengthIncrementMm=Number.isFinite(rawInc)&&rawInc>=1&&rawInc<=100?rawInc:1;
+   const previewSettings=useSaved?parseAgentMaterialSettings(s.agentMaterialSettings):parseAgentMaterialSettings({
     version:1,
     sourceHash,
     componentId:typeof body.componentId==='string'&&body.componentId.trim()?body.componentId.trim():'default-longrun-preview',
@@ -603,8 +604,8 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
     straightRuns:{version:2,mode:'longest'},
     confirmed:true,
    });
-   const previewPlan=prepareAgentMaterialPlan(s,previewSettings);
-   return {previewPlan,coverMm,maxLengthMm,lengthIncrementMm};
+   const {plan:previewPlan,nativeSvgs}=prepareAgentMaterialPreviewWithSvgs(s,previewSettings);
+   return {previewPlan,nativeSvgs,coverMm:previewSettings.profile.coverMm,maxLengthMm:previewSettings.profile.maxLengthMm,lengthIncrementMm:previewSettings.profile.lengthIncrementMm};
   }
   if(action==='agent-material-clear'){
    return {job:await persist(row,dismissJobStockSettings(invalidateAgentReview(s),sourceHash),{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,message:'Sheet plan removed from this job. Refreshing the measured-quantity estimate.'})};

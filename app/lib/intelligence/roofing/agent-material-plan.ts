@@ -17,6 +17,7 @@ import {validateDraft} from '../../takeoff/offcuts/core/editing';
 import {quantitySummary,quoteQuantityProposal,type PurchaseRow} from '../../takeoff/offcuts/core/quantities';
 import {rootSheetLedger} from '../../takeoff/offcuts/core/purchaseLedger';
 import {DEFAULT_SETTINGS,type RoofInput,type RoofFace,type RoofEdge,type Draft,type SolveRequest} from '../../takeoff/offcuts/core/types';
+import {renderSvg} from '../../takeoff/offcuts/ui/svg';
 import {MATERIAL_ADAPTER_VERSION,parseAgentMaterialSettings,type AgentMaterialSettings} from './agent-material-settings';
 import {buildMaterialReview} from './material-review';
 import type {MaterialReview} from './material-review-types';
@@ -150,6 +151,32 @@ export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:(
   ensure(JSON.stringify(plan).length<=1200000,'The native purchase receipt exceeds this job’s retained-plan limit. Use the existing offcut workspace for this larger roof.');
   return plan;
  }catch(error){return {...base,status:'held',reason:error instanceof Error?error.message:'Native sheet planning needs review.',durationMs:Math.max(0,now()-started),groups:[]};}
+}
+
+/** Run the exact native Offcuts generator and also render QuoteCore+'s native
+ * Offcuts SVG (solid parent blocks + matching cross-hatch offcuts + grey fillers
+ * + water/lap arrows) per roof group for live display without bloating DB state. */
+export function prepareAgentMaterialPreviewWithSvgs(s:State,raw:AgentMaterialSettings,now:()=>number=Date.now):{plan:AgentMaterialPlan;nativeSvgs:Record<string,string>}{
+ const plan=prepareAgentMaterialPlan(s,raw,now);
+ const nativeSvgs:Record<string,string>={};
+ if(plan.status!=='prepared')return {plan,nativeSvgs};
+ try{
+  const settings=parseAgentMaterialSettings(raw);
+  const view=buildRoofReview(s);
+  if(!view||view.sourceHash!==settings.sourceHash)return {plan,nativeSvgs};
+  const groups=materialRoofGroups(view);
+  for(const group of groups){
+   const request=nativeRequest(group.document!,group.id,settings,plan.inputFingerprint);
+   const solution=optimise(request);
+   if(!solution||solution.status==='invalid')continue;
+   const draft:Draft={schemaVersion:1,roof:request.roof,faces:request.faces,profile:request.profile,settings:request.settings,solution};
+   const px=Math.max(request.roof.sceneWidth,request.roof.sceneHeight,1)/960;
+   nativeSvgs[group.id]=renderSvg(draft,{phase:'solution',showSheets:true,showSources:true,sceneUnitsPerPixel:px});
+  }
+ }catch{
+  // Best-effort SVG preview; structured plan & purchase rows remain authoritative.
+ }
+ return {plan,nativeSvgs};
 }
 
 function receiptFingerprint(plan:AgentMaterialPlan){return digest(clean({adapter:plan.adapterVersion,sourceHash:plan.sourceHash,inputFingerprint:plan.inputFingerprint,componentId:plan.componentId,componentRevision:plan.componentRevision,settingsFingerprint:plan.settingsFingerprint,provisional:plan.provisional,groups:plan.groups,purchase:plan.purchase?{...plan.purchase,receiptFingerprint:undefined}:null}));}

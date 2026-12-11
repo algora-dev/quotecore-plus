@@ -101,8 +101,9 @@ function MaterialSheetCanvas({review,selectedId,onSelect,showReuse}:{review:Mate
  const selection=materialReviewSelection(review,selectedId),chainIds=new Set(selection?.chain.map(p=>p.id)??[]);
  const selectedRootId=selection?.root.id??null;
  const [x,y,w0,h0]=review.bounds,w=Math.max(1,w0),h=Math.max(1,h0),pad=Math.max(w,h)*.04;
- const hatchStep=Math.max(w,h)*0.011;
  const viewport=useRoofSvgViewport({x:x-pad,y:y-pad,width:w+2*pad,height:h+2*pad},`${review.sourceRevision}:${JSON.stringify(review.bounds)}`);
+ const px=viewport.view.width/Math.max(1,viewport.size.width);
+ const hatchStep=Math.max(10*px,1e-3);
  const paths=useMemo(()=>new Map(review.positions.map(position=>[position.id,materialCoveragePaths(position.polygons)])),[review]);
  const supplyColors=useMemo(()=>buildSupplyBlockColors(review),[review]);
  const labels=materialLayoutLabels(review,showReuse).filter(label=>!selection||label.positionIds.some(id=>chainIds.has(id)));

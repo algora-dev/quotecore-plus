@@ -5,6 +5,7 @@ import {QcButton} from '../ui/v2/QcButton';
 import type {State} from '@/app/lib/intelligence/owner-pilot/core';
 import {MATERIAL_ADAPTER_VERSION,type AgentMaterialSettings,type AgentStockProfile} from '@/app/lib/intelligence/roofing/agent-material-settings';
 import type {MaterialReviewGroup} from '@/app/lib/intelligence/roofing/material-review-types';
+import {MATERIAL_PALETTE,FILLER_COLOR} from '@/app/lib/takeoff/offcuts/ui/materialColors';
 import {MaterialReviewPanel} from './MaterialReviewPanel';
 
 const lengthMode=(stock?:AgentStockProfile):'longest'|'exact'=>stock===undefined?'longest':stock.straightRuns?.version===2?stock.straightRuns.mode:stock.straightRuns?'longest':'exact';
@@ -24,15 +25,15 @@ type AuthoritativeCutRow={
  faces:Map<string,number>;
 };
 
-export function MaterialPlanning({state,component,busy,current,save,clear,expanded,viewMode='all',stockPreset,onSaveProfile,onSelectCovering,loadPreview}:{state:State;component?:Line;busy:boolean;current:boolean;save:(settings:AgentMaterialSettings)=>Promise<unknown>;clear:()=>Promise<unknown>;expanded?:boolean;viewMode?:'all'|'cutlist'|'offcuts';stockPreset?:AgentStockProfile;onSaveProfile?:(stock:AgentStockProfile)=>Promise<unknown>;onSelectCovering?:()=>void;loadPreview?:(coverMm:number,maxLengthMm:number)=>Promise<State['agentMaterialPlan']|undefined>}){
+export function MaterialPlanning({state,component,busy,current,save,clear,expanded,viewMode='all',stockPreset,onSaveProfile,onSelectCovering,loadPreview}:{state:State;component?:Line;busy:boolean;current:boolean;save:(settings:AgentMaterialSettings)=>Promise<unknown>;clear:()=>Promise<unknown>;expanded?:boolean;viewMode?:'all'|'cutlist'|'offcuts';stockPreset?:AgentStockProfile;onSaveProfile?:(stock:AgentStockProfile)=>Promise<unknown>;onSelectCovering?:()=>void;loadPreview?:(coverMm:number,maxLengthMm:number,useSaved?:boolean)=>Promise<{plan?:State['agentMaterialPlan'];nativeSvgs?:Record<string,string>}|undefined>}){
  const saved=state.agentMaterialSettings,plan=state.agentMaterialPlan;
  const staleBusinessRules=state.agentMaterialPreferenceOrigin?state.estimatingAgent?.issues?.find(issue=>issue.code==='memory-stock'):undefined;
  const bound=component&&saved?.componentId===component.componentId&&saved.componentRevision===component.componentRevision?saved:undefined;
  const knownWidth=component?.sheetProfile?.coverMm;
  const initial=bound??stockPreset;
- const fields=(stock?:AgentStockProfile)=>({coverMm:String(stock?.profile.coverMm??knownWidth??760),maxLengthMm:String(stock?.profile.maxLengthMm??25000),lengthIncrementMm:String(stock?.profile.lengthIncrementMm??50),leftLapMm:String(stock?.profile.leftLapMm??0),rightLapMm:String(stock?.profile.rightLapMm??0),endAllowanceMm:String(stock?.profile.endAllowanceMm??0),cutGapMm:String(stock?.profile.cutGapMm??5)});
+ const fields=(stock?:AgentStockProfile)=>({coverMm:String(stock?.profile.coverMm??knownWidth??760),maxLengthMm:String(stock?.profile.maxLengthMm??25000),lengthIncrementMm:String(stock?.profile.lengthIncrementMm??1),leftLapMm:String(stock?.profile.leftLapMm??0),rightLapMm:String(stock?.profile.rightLapMm??0),endAllowanceMm:String(stock?.profile.endAllowanceMm??0),cutGapMm:String(stock?.profile.cutGapMm??5)});
  const [values,setValues]=useState(()=>fields(initial)),[reuse,setReuse]=useState(initial?.profile.allowEndForEnd??true),[rememberForProduct,setRememberForProduct]=useState(false),[stockMode,setStockMode]=useState<AgentMaterialSettings['stockMode']>(initial?.stockMode??'bank-first'),[straightMode,setStraightMode]=useState<'longest'|'exact'>(()=>lengthMode(initial)),[profileStatus,setProfileStatus]=useState(''),[savingProfile,setSavingProfile]=useState(false);
- const [previewPlan,setPreviewPlan]=useState<State['agentMaterialPlan']|undefined>(undefined),[previewBusy,setPreviewBusy]=useState(false);
+ const [previewPlan,setPreviewPlan]=useState<State['agentMaterialPlan']|undefined>(undefined),[nativeSvgs,setNativeSvgs]=useState<Record<string,string>>({}),[previewBusy,setPreviewBusy]=useState(false);
  const edited=useRef(false),touch=()=>{edited.current=true;setProfileStatus('');};
  useEffect(()=>{const chosen=bound??stockPreset;if(!chosen||edited.current)return;setValues(fields(chosen));setReuse(chosen.profile.allowEndForEnd);setStockMode(chosen.stockMode);setStraightMode(lengthMode(chosen));},[stockPreset,bound]);
  const labels:Record<keyof typeof values,string>={coverMm:'Effective cover (mm)',maxLengthMm:'Maximum stock length (mm)',lengthIncrementMm:'Stock length increment (mm)',leftLapMm:'Left side allowance (mm)',rightLapMm:'Right side allowance (mm)',endAllowanceMm:'End allowance (mm)',cutGapMm:'Cut clearance (mm)'};
@@ -42,13 +43,20 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
  const sourceHash=currentSourceHash(state);
  const previewCover=knownWidth??760;
  const loadPreviewRef=useRef(loadPreview);loadPreviewRef.current=loadPreview;
+ const hasSavedPlan=savedVisible?.status==='prepared';
+ const needsNativeSvg=viewMode==='offcuts'||viewMode==='all';
  useEffect(()=>{
-  if(savedVisible?.status==='prepared'||!loadPreviewRef.current||!sourceHash)return;
+  if(!loadPreviewRef.current||!sourceHash)return;
+  if(hasSavedPlan&&!needsNativeSvg)return;
   let cancelled=false;
   setPreviewBusy(true);
-  void loadPreviewRef.current(previewCover,25000).then(res=>{if(!cancelled)setPreviewPlan(res);}).finally(()=>{if(!cancelled)setPreviewBusy(false);});
+  void loadPreviewRef.current(previewCover,25000,hasSavedPlan).then(res=>{
+   if(cancelled||!res)return;
+   if(!hasSavedPlan&&res.plan)setPreviewPlan(res.plan);
+   if(res.nativeSvgs)setNativeSvgs(res.nativeSvgs);
+  }).finally(()=>{if(!cancelled)setPreviewBusy(false);});
   return()=>{cancelled=true;};
- },[savedVisible?.status,sourceHash,previewCover,component?.componentId,component?.componentRevision]);
+ },[hasSavedPlan,needsNativeSvg,sourceHash,previewCover,component?.componentId,component?.componentRevision,savedVisible?.settingsFingerprint]);
  const visible=savedVisible??(previewPlan?.sourceHash===sourceHash?previewPlan:undefined);
  const isPreviewOnly=!savedVisible&&!!visible;
  const purchase=visible?.status==='prepared'?visible.purchase:undefined;
@@ -108,8 +116,8 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
 
  const settingsForm=component?(
   <details open={false} className="qc-owner-card" style={{padding:16}}>
-   <summary>{purchase&&!isPreviewOnly?'Adjust sheet & offcut rules':'Adjust sheet & offcut rules (defaults: 25 m max · 50 mm rounding)'}</summary>
-   <p style={{margin:'6px 0 0'}}>Automatically using <strong>{component.name}</strong> ({values.coverMm} mm cover · {Number(values.maxLengthMm).toLocaleString()} mm max · {values.lengthIncrementMm} mm rounding). Only change these if your rollformer has different limits.</p>
+   <summary>{purchase&&!isPreviewOnly?'Adjust offcut & sheet rules':'Adjust offcut & sheet rules (defaults: 25 m max · bank-first)'}</summary>
+   <p style={{margin:'6px 0 0'}}>Automatically running the QuoteCore+ Offcuts engine for <strong>{component.name}</strong> ({values.coverMm} mm cover · {Number(values.maxLengthMm).toLocaleString()} mm max · {stockMode==='bank-first'?'shared offcut bank':'per-lane'}). Adjust only if your rollformer has specific constraints.</p>
    {stockPreset&&!bound&&<p style={{margin:'4px 0 0'}}>Pre-filled from your saved company rules for this product.</p>}
    <div className="qc-owner-grid">
     <label>{labels.coverMm}<input className="qc-owner-input" type="number" min="100" max="3000" step="any" value={values.coverMm} disabled={busy} onChange={e=>{setValues(v=>({...v,coverMm:e.target.value}));touch();}}/></label>
@@ -141,16 +149,16 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    <div className="qc-owner-line" style={{alignItems:'center'}}>
     <div>
      <h3 style={{margin:0}}>{viewMode==='offcuts'?'Installer offcuts map':viewMode==='cutlist'?'Sheet cut list':'Sheet layout & offcuts'}</h3>
-     <p style={{margin:'4px 0 0'}}><strong>{component?.name??'Default Long Run (760 mm cover)'}</strong>{systemBadge?` · ${systemBadge}`:isPreviewOnly?` · Default long-run (${previewCover} mm cover · 25,000 mm max · 50 mm rounding · bank-first)`:knownWidth?` · ${knownWidth} mm effective cover`:''}</p>
+     <p style={{margin:'4px 0 0'}}><strong>{component?.name??'Default Long Run (760 mm cover)'}</strong>{systemBadge?` · ${systemBadge}`:isPreviewOnly?` · Derived from native Offcuts engine (${previewCover} mm cover · 25 m max · bank-first)`:knownWidth?` · ${knownWidth} mm effective cover`:''}</p>
     </div>
     {purchase&&<span className="qc-intel-pill" data-tone={isPreviewOnly?'accent':'success'}>{purchase.newSheets} sheets · {fmt(purchase.purchasedLinealM)} lm{isPreviewOnly?' (preview)':''}</span>}
    </div>
 
-   {previewBusy&&!purchase&&<p role="status" style={{margin:0,fontSize:13}}>Calculating default long-run sheet layout &amp; offcuts…</p>}
+   {previewBusy&&!purchase&&<p role="status" style={{margin:0,fontSize:13}}>Running native Offcuts generator &amp; deriving sheet cut list…</p>}
    {isPreviewOnly&&purchase&&<div className="qc-intel-spec-banner">
     <div>
-     <strong style={{fontSize:13}}>Default long-run cut list ({previewCover} mm cover · 25 m max · 50 mm rounding)</strong>
-     <p style={{margin:'2px 0 0',fontSize:12,color:'var(--qc-text-secondary)'}}>{component?`Showing live sheet lengths & offcuts for ${component.name}. Click Apply to lock these exact sheet lengths into your quote pricing.`:'No library covering component assigned yet — showing standard 760 mm long-run lengths. Choose a component to price these sheets.'}</p>
+     <strong style={{fontSize:13}}>Offcuts generator layout &amp; cut list ({previewCover} mm cover · 25 m max · shared offcut bank)</strong>
+     <p style={{margin:'2px 0 0',fontSize:12,color:'var(--qc-text-secondary)'}}>{component?`Roof coverage (${fmt(purchase.netRoofAreaM2)} m²) → Offcuts engine (${purchase.newSheets} new parent sheets + ${totalReusedPositions} reused offcuts). Click Apply to lock into quote pricing.`:'No library covering component assigned yet — showing native long-run offcuts layout. Choose a component to price these sheets.'}</p>
     </div>
     <div className="qc-owner-actions">
      {component?<QcButton size="sm" variant="primary" disabled={busy||savingProfile||!current||!valid} onClick={()=>void applySettings()}>Apply to quote pricing</QcButton>:onSelectCovering&&<QcButton size="sm" variant="primary" disabled={busy} onClick={onSelectCovering}>+ Choose covering component</QcButton>}
@@ -171,10 +179,10 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
     </div>
     {visible?.provisional&&<p className="qc-owner-warning">Provisional scale. Sheet lengths and prices will recalculate when you confirm the real scale.</p>}
 
-    {/* Cut List View (Authoritative purchase.purchaseRows) */}
+    {/* Cut List View (Derived directly from Offcuts engine purchase.purchaseRows) */}
     {(viewMode==='cutlist'||viewMode==='all')&&<section className="qc-owner-card" aria-label="Authoritative sheet cut list">
      <div className="qc-owner-head" style={{alignItems:'center'}}>
-      <div><h4 style={{margin:0}}>Order cut list ({purchase.newSheets} sheets across {authoritativeCutList.length} lengths)</h4><p style={{margin:'2px 0 0'}}>Built from the complete native purchase receipt. Reused offcuts are never billed twice.</p></div>
+      <div><h4 style={{margin:0}}>Order cut list ({purchase.newSheets} purchased sheets across {authoritativeCutList.length} lengths)</h4><p style={{margin:'2px 0 0'}}>Derived directly from the Offcuts layout — new parent sheets only ({totalReusedPositions} offcut positions reused without double-billing).</p></div>
      </div>
      <div className="qc-owner-table">
       <table>
@@ -195,13 +203,32 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
      {purchase.warnings.length>0&&<details><summary>Layout assumptions ({purchase.warnings.length})</summary><ul>{purchase.warnings.map((warning,i)=><li key={i}>{warning}</li>)}</ul></details>}
     </section>}
 
-    {/* Offcuts Map View (Installer visual layout + parent->donor->receiver lineage) */}
+    {/* Offcuts Map View (Exact main QuoteCore+ Offcuts engine SVG + interactive inspector) */}
     {(viewMode==='offcuts'||viewMode==='all')&&<>
-     {reviewGroups.length>0&&<>
-      {reviewGroups.length!==visible!.groups.length&&<p className="qc-owner-warning">The interactive map shows {reviewGroups.length} of {visible!.groups.length} roof groups; the Cut List includes every purchased sheet across all groups.</p>}
-      <MaterialReviewPanel key={`${purchase.receiptFingerprint}:${viewMode}`} groups={reviewGroups} componentId={visible!.componentId} componentRevision={visible!.componentRevision} initialView={viewMode==='offcuts'?'reuse':'layout'} hidePurchaseTab={viewMode==='offcuts'}/>
-     </>}
-     {visible!.groups.filter(group=>!group.review).map(group=><figure key={group.id} className="qc-owner-card"><figcaption><strong>{group.label}</strong> · {group.newSheets} new sheets · {group.reusedPositions} reused positions</figcaption>{group.svg?<NativeSheetImage svg={group.svg} label={`Native sheet layout for ${group.label}`}/>:<p role="status">{group.reviewUnavailable??'Interactive map unavailable for this group; every sheet is listed in the Cut List.'}</p>}</figure>)}
+     {visible!.groups.map(group=>{
+      const svg=nativeSvgs[group.id]??group.svg;
+      return <section key={group.id} className="qc-owner-card" aria-label={`Offcuts map for ${group.label}`}>
+       <div className="qc-owner-head" style={{alignItems:'center'}}>
+        <div>
+         <h4 style={{margin:0}}>{group.label} · {group.newSheets} new sheets · {group.reusedPositions} reused offcuts</h4>
+         <p style={{margin:'2px 0 0',fontSize:13}}>Rendered directly by QuoteCore+’s native Offcuts engine.</p>
+        </div>
+        <div className="qc-intel-legend" aria-label="Offcuts colour legend">
+         <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:MATERIAL_PALETTE[0],borderRadius:2,width:12,height:12}}/>Solid = New sheets</span>
+         <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{width:12,height:12,borderRadius:2,border:`1.5px dashed ${MATERIAL_PALETTE[0]}`,background:`repeating-linear-gradient(45deg, transparent, transparent 2px, ${MATERIAL_PALETTE[0]} 2px, ${MATERIAL_PALETTE[0]} 3px), repeating-linear-gradient(-45deg, transparent, transparent 2px, ${MATERIAL_PALETTE[0]} 2px, ${MATERIAL_PALETTE[0]} 3px)`}}/>Cross-hatch = Reused offcuts</span>
+         <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:FILLER_COLOR,borderRadius:2,width:12,height:12,border:'1px dotted #46505E'}}/>Grey = Fillers</span>
+        </div>
+       </div>
+       {svg?<NativeSheetImage svg={svg} label={`Native QuoteCore+ Offcuts map for ${group.label}`}/>:previewBusy?<p role="status" style={{margin:0,fontSize:13}}>Rendering native Offcuts map…</p>:null}
+      </section>;
+     })}
+     {reviewGroups.length>0&&<details className="qc-owner-card" style={{padding:14}}>
+      <summary style={{fontSize:13}}>Interactive sheet-by-sheet inspector &amp; cut diagrams ({purchase.newSheets} parents · {totalReusedPositions} reused offcuts)</summary>
+      <div style={{marginTop:10}}>
+       {reviewGroups.length!==visible!.groups.length&&<p className="qc-owner-warning">The interactive inspector shows {reviewGroups.length} of {visible!.groups.length} roof groups; the Cut List includes every purchased sheet across all groups.</p>}
+       <MaterialReviewPanel key={`${purchase.receiptFingerprint}:${viewMode}`} groups={reviewGroups} componentId={visible!.componentId} componentRevision={visible!.componentRevision} initialView={viewMode==='offcuts'?'reuse':'layout'} hidePurchaseTab={viewMode==='offcuts'}/>
+      </div>
+     </details>}
     </>}
    </>}
 
@@ -213,5 +240,20 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
  return <details className="qc-owner-card" open={expanded||undefined}><summary><strong>Sheet layout and purchased material</strong>{purchase?` · ${purchase.newSheets} sheets · ${fmt(purchase.purchasedLinealM)} lm`:''}</summary>{body}</details>;
 }
 
-/** The native renderer is displayed as an image, never executable page markup. */
-function NativeSheetImage({svg,label}:{svg:string;label:string}){const [url,setUrl]=useState('');useEffect(()=>{const next=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));setUrl(next);return()=>URL.revokeObjectURL(next);},[svg]);return url?<img className="qc-owner-plan" src={url} alt={label}/>:null;}
+/** The native Offcuts engine SVG rendered safely as an image with zoom controls. */
+function NativeSheetImage({svg,label}:{svg:string;label:string}){
+ const [url,setUrl]=useState(''),[zoom,setZoom]=useState(1);
+ useEffect(()=>{const next=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));setUrl(next);return()=>URL.revokeObjectURL(next);},[svg]);
+ if(!url)return null;
+ return <div className="qc-owner-form" style={{gap:8}}>
+  <div className="qc-owner-actions" aria-label="Offcuts map zoom controls">
+   <QcButton size="sm" onClick={()=>setZoom(z=>Math.min(3,+(z+0.35).toFixed(2)))}>Zoom in</QcButton>
+   <QcButton size="sm" onClick={()=>setZoom(z=>Math.max(0.6,+(z-0.35).toFixed(2)))}>Zoom out</QcButton>
+   <QcButton size="sm" variant="ghost" onClick={()=>setZoom(1)}>Fit map</QcButton>
+   <a href={url} target="_blank" rel="noopener noreferrer" className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="sm">Open full size ↗</a>
+  </div>
+  <div style={{overflow:'auto',maxHeight:'min(72vh,640px)',border:'1px solid var(--qc-border-divider)',borderRadius:10,background:'#fff'}}>
+   <img className="qc-owner-plan" src={url} alt={label} style={{width:`${zoom*100}%`,maxWidth:'none',display:'block',border:0}}/>
+  </div>
+ </div>;
+}
