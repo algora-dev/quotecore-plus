@@ -1,5 +1,5 @@
 'use client';
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import {currentSourceHash} from '@/app/lib/intelligence/owner-pilot/job-sources';
 import {QcButton} from '../ui/v2/QcButton';
 import type {State} from '@/app/lib/intelligence/owner-pilot/core';
@@ -9,52 +9,183 @@ import {MaterialReviewPanel} from './MaterialReviewPanel';
 
 const lengthMode=(stock?:AgentStockProfile):'longest'|'exact'=>stock===undefined?'longest':stock.straightRuns?.version===2?stock.straightRuns.mode:stock.straightRuns?'longest':'exact';
 const fmt=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:3});
+const mm=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:4});
 type Line={componentId:string;componentRevision:string;name:string;sheetProfile?:{coverMm:number|null}};
-export function MaterialPlanning({state,component,busy,current,save,clear,expanded,stockPreset,onSaveProfile}:{state:State;component?:Line;busy:boolean;current:boolean;save:(settings:AgentMaterialSettings)=>Promise<unknown>;clear:()=>Promise<unknown>;expanded?:boolean;stockPreset?:AgentStockProfile;onSaveProfile?:(stock:AgentStockProfile)=>Promise<unknown>}){
+
+type AuthoritativeCutRow={
+ key:string;
+ lengthMm:number;
+ coverMm:number;
+ count:number;
+ linealM:number;
+ straight:number;
+ cut:number;
+ filler:number;
+ faces:Map<string,number>;
+};
+
+export function MaterialPlanning({state,component,busy,current,save,clear,expanded,viewMode='all',stockPreset,onSaveProfile}:{state:State;component?:Line;busy:boolean;current:boolean;save:(settings:AgentMaterialSettings)=>Promise<unknown>;clear:()=>Promise<unknown>;expanded?:boolean;viewMode?:'all'|'cutlist'|'offcuts';stockPreset?:AgentStockProfile;onSaveProfile?:(stock:AgentStockProfile)=>Promise<unknown>}){
  const saved=state.agentMaterialSettings,plan=state.agentMaterialPlan;
  const staleBusinessRules=state.agentMaterialPreferenceOrigin?state.estimatingAgent?.issues?.find(issue=>issue.code==='memory-stock'):undefined;
  const bound=component&&saved?.componentId===component.componentId&&saved.componentRevision===component.componentRevision?saved:undefined;
  const knownWidth=component?.sheetProfile?.coverMm;
  const initial=bound??stockPreset;
  const fields=(stock?:AgentStockProfile)=>({coverMm:String(stock?.profile.coverMm??knownWidth??''),maxLengthMm:String(stock?.profile.maxLengthMm??''),lengthIncrementMm:String(stock?.profile.lengthIncrementMm??1),leftLapMm:String(stock?.profile.leftLapMm??0),rightLapMm:String(stock?.profile.rightLapMm??0),endAllowanceMm:String(stock?.profile.endAllowanceMm??0),cutGapMm:String(stock?.profile.cutGapMm??5)});
- const [values,setValues]=useState(()=>fields(initial)),[reuse,setReuse]=useState(initial?.profile.allowEndForEnd??false),[confirmed,setConfirmed]=useState(false),[stockMode,setStockMode]=useState<AgentMaterialSettings['stockMode']>(initial?.stockMode??'bank-first'),[straightMode,setStraightMode]=useState<'longest'|'exact'>(()=>lengthMode(initial)),[profileStatus,setProfileStatus]=useState(''),[savingProfile,setSavingProfile]=useState(false);
- const edited=useRef(false),touch=()=>{edited.current=true;setConfirmed(false);setProfileStatus('');};
- // A company preset can arrive with the priced component. Never overwrite
- // values the owner has already started editing in this form.
- useEffect(()=>{const chosen=bound??stockPreset;if(!chosen||edited.current)return;setValues(fields(chosen));setReuse(chosen.profile.allowEndForEnd);setStockMode(chosen.stockMode);setStraightMode(lengthMode(chosen));setConfirmed(false);},[stockPreset,bound]);
+ const [values,setValues]=useState(()=>fields(initial)),[reuse,setReuse]=useState(initial?.profile.allowEndForEnd??false),[rememberForProduct,setRememberForProduct]=useState(false),[stockMode,setStockMode]=useState<AgentMaterialSettings['stockMode']>(initial?.stockMode??'bank-first'),[straightMode,setStraightMode]=useState<'longest'|'exact'>(()=>lengthMode(initial)),[profileStatus,setProfileStatus]=useState(''),[savingProfile,setSavingProfile]=useState(false);
+ const edited=useRef(false),touch=()=>{edited.current=true;setProfileStatus('');};
+ useEffect(()=>{const chosen=bound??stockPreset;if(!chosen||edited.current)return;setValues(fields(chosen));setReuse(chosen.profile.allowEndForEnd);setStockMode(chosen.stockMode);setStraightMode(lengthMode(chosen));},[stockPreset,bound]);
  const labels:Record<keyof typeof values,string>={coverMm:'Effective cover (mm)',maxLengthMm:'Maximum stock length (mm)',lengthIncrementMm:'Stock length increment (mm)',leftLapMm:'Left side allowance (mm)',rightLapMm:'Right side allowance (mm)',endAllowanceMm:'End allowance (mm)',cutGapMm:'Cut clearance (mm)'};
  const valid=Object.values(values).every(v=>v.trim()!==''&&Number.isFinite(Number(v))&&Number(v)>=0)&&Number(values.coverMm)>=100&&Number(values.coverMm)<=3000&&Number(values.maxLengthMm)>=100&&Number(values.maxLengthMm)<=30000&&Number(values.lengthIncrementMm)>=1&&Number(values.lengthIncrementMm)<=100&&Number(values.leftLapMm)<=300&&Number(values.rightLapMm)<=300&&Number(values.endAllowanceMm)<=500&&Number(values.cutGapMm)<=100;
  const matching=current&&!staleBusinessRules&&plan?.sourceHash===currentSourceHash(state)&&plan?.sourceHash===saved?.sourceHash&&plan?.componentId===component?.componentId&&plan?.componentRevision===component?.componentRevision?plan:undefined;
  const legacy=matching&&matching.adapterVersion!==MATERIAL_ADAPTER_VERSION?matching:undefined,visible=matching?.adapterVersion===MATERIAL_ADAPTER_VERSION?matching:undefined,purchase=visible?.status==='prepared'?visible.purchase:undefined;
- const reviewGroups:MaterialReviewGroup[]=visible?.groups.flatMap(group=>group.review?[{id:group.id,label:group.label,review:group.review}]:[])??[];
+ const reviewGroups:MaterialReviewGroup[]=useMemo(()=>visible?.groups.flatMap(group=>group.review?[{id:group.id,label:group.label,review:group.review}]:[])??[],[visible]);
+
+ // Build the authoritative Cut List directly from purchase.purchaseRows so large
+ // roofs whose interactive review omits sections NEVER undercount ordered sheets.
+ const authoritativeCutList=useMemo(()=>{
+  if(!purchase)return [] as AuthoritativeCutRow[];
+  const rootMeta=new Map<string,{kind:'straight'|'cut'|'filler';sectionLabel:string}>();
+  for(const g of reviewGroups){
+   for(const root of g.review.roots){
+    const section=g.review.sections.find(s=>s.id===root.sectionId)?.label??root.faceId;
+    rootMeta.set(`${g.id}:${root.id}`,{kind:root.kind,sectionLabel:section});
+   }
+  }
+  const byKey=new Map<string,AuthoritativeCutRow>();
+  for(const row of purchase.purchaseRows){
+   const lengthMm=Math.round(row.lengthM*1000*1000)/1000;
+   const coverMm=Math.round(row.effectiveCoverM*1000*1000)/1000;
+   const key=`${lengthMm}:${coverMm}`;
+   let entry=byKey.get(key);
+   if(!entry){
+    entry={key,lengthMm,coverMm,count:0,linealM:0,straight:0,cut:0,filler:0,faces:new Map()};
+    byKey.set(key,entry);
+   }
+   entry.count+=1;
+   entry.linealM+=row.lengthM;
+   const meta=rootMeta.get(`${row.groupId}:${row.rootDemandId}`);
+   if(meta?.kind==='straight')entry.straight+=1;
+   else if(meta?.kind==='cut')entry.cut+=1;
+   else if(meta?.kind==='filler')entry.filler+=1;
+   const faceKey=meta?.sectionLabel?`${meta.sectionLabel} (${row.faceId})`:row.faceId;
+   entry.faces.set(faceKey,(entry.faces.get(faceKey)??0)+1);
+  }
+  return [...byKey.values()].sort((a,b)=>b.lengthMm-a.lengthMm||b.count-a.count);
+ },[purchase,reviewGroups]);
+
+ const totalReusedPositions=useMemo(()=>visible?visible.groups.reduce((sum,g)=>sum+(g.reusedPositions??0),0):0,[visible]);
  const stock=():AgentStockProfile=>({profile:{id:`component:${component!.componentId}`,...Object.fromEntries(Object.entries(values).map(([key,value])=>[key,Number(value)])) as Omit<AgentMaterialSettings['profile'],'id'|'allowEndForEnd'|'rulesConfirmed'>,allowEndForEnd:reuse,rulesConfirmed:true},stockMode,straightRuns:{version:2 as const,mode:straightMode}});
- const saveBusinessProfile=async()=>{if(!onSaveProfile||savingProfile)return;setSavingProfile(true);setProfileStatus('');try{const result=await onSaveProfile(stock());setProfileStatus(result===false?'The stock rules were not saved. Review the message above and try again.':'Stock rules saved for future matching jobs in this business.');}catch{setProfileStatus('The stock rules were not saved. Try again when the connection is available.');}finally{setSavingProfile(false);}};
- return <details className="qc-owner-card" open={expanded||undefined}><summary><strong>Sheet layout and purchased material</strong>{purchase?` · ${purchase.newSheets} sheets · ${fmt(purchase.purchasedLinealM)} lm`:''}</summary>
-  <p>The native offcut engine uses the measured roof planes and the selected product's stock rules. Roof surface, purchased sheet cover and installation quantities remain separate.</p>
-  {!component?<p>Choose and price a sheet roofing component to prepare its layout.</p>:<>
-   <p><strong>{component.name}</strong>{knownWidth?` · saved effective cover ${knownWidth} mm`:''}</p>
-   {state.agentMaterialPreferenceOrigin&&bound&&!staleBusinessRules&&<p>Applied approved {state.agentMaterialPreferenceOrigin.scope==='company'?'business':state.agentMaterialPreferenceOrigin.scope==='user'?'personal':'job'} stock rules.</p>}
-   {staleBusinessRules&&<p role="alert" className="qc-owner-warning">{staleBusinessRules.message}</p>}
-   {legacy&&<><p role="status">This saved sheet plan predates the current full-width stock rules. Recalculate it before using its purchase quantity. The previous layout below is historical.</p>{legacy.groups.filter(group=>group.svg).map(group=><details key={group.id}><summary>Previous native layout · {group.label}</summary><NativeSheetImage svg={group.svg!} label={`Historical native sheet layout for ${group.label}`}/></details>)}</>}
-   {visible?.status==='held'&&<p role="alert" className="qc-owner-warning">{visible.reason}</p>}
-   {saved&&!visible&&<p>The stored sheet settings will be checked against the current geometry and component. The previous purchase quantity is not shown as current.</p>}
-   {purchase&&<><div className="qc-owner-grid"><p><strong>{fmt(purchase.netRoofAreaM2)} m²</strong><br/>Measured roof surface, including pitch</p><p><strong>{fmt(purchase.purchasedLinealM)} lm</strong><br/>Purchased sheet length</p><p><strong>{fmt(purchase.suppliedCoverAreaM2)} m²</strong><br/>Supplied effective cover</p><p><strong>{purchase.newSheets} sheets</strong><br/>Each purchased parent sheet counted once</p></div>{visible?.provisional&&<p className="qc-owner-warning">Provisional scale. The layout and prices will be recalculated when you confirm the real scale.</p>}<p>Pitch, cut allowances and stock rounding are already included. Additional general waste is not added again. Installation labour continues to use the measured roof basis.</p>
-    {reviewGroups.length>0&&<>{reviewGroups.length!==visible!.groups.length&&<p className="qc-owner-warning">The interactive views below cover {reviewGroups.length} of {visible!.groups.length} roof groups. Every purchased sheet, including groups without an interactive preview, is retained in the complete receipt below.</p>}<MaterialReviewPanel key={purchase.receiptFingerprint} groups={reviewGroups} componentId={visible!.componentId} componentRevision={visible!.componentRevision}/></>}
-    {visible!.groups.filter(group=>!group.review).map(group=><figure key={group.id}><figcaption>{group.label} · {group.newSheets} new sheets · {group.reusedPositions} reused positions</figcaption>{group.svg?<NativeSheetImage svg={group.svg} label={`Native sheet layout for ${group.label}`}/>:<p role="status">{group.reviewUnavailable??'Recalculate this saved plan to open its interactive sheet layout. The individual purchase receipt is shown below.'}</p>}</figure>)}
-    <details><summary>Every purchased sheet</summary><div className="qc-owner-table"><table><thead><tr><th>Roof group</th><th>Source face</th><th>Sheet</th><th>Length</th><th>Cover width</th></tr></thead><tbody>{purchase.purchaseRows.map(row=><tr key={`${row.groupId}:${row.rootDemandId}`}><td>{row.groupId}</td><td>{row.faceId}</td><td>{row.rootDemandId}</td><td>{fmt(row.lengthM)} m</td><td>{fmt(row.effectiveCoverM*1000)} mm</td></tr>)}</tbody></table></div></details>
-    {purchase.warnings.length>0&&<details><summary>Layout assumptions to review</summary><ul>{purchase.warnings.map((warning,i)=><li key={i}>{warning}</li>)}</ul></details>}
-   </>}
-   <details open={!bound}><summary>{bound?'Change product and stock settings':'Confirm this product’s stock settings'}</summary><p>Effective cover and maximum stock length must come from this product. Check the suggested cutting and length-rounding settings before applying them.</p>{stockPreset&&!bound&&<p>Approved business stock rules are filled in for this component.</p>}<div className="qc-owner-grid">{(Object.keys(values) as (keyof typeof values)[]).map(key=><label key={key}>{labels[key]}<input className="qc-owner-input" type="number" min="0" step="any" value={values[key]} disabled={busy} onChange={e=>{setValues(v=>({...v,[key]:e.target.value}));touch();}}/></label>)}<label>Layout method<select className="qc-owner-input" value={stockMode} disabled={busy} onChange={e=>{setStockMode(e.target.value as typeof stockMode);touch();}}><option value="bank-first">Plan shared cutting stock</option><option value="per-lane">Plan individual sheet lanes</option></select></label></div>
-    <label className="qc-owner-check"><input type="checkbox" checked={reuse} disabled={busy} onChange={e=>{setReuse(e.target.checked);touch();}}/>This product permits end-for-end offcut reuse.</label>
-    <label>Straight sheet lengths<select className="qc-owner-input" value={straightMode} disabled={busy} onChange={e=>{setStraightMode(e.target.value as 'longest'|'exact');touch();}}><option value="longest">Longest in each straight section (recommended)</option><option value="exact">Keep individual exact lengths</option></select></label>
-    <p>{straightMode==='longest'?'Adjacent full-width sheets between the same ridge and spouting use the longest existing blank in that section, rounded only to your supplier increment. Original measurements and cut shapes stay unchanged.':'Keep each native purchasing blank at its own required length and supplier increment.'} Full-width sheets or compatible full-width offcuts cover every position. Lengthwise trimmings are not reused as strips.</p>
-    <label className="qc-owner-check"><input type="checkbox" checked={confirmed} disabled={busy||!valid} onChange={e=>setConfirmed(e.target.checked)}/>I checked these product and stock rules. Use the native sheet quantity for this material and retain the measured installation quantity.</label>
-    <QcButton variant="primary" disabled={busy||!current||!confirmed||!valid} onClick={()=>void save({version:1,sourceHash:currentSourceHash(state)!,componentId:component.componentId,componentRevision:component.componentRevision,...stock(),confirmed:true})}>Prepare sheet plan and recalculate</QcButton>
-    {onSaveProfile&&<><QcButton disabled={busy||savingProfile||!current||!confirmed||!valid} onClick={()=>void saveBusinessProfile()}>Save these stock rules for this business</QcButton>{profileStatus&&<p role="status">{profileStatus}</p>}</>}
+
+ const applySettings=async()=>{
+  if(!component||busy||!current||!valid)return;
+  const profile=stock();
+  await save({version:1,sourceHash:currentSourceHash(state)!,componentId:component.componentId,componentRevision:component.componentRevision,...profile,confirmed:true});
+  if(rememberForProduct&&onSaveProfile){
+   setSavingProfile(true);
+   try{
+    const res=await onSaveProfile(profile);
+    setProfileStatus(res===false?'Cut list generated, but company stock rule was not saved.':'Saved as company default for this product.');
+   }catch{setProfileStatus('Cut list generated, but company stock rule could not be saved.');}
+   finally{setSavingProfile(false);}
+  }
+ };
+
+ const systemBadge=bound?`${bound.stockMode==='bank-first'?'Shared cutting stock (bank-first)':'Individual lanes (per-lane)'} · End-for-end reuse: ${bound.profile.allowEndForEnd?'On':'Off'} · Straight runs: ${lengthMode(bound)==='longest'?'Longest':'Exact'} · Cover ${bound.profile.coverMm} mm · Max ${bound.profile.maxLengthMm.toLocaleString()} mm`:null;
+
+ const settingsForm=(
+  <details open={!purchase} className="qc-owner-card" style={{padding:16}}>
+   <summary>{purchase?'Change product & offcut rules':'Enter supplier stock rules to generate cut list & offcuts'}</summary>
+   <p style={{margin:'6px 0 0'}}>Enter the supplier’s cover width and maximum sheet length for <strong>{component?.name}</strong>. No generic length limit or reuse permission is assumed.</p>
+   {stockPreset&&!bound&&<p style={{margin:'4px 0 0'}}>Pre-filled from your saved company rules for this product.</p>}
+   <div className="qc-owner-grid">
+    <label>{labels.coverMm}<input className="qc-owner-input" type="number" min="100" max="3000" step="any" value={values.coverMm} disabled={busy} onChange={e=>{setValues(v=>({...v,coverMm:e.target.value}));touch();}}/></label>
+    <label>{labels.maxLengthMm}<input className="qc-owner-input" type="number" min="100" max="30000" step="any" placeholder="e.g. 12000 or 18000" value={values.maxLengthMm} disabled={busy} onChange={e=>{setValues(v=>({...v,maxLengthMm:e.target.value}));touch();}}/></label>
+    <label>Offcut system<select className="qc-owner-input" value={stockMode} disabled={busy} onChange={e=>{setStockMode(e.target.value as typeof stockMode);touch();}}><option value="bank-first">Shared cutting stock (bank-first)</option><option value="per-lane">Individual sheet lanes (per-lane)</option></select></label>
+    <label>Straight sheet lengths<select className="qc-owner-input" value={straightMode} disabled={busy} onChange={e=>{setStraightMode(e.target.value as 'longest'|'exact');touch();}}><option value="longest">Longest in each straight section</option><option value="exact">Keep individual exact lengths</option></select></label>
+   </div>
+   <label className="qc-owner-check"><input type="checkbox" checked={reuse} disabled={busy} onChange={e=>{setReuse(e.target.checked);touch();}}/>This product permits end-for-end offcut reuse.</label>
+   <details style={{marginTop:4}}><summary style={{fontSize:13}}>Advanced allowances &amp; rounding</summary>
+    <div className="qc-owner-grid">
+     {(['lengthIncrementMm','leftLapMm','rightLapMm','endAllowanceMm','cutGapMm'] as const).map(key=><label key={key}>{labels[key]}<input className="qc-owner-input" type="number" min="0" step="any" value={values[key]} disabled={busy} onChange={e=>{setValues(v=>({...v,[key]:e.target.value}));touch();}}/></label>)}
+    </div>
    </details>
-  </>}
-  {saved&&<QcButton disabled={busy} onClick={()=>void clear()}>Use measured material quantities instead</QcButton>}
- </details>;
+   {onSaveProfile&&<label className="qc-owner-check"><input type="checkbox" checked={rememberForProduct} disabled={busy||savingProfile} onChange={e=>setRememberForProduct(e.target.checked)}/>Remember these rules for future jobs using this product</label>}
+   <div className="qc-owner-actions">
+    <QcButton variant="primary" disabled={busy||savingProfile||!current||!valid} onClick={()=>void applySettings()}>{purchase?'Recalculate cut list & offcuts':'Use these settings & generate'}</QcButton>
+    {saved&&<QcButton variant="ghost" disabled={busy} onClick={()=>void clear()}>Use measured area instead</QcButton>}
+   </div>
+   {profileStatus&&<p role="status">{profileStatus}</p>}
+  </details>
+ );
+
+ if(!component){
+  return <section className="qc-owner-card"><h3>{viewMode==='offcuts'?'Offcuts map':'Sheet cut list'}</h3><p>Match a sheet roofing covering product in the <strong>Materials list</strong> first to generate the cut list and installer offcuts map.</p></section>;
+ }
+
+ const body=(
+  <div className="qc-owner-form">
+   <div className="qc-owner-line" style={{alignItems:'center'}}>
+    <div>
+     <h3 style={{margin:0}}>{viewMode==='offcuts'?'Installer offcuts map':viewMode==='cutlist'?'Sheet cut list':'Sheet layout & offcuts'}</h3>
+     <p style={{margin:'4px 0 0'}}><strong>{component.name}</strong>{systemBadge?` · ${systemBadge}`:knownWidth?` · ${knownWidth} mm effective cover`:''}</p>
+    </div>
+    {purchase&&<span className="qc-intel-pill" data-tone="success">{purchase.newSheets} sheets · {fmt(purchase.purchasedLinealM)} lm</span>}
+   </div>
+
+   {staleBusinessRules&&<p role="alert" className="qc-owner-warning">{staleBusinessRules.message}</p>}
+   {visible?.status==='held'&&<p role="alert" className="qc-owner-warning">{visible.reason}</p>}
+   {legacy&&<p role="status" className="qc-owner-warning">This saved sheet plan predates the current full-width stock rules. Recalculate below before using its purchase quantity.</p>}
+
+   {purchase&&<>
+    {/* Authoritative 4-KPI Cut & Offcut Summary */}
+    <div className="qc-intel-kpi-strip" aria-label="Sheet purchase summary">
+     <div className="qc-intel-kpi"><strong>{purchase.newSheets} sheets</strong><span>Purchased parent sheets ({totalReusedPositions} offcuts reused)</span></div>
+     <div className="qc-intel-kpi"><strong>{authoritativeCutList.length} lengths</strong><span>Distinct order lengths</span></div>
+     <div className="qc-intel-kpi"><strong>{fmt(purchase.purchasedLinealM)} lm</strong><span>Total purchased lineal metres</span></div>
+     <div className="qc-intel-kpi"><strong>{fmt(purchase.suppliedCoverAreaM2)} m²</strong><span>Supplied cover ({fmt(purchase.netRoofAreaM2)} m² roof surface)</span></div>
+    </div>
+    {visible?.provisional&&<p className="qc-owner-warning">Provisional scale. Sheet lengths and prices will recalculate when you confirm the real scale.</p>}
+
+    {/* Cut List View (Authoritative purchase.purchaseRows) */}
+    {(viewMode==='cutlist'||viewMode==='all')&&<section className="qc-owner-card" aria-label="Authoritative sheet cut list">
+     <div className="qc-owner-head" style={{alignItems:'center'}}>
+      <div><h4 style={{margin:0}}>Order cut list ({purchase.newSheets} sheets across {authoritativeCutList.length} lengths)</h4><p style={{margin:'2px 0 0'}}>Built from the complete native purchase receipt. Reused offcuts are never billed twice.</p></div>
+     </div>
+     <div className="qc-owner-table">
+      <table>
+       <thead><tr><th>Order length</th><th>Qty</th><th>Type</th><th>Roof sections</th><th>Lineal m</th></tr></thead>
+       <tbody>
+        {authoritativeCutList.map(row=><tr key={row.key}>
+         <td><strong>{mm(row.lengthMm)} mm</strong><small className="block">{mm(row.coverMm)} mm cover</small></td>
+         <td><strong>{row.count}</strong></td>
+         <td>{[row.straight?`${row.straight} straight`:'',row.cut?`${row.cut} cutting`:'',row.filler?`${row.filler} filler`:''].filter(Boolean).join(' · ')||'Parent sheet'}</td>
+         <td>{[...row.faces.entries()].map(([f,c])=>`${f} × ${c}`).join(', ')}</td>
+         <td>{fmt(row.linealM)} lm</td>
+        </tr>)}
+       </tbody>
+       <tfoot><tr><th>Total</th><td><strong>{purchase.newSheets}</strong></td><td colSpan={2}>{authoritativeCutList.length} distinct order lengths</td><td><strong>{fmt(purchase.purchasedLinealM)} lm</strong></td></tr></tfoot>
+      </table>
+     </div>
+     <details><summary>Every individual purchased sheet ({purchase.purchaseRows.length})</summary><div className="qc-owner-table"><table><thead><tr><th>Roof group</th><th>Source face</th><th>Sheet</th><th>Length</th><th>Cover width</th></tr></thead><tbody>{purchase.purchaseRows.map(row=><tr key={`${row.groupId}:${row.rootDemandId}`}><td>{row.groupId}</td><td>{row.faceId}</td><td>{row.rootDemandId}</td><td>{fmt(row.lengthM)} m</td><td>{fmt(row.effectiveCoverM*1000)} mm</td></tr>)}</tbody></table></div></details>
+     {purchase.warnings.length>0&&<details><summary>Layout assumptions ({purchase.warnings.length})</summary><ul>{purchase.warnings.map((warning,i)=><li key={i}>{warning}</li>)}</ul></details>}
+    </section>}
+
+    {/* Offcuts Map View (Installer visual layout + parent->donor->receiver lineage) */}
+    {(viewMode==='offcuts'||viewMode==='all')&&<>
+     {reviewGroups.length>0&&<>
+      {reviewGroups.length!==visible!.groups.length&&<p className="qc-owner-warning">The interactive map shows {reviewGroups.length} of {visible!.groups.length} roof groups; the Cut List includes every purchased sheet across all groups.</p>}
+      <MaterialReviewPanel key={`${purchase.receiptFingerprint}:${viewMode}`} groups={reviewGroups} componentId={visible!.componentId} componentRevision={visible!.componentRevision} initialView={viewMode==='offcuts'?'reuse':'layout'} hidePurchaseTab={viewMode==='offcuts'}/>
+     </>}
+     {visible!.groups.filter(group=>!group.review).map(group=><figure key={group.id} className="qc-owner-card"><figcaption><strong>{group.label}</strong> · {group.newSheets} new sheets · {group.reusedPositions} reused positions</figcaption>{group.svg?<NativeSheetImage svg={group.svg} label={`Native sheet layout for ${group.label}`}/>:<p role="status">{group.reviewUnavailable??'Interactive map unavailable for this group; every sheet is listed in the Cut List.'}</p>}</figure>)}
+    </>}
+   </>}
+
+   {settingsForm}
+  </div>
+ );
+
+ if(viewMode==='cutlist'||viewMode==='offcuts')return body;
+ return <details className="qc-owner-card" open={expanded||undefined}><summary><strong>Sheet layout and purchased material</strong>{purchase?` · ${purchase.newSheets} sheets · ${fmt(purchase.purchasedLinealM)} lm`:''}</summary>{body}</details>;
 }
 
 /** The native renderer is displayed as an image, never executable page markup. */

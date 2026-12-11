@@ -16,8 +16,8 @@ import {useRoofSvgViewport} from './useRoofSvgViewport';
 import {RoofSvgLabels} from './RoofSvgLabels';
 type View='layout'|'purchase'|'reuse';
 
-export function MaterialReviewPanel({groups,componentId,componentRevision}:{groups:MaterialReviewGroup[];componentId:string;componentRevision:string}){
- const [view,setView]=useState<View>('layout'),[groupId,setGroup]=useState(groups[0]?.id??''),[selectedId,setSelected]=useState('');
+export function MaterialReviewPanel({groups,componentId,componentRevision,initialView='layout',hidePurchaseTab=false}:{groups:MaterialReviewGroup[];componentId:string;componentRevision:string;initialView?:View;hidePurchaseTab?:boolean}){
+ const [view,setView]=useState<View>(initialView),[groupId,setGroup]=useState(groups[0]?.id??''),[selectedId,setSelected]=useState('');
  const group=groups.find(g=>g.id===groupId)??groups[0],review=group?.review;
  const schedule=useMemo(()=>materialPurchaseSchedule(groups,componentId,componentRevision),[groups,componentId,componentRevision]);
  if(!group||!review)return null;
@@ -25,16 +25,28 @@ export function MaterialReviewPanel({groups,componentId,componentRevision}:{grou
  const pick=(id:string)=>setSelected(id);
  const reuse=review.positions.filter(p=>p.kind==='reuse');
  const setTab=(next:View)=>{setView(next);if(next==='reuse'&&selected?.kind!=='reuse')setSelected(reuse[0]?.id??'');};
+ const tabs=hidePurchaseTab?([['reuse','Offcuts & reuse map'],['layout','All sheets layout']] as const):([['layout','Sheet layout'],['purchase','Purchase schedule'],['reuse','Reuse']] as const);
  return <section aria-label="Sheet and offcut review" className="qc-owner-card">
-  <div role="tablist" aria-label="Material review views" style={{display:'flex',flexWrap:'wrap',gap:8}}>{([['layout','Sheet layout'],['purchase','Purchase schedule'],['reuse','Reuse']] as const).map(([id,label])=><QcButton key={id} role="tab" aria-selected={view===id} variant={view===id?'primary':'secondary'} onClick={()=>setTab(id)}>{label}</QcButton>)}</div>
+  <div className="qc-owner-head" style={{alignItems:'center'}}>
+   <div role="tablist" aria-label="Material review views" className="qc-intel-subtabs">{tabs.map(([id,label])=><button key={id} type="button" role="tab" aria-selected={view===id} className={`qc-intel-subtab${view===id?' is-active':''}`} onClick={()=>setTab(id)}>{label}</button>)}</div>
+   <div className="qc-intel-legend" aria-label="Offcuts colour legend">
+    <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#0284c7'}}/>Purchased parent</span>
+    <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#d97706'}}/>Immediate donor</span>
+    <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#9333ea'}}/>Installed offcut</span>
+    <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#ca8a04'}}/>Filler sheet</span>
+   </div>
+  </div>
   {view!=='purchase'&&<>
    {groups.length>1&&<label>Roof group<select className="qc-owner-input" value={group.id} onChange={e=>{setGroup(e.target.value);setSelected('');}}>{groups.map(g=><option key={g.id} value={g.id}>{g.label}</option>)}</select></label>}
-   <p>Every position receives a full-profile sheet or compatible full-width offcut. Lines mark actual sheet edges; the internal calculation bands are not drawn. At a roof edge, only the fitted part of a full-width sheet is coloured. Lengthwise trims are discarded.</p>
-   <p><strong>{review.totals.positions} sheet positions</strong> covered by <strong>{review.totals.newSheets} purchased sheets</strong> and <strong>{review.totals.reusedPositions} reused positions</strong>. Purchased stock: {review.totals.straightRoots} straight · {review.totals.cutRoots} cutting · {review.totals.fillerRoots} filler.</p>
-   {view==='reuse'?<p>Select a reused position to see its immediate donor, any earlier cuts and the one purchased parent. Purple is the receiver, amber is the immediate donor, and blue is its purchased parent.</p>:<p>Select a sheet to see its original measured length and actual stock length. Repeated stock lengths are labelled once per section. Labels are rounded for reading; exact order lengths remain in the purchase schedule and selected sheet. “Reuse” marks an offcut. Face colours match the roof review.</p>}
-   {view==='reuse'&&<label>Reused position<select className="qc-owner-input" value={selected?.kind==='reuse'?selected.id:''} onChange={e=>pick(e.target.value)}><option value="">Select a reused sheet</option>{reuse.map(p=><option key={p.id} value={p.id}>{p.label} · {p.faceId} · {fmt(p.coverLengthMm/1000)} m installed</option>)}</select></label>}
-   {view==='reuse'&&!reuse.length&&<p>This native plan uses fresh sheets at every position; no offcut is allocated twice or counted as a purchase.</p>}
+   <p style={{margin:0}}><strong>{review.totals.positions} installed positions</strong> covered by <strong>{review.totals.newSheets} purchased sheets</strong> and <strong>{review.totals.reusedPositions} reused offcuts</strong> ({review.totals.straightRoots} straight · {review.totals.cutRoots} cutting · {review.totals.fillerRoots} filler). Click any sheet or offcut to highlight its parent sheet and cut diagram.</p>
+   {view==='reuse'&&reuse.length>0&&<label>Jump to reused offcut ({reuse.length})<select className="qc-owner-input" value={selected?.kind==='reuse'?selected.id:''} onChange={e=>pick(e.target.value)}><option value="">Show all reused offcuts</option>{reuse.map(p=><option key={p.id} value={p.id}>{p.label} · {p.faceId} · {fmt(p.coverLengthMm/1000)} m installed</option>)}</select></label>}
+   {view==='reuse'&&!reuse.length&&<p>This layout uses fresh sheets at every position; no offcuts are reused.</p>}
    <MaterialSheetCanvas key={group.id} review={review} selectedId={selectedId} onSelect={pick} showReuse={view==='reuse'}/>
+   {view==='reuse'&&reuse.length>0&&<details><summary>Installer offcut placement schedule ({reuse.length} reused pieces)</summary>
+    <div className="qc-owner-table"><table><thead><tr><th>Installed offcut</th><th>Destination face</th><th>Installed length</th><th>From donor</th><th>Purchased parent</th><th>Orientation</th></tr></thead><tbody>
+     {reuse.map(p=>{const info=materialReviewSelection(review,p.id);return <tr key={p.id}><td><QcButton size="sm" variant={selectedId===p.id?'primary':'ghost'} onClick={()=>pick(p.id)}>{p.label}</QcButton></td><td>{p.faceId}</td><td>{fmt(p.coverLengthMm/1000)} m</td><td>{info?.donor?`${info.donor.label} (${info.donor.faceId})`:'Parent'}</td><td>{info?`${info.chain[0].label} (${mm(info.root.lengthMm)} mm)`:'—'}</td><td>{p.rotation===180?'Turned 180°':'Same direction'}</td></tr>;})}
+    </tbody></table></div>
+   </details>}
    {selection&&<section aria-label="Selected sheet details" className="qc-owner-card">
     <h4>{selected!.label} · {selected!.faceId}</h4>
     <p><strong>{fmt(selected!.coverLengthMm/1000)} m measured cover length</strong> · {fmt(selected!.requiredLengthMm/1000)} m required including configured end allowances · purchased parent <strong>{mm(selection.root.lengthMm)} mm</strong>.</p>

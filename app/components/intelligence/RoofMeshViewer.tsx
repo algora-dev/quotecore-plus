@@ -28,7 +28,7 @@ export function RoofMeshViewer({document:sourceDocument,held,reference,focusFeat
  const documentKey=JSON.stringify(sourceDocument),d=useMemo(()=>sourceDocument,[documentKey]);
  const el=useRef<HTMLDivElement>(null),panel=useRef<HTMLDivElement>(null),expandButton=useRef<HTMLButtonElement>(null),helpId=useId(),titleId=useId();
  const commands=useRef<(command:RoofCameraCommand)=>void>(()=>{}),paint=useRef<(state:PaintState)=>void>(()=>{}),paintState=useRef<PaintState>({mode:'coverage',keys:[],labels:labelMode,interaction:'rotate'});
- const [localSelected,setLocalSelected]=useState(''),[mode,setMode]=useState('coverage'),[interaction,setInteraction]=useState<'rotate'|'pan'>('rotate'),[error,setError]=useState(''),[focusActive,setFocusActive]=useState(true),[expanded,setExpanded]=useState(false),[attempt,setAttempt]=useState(0),[preset,setPreset]=useState<RoofViewPreset>('perspective');
+ const [localSelected,setLocalSelected]=useState(''),[mode,setMode]=useState('coverage'),[interaction,setInteraction]=useState<'rotate'|'pan'>('rotate'),[showHelp,setShowHelp]=useState(false),[error,setError]=useState(''),[focusActive,setFocusActive]=useState(true),[expanded,setExpanded]=useState(false),[attempt,setAttempt]=useState(0),[preset,setPreset]=useState<RoofViewPreset>('perspective');
  const selected=selection??localSelected,metrics=useMemo(()=>analyse(d),[documentKey]),pick=useRef<(key:string)=>void>(()=>{});
  pick.current=key=>{if(selection===undefined)setLocalSelected(key);setFocusActive(false);onSelect?.(key);};
  const focusKey=focusFeatures.join('|'),visibleKey=visibleFaceIds?.join('|'),visibleEdgesKey=visibleEdgeKeys?.join('|'),faceLabelKey=JSON.stringify(faceLabels),edgeLabelKey=JSON.stringify(edgeLabels);
@@ -134,21 +134,49 @@ export function RoofMeshViewer({document:sourceDocument,held,reference,focusFeat
  const chosenEdge=selected.startsWith('edge-')?metrics.edges[Number(selected.slice(5))-1]:undefined;
  const command=(c:RoofCameraCommand)=>{if(c.kind==='preset')setPreset(c.preset);if(c.kind==='reset'||c.kind==='frame-selection')setPreset('perspective');commands.current(c);};
  return <div ref={panel} role={expanded?'dialog':undefined} aria-modal={expanded||undefined} aria-labelledby={expanded?titleId:undefined} style={expanded?{position:'fixed',inset:0,zIndex:1100,background:'#fff',border:'1px solid #cbd5e1',borderRadius:12,padding:16,overflow:'auto',boxShadow:'0 0 0 100vmax rgba(15,23,42,.5)'}:undefined}>
-  {expanded&&<h3 id={titleId}>Interactive 3D roof review</h3>}
+  {expanded&&<h3 id={titleId} style={{margin:'0 0 8px'}}>Interactive 3D roof</h3>}
   {showTables&&<p className={held?'qc-owner-warning':''}>{held?'Candidate or partial roof scope. Quantity-specific holds remain in the measurement review.':'Native candidate measurement basis. Scope and purchasing decisions remain separate.'}</p>}
-  <div className="qc-owner-actions" aria-label="3D view controls">
-   <QcButton variant={mode==='coverage'?'primary':'ghost'} aria-pressed={mode==='coverage'} onClick={()=>setMode('coverage')}>Surfaces</QcButton><QcButton variant={mode==='components'?'primary':'ghost'} aria-pressed={mode==='components'} onClick={()=>setMode('components')}>Edges</QcButton>
-   <QcButton aria-pressed={interaction==='rotate'} onClick={()=>setInteraction('rotate')}>Rotate</QcButton><QcButton aria-pressed={interaction==='pan'} onClick={()=>setInteraction('pan')}>Pan</QcButton>
-   <label>View <select aria-label="3D camera view" className="qc-owner-input" value={preset} onChange={e=>command({kind:'preset',preset:e.target.value as RoofViewPreset})} style={{width:'auto',display:'inline-block'}}>{ROOF_VIEW_PRESETS.map(p=><option key={p} value={p}>{p[0].toUpperCase()+p.slice(1)}</option>)}</select></label>
-   <QcButton aria-label="Zoom into 3D roof" onClick={()=>command({kind:'zoom-in'})}>Zoom in</QcButton><QcButton aria-label="Zoom out of 3D roof" onClick={()=>command({kind:'zoom-out'})}>Zoom out</QcButton><QcButton onClick={()=>command({kind:'reset'})}>Reset view</QcButton>
-   {selectedKeys.length>0&&<QcButton onClick={()=>command({kind:'frame-selection'})}>Frame selection</QcButton>}
-   <QcButton ref={expandButton} onClick={()=>setExpanded(x=>!x)}>{expanded?'Close expanded 3D':'Expand 3D model'}</QcButton>
-   {focusFeatures.length>0&&<QcButton onClick={()=>{setLocalSelected('');setFocusActive(true);}}>Show selected requirement</QcButton>}
+  <div className="qc-intel-3d-bar" aria-label="3D view controls">
+   {/* Selection mode toggle — kept cleanly separate from camera viewport icons */}
+   <div className="qc-intel-segmented" role="group" aria-label="3D inspection mode">
+    <button type="button" className={`qc-intel-seg-btn${mode==='coverage'?' is-active':''}`} aria-pressed={mode==='coverage'} onClick={()=>setMode('coverage')}>Surfaces</button>
+    <button type="button" className={`qc-intel-seg-btn${mode==='components'?' is-active':''}`} aria-pressed={mode==='components'} onClick={()=>setMode('components')}>Edges</button>
+   </div>
+   {/* Compact CAD-style camera icon controls */}
+   <div className="qc-intel-icon-group" role="toolbar" aria-label="3D camera controls">
+    <button type="button" className={`qc-intel-icon-btn${interaction==='rotate'?' is-active':''}`} aria-label="Rotate" aria-pressed={interaction==='rotate'} title="Rotate (drag)" onClick={()=>setInteraction('rotate')}>
+     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+    </button>
+    <button type="button" className={`qc-intel-icon-btn${interaction==='pan'?' is-active':''}`} aria-label="Pan" aria-pressed={interaction==='pan'} title="Pan (drag or right-drag)" onClick={()=>setInteraction('pan')}>
+     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 2v20M2 12h20"/><polyline points="9 5 12 2 15 5"/><polyline points="9 19 12 22 15 19"/><polyline points="5 9 2 12 5 15"/><polyline points="19 9 22 12 19 15"/></svg>
+    </button>
+    <select aria-label="3D camera view" title="Camera angle" className="qc-intel-icon-select" value={preset} onChange={e=>command({kind:'preset',preset:e.target.value as RoofViewPreset})}>{ROOF_VIEW_PRESETS.map(p=><option key={p} value={p}>{p[0].toUpperCase()+p.slice(1)}</option>)}</select>
+    <button type="button" className="qc-intel-icon-btn" aria-label="Zoom into 3D roof" title="Zoom in (+)" onClick={()=>command({kind:'zoom-in'})}>
+     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button type="button" className="qc-intel-icon-btn" aria-label="Zoom out of 3D roof" title="Zoom out (−)" onClick={()=>command({kind:'zoom-out'})}>
+     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>
+    </button>
+    <button type="button" className="qc-intel-icon-btn" aria-label="Reset view" title="Reset view (Home)" onClick={()=>command({kind:'reset'})}>
+     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+    </button>
+    {selectedKeys.length>0&&<button type="button" className="qc-intel-icon-btn" aria-label="Frame selection" title="Frame selected element" onClick={()=>command({kind:'frame-selection'})}>
+     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/></svg>
+    </button>}
+    <button ref={expandButton} type="button" className="qc-intel-icon-btn" aria-label={expanded?'Close expanded 3D':'Expand 3D model'} title={expanded?'Exit fullscreen (Esc)':'Expand 3D workspace'} onClick={()=>setExpanded(x=>!x)}>
+     {expanded?<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>:<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>}
+    </button>
+    <button type="button" className={`qc-intel-icon-btn${showHelp?' is-active':''}`} aria-label="3D controls help" aria-expanded={showHelp} title="Mouse & keyboard shortcuts" onClick={()=>setShowHelp(h=>!h)}>?</button>
+    {focusFeatures.length>0&&<QcButton size="sm" variant="ghost" onClick={()=>{setLocalSelected('');setFocusActive(true);}}>Show selected</QcButton>}
+   </div>
   </div>
-  <div ref={el} data-roof-webgl-mount="true" style={{height:expanded?'calc(100dvh - 250px)':440,minHeight:280,width:'100%',position:'relative',overflow:'hidden',touchAction:'none',display:error?'none':undefined}} aria-hidden={!!error}/>
-  {error&&<><p role="status">{error} <QcButton onClick={()=>setAttempt(n=>n+1)}>Retry 3D acceleration</QcButton></p><RoofProjectionFallback document={d} selectedKeys={selectedKeys} select={key=>pick.current(key)} visible={visibleFaceIds} visibleEdges={visibleEdgeKeys} faceLabels={faceLabels} edgeLabels={edgeLabels} labels={labelMode} interaction={interaction} mode={mode} commands={commands} expanded={expanded} helpId={helpId}/></>}
-  <p id={helpId}>Drag to {interaction==='rotate'?'rotate':'pan'}; right-drag to pan in 3D. Scroll or pinch to zoom; two fingers move the view. Keyboard: arrows rotate, Shift + arrows pan, + / − zoom, Home resets. Face colours match the plan. View directions follow the drawing axes.</p>
-  <details><summary>Camera shortcuts</summary><div className="qc-owner-actions"><QcButton onClick={()=>command({kind:'rotate-left'})}>Rotate left</QcButton><QcButton onClick={()=>command({kind:'rotate-right'})}>Rotate right</QcButton><QcButton onClick={()=>command({kind:'preset',preset:'top'})}>Look from above</QcButton><QcButton onClick={()=>command({kind:'preset',preset:'front'})}>Look from side</QcButton></div></details>
+  {showHelp&&<div id={helpId} className="qc-owner-progress" style={{marginTop:8,fontSize:13,display:'grid',gap:8}}>
+   <span>Drag to {interaction==='rotate'?'rotate':'pan'} · Right-drag to pan · Scroll or pinch to zoom · Arrows rotate · Shift + arrows pan · + / − zoom · Home resets.</span>
+   <div className="qc-owner-actions"><QcButton size="sm" onClick={()=>command({kind:'rotate-left'})}>Rotate left</QcButton><QcButton size="sm" onClick={()=>command({kind:'rotate-right'})}>Rotate right</QcButton><QcButton size="sm" onClick={()=>command({kind:'preset',preset:'top'})}>Top view</QcButton><QcButton size="sm" onClick={()=>command({kind:'preset',preset:'front'})}>Side view</QcButton></div>
+  </div>}
+  {!showHelp&&<span id={helpId} className="sr-only">Drag to rotate or pan; scroll to zoom; arrow keys rotate; Shift plus arrows pan; Home resets view.</span>}
+  <div ref={el} data-roof-webgl-mount="true" style={{height:expanded?'calc(100dvh - 170px)':'min(60vh,520px)',minHeight:320,width:'100%',position:'relative',overflow:'hidden',touchAction:'none',marginTop:8,border:'1px solid var(--qc-border-divider)',borderRadius:10,display:error?'none':undefined}} aria-hidden={!!error}/>
+  {error&&<><p role="status" style={{marginTop:8}}>{error} <QcButton size="sm" onClick={()=>setAttempt(n=>n+1)}>Retry 3D</QcButton></p><RoofProjectionFallback document={d} selectedKeys={selectedKeys} select={key=>pick.current(key)} visible={visibleFaceIds} visibleEdges={visibleEdgeKeys} faceLabels={faceLabels} edgeLabels={edgeLabels} labels={labelMode} interaction={interaction} mode={mode} commands={commands} expanded={expanded} helpId={helpId}/></>}
   {linked&&selected.startsWith('face:')&&<p><a href="#qc-requirement-covering" className="underline">Review roof covering for selected face</a></p>}
   {showTables&&chosenEdge&&<p><strong>{selected}: {names[chosenEdge.kind]}</strong> · {fmt(chosenEdge.projected)} m projected · {fmt(chosenEdge.physical)} m candidate physical · Faces {chosenEdge.faces.join(', ')}{linked&&requirement[chosenEdge.kind]&&<> · <a href={`#qc-requirement-${requirement[chosenEdge.kind]}`} className="underline">Review linked roofing requirement</a></>}</p>}
   {showTables&&<><div className="qc-owner-table"><table><thead><tr><th>Face</th><th>Pitch</th><th>Projected m²</th><th>Gross sloping m²</th><th>Net m²</th><th>Evidence</th></tr></thead><tbody>{metrics.faces.map(f=><tr key={f.id}><td><QcButton variant={selectedKeys.includes(`face:${f.id}`)?'primary':'ghost'} onClick={()=>pick.current(`face:${f.id}`)}>{faceLabels[f.id]??f.id}</QcButton></td><td>{fmt(f.pitch)}°</td><td>{fmt(f.grossPlan)}</td><td>{fmt(f.grossSurface)}</td><td>{d.basis==='inferred-planes'?'Not established':fmt(f.netSurface)}</td><td>{reference(f.id)}</td></tr>)}</tbody></table></div>

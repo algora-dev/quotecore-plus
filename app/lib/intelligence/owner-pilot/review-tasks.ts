@@ -33,6 +33,14 @@ export type ReviewTaskPacket={version:1;jobId:string;revision:number;actorId:str
 export type ReviewTaskActionRequest={packetFingerprint:string;taskId:string;actionId:string;note?:string};
 export type ReviewPresentation={packetFingerprint:string;items:{taskId:string;explanation:string;actionId:string}[]};
 export type ReviewTasksInput={state:State;jobId:string;revision:number;actorId:string;memory?:BusinessMemoryView;roof?:CanonicalRoof|null;sources?:readonly ReviewSourceSummary[];resolutions?:readonly ReviewTaskResolution[]};
+/** Genuine technical blockers that prevent transferring verified measurements
+ * into Job Space (missing source, unconfirmed/provisional scale, missing geometry
+ * or pitch, or stale pricing). Partial scope/component holds never block transfer
+ * of already-verified measurements and prices. */
+export function isHardTransferBlocker(task:ReviewTask):boolean{
+ if(task.status!=='held'||task.priority!=='blocker')return false;
+ return task.kind==='source'||task.kind==='calibration'||task.id==='geometry:unavailable'||task.id==='geometry:group'||task.id==='geometry:pitch'||task.id==='estimate:stale';
+}
 const names=new Map<string,string>(ROOF_REQUIREMENTS.map(([key,label])=>[key,label]));
 const requirement=(v:string|undefined):RequirementId|undefined=>v&&names.has(v)?v as RequirementId:undefined;
 const label=(key:string)=>names.get(key)??key;
@@ -146,6 +154,13 @@ export function buildReviewTasks(input:ReviewTasksInput):ReviewTaskPacket{
    // not turn it into separate, repetitive covering/underlay/labour cards.
    if(missingPitch&&surfaceItems.has(row.id)){heldByRequirement.delete(row.id);continue;}
    const observed=row.observedQuantity,insulation=row.id==='insulation';
+   const edgeKind=row.id==='barge'?'rake-candidate':row.id==='gutter'||row.id==='fascia'?'eave-candidate':(row.id==='ridge'||row.id==='hip'||row.id==='valley')?row.id:null;
+   const absentOnCompleteRoof=!!edgeKind&&!!roof&&roof.faces.length>0&&!roof.edgeGroupHeld?.includes(edgeKind)&&!roof.edges.some(e=>e.kind===edgeKind);
+   if(absentOnCompleteRoof){
+    add(`quantity:${row.id}`,{kind:'geometry',status:'needs-review',priority:'review',title:`No ${row.label.toLowerCase()} found on this roof`,found:`None found on the extracted roof geometry (0 m).`,reason:'The complete roof outline did not contain any edges of this type. Ignore if not applicable to this roof, or add manually in Job Space if needed.',how:[`Confirm whether ${row.label.toLowerCase()} exists on another drawing or roof section.`,'Leave out if not present on this roof; no zero-rate line is added.'],requirement:row.id,evidence:nativeEvidence(roof!.inputFingerprint,roof!.locator),actions:[action('inspect_plan','Inspect on plan',row.id),action('ignore_scope','Ignore for this quote',row.id)]},row);
+    heldByRequirement.delete(row.id);
+    continue;
+   }
    add(`quantity:${row.id}`,{kind:'geometry',status:'held',priority:'blocker',title:insulation?'Check insulation coverage and layers':`Check ${row.label.toLowerCase()} measurements`,found:observed?.value!==null&&observed?.value!==undefined?`${observed.value.toFixed(2)} ${observed.unit==='m2'?'m²':observed.unit} is recorded as ${observed.basis.replace(/-/g,' ')}. The complete physical quantity is held.`:row.reason,reason:insulation?'A roof area and product match cannot establish ceiling or roof-plane insulation coverage.':'A missing or partial measurement is not a zero quantity and cannot supply the full priced item.',how:insulation?['Inspect the source for insulated zones, excluded areas, product systems and layer counts.','Keep insulation unpriced in Intelligence until a separate coverage basis is supported; use the existing native takeoff for an independently measured insulation item.','If this item is not needed in this quote, choose Ignore for this quote. You can restore it later.']:[`Locate ${row.label.toLowerCase()} on the plan and inspect its source evidence.`,'Edit supported geometry or provide the missing measurement in the native review.','If this item is not needed in this quote, choose Ignore for this quote. You can restore it later.'],requirement:row.id,evidence:nativeEvidence(roof!.inputFingerprint,roof!.locator),actions:[action('inspect_plan','Inspect on plan',row.id),...(!insulation?[action('edit_geometry','Edit measurements',row.id)]:[]),action('edit_scope','Review inclusion or exclusion',row.id),action('ignore_scope','Ignore for this quote',row.id)]},row);
    heldByRequirement.delete(row.id);
   }

@@ -2,7 +2,8 @@
  * Store in the existing scope text so the same request reaches the native and image routes. */
 export const roofScopeGroups=[
  ['covering','Roof covering',['covering']],
- ['underlay','Underlay / insulation',['underlay','insulation']],
+ ['underlay','Underlay',['underlay']],
+ ['insulation','Insulation',['insulation']],
  ['structure','Battens / purlins',['battens','purlins']],
  ['fixings','Fixings / sealants',['fixings']],
  ['flashings','Ridges, hips, valleys, barges & flashings',['ridge','hip','valley','barge','apron','other-flashing']],
@@ -12,6 +13,9 @@ export const roofScopeGroups=[
 ] as const;
 export type RoofScopeGroup=typeof roofScopeGroups[number][0];
 export const defaultRoofScope:RoofScopeGroup[]=['covering','underlay','fixings','flashings','drainage','labour'];
+const legacyGroupLabels:Record<string,readonly RoofScopeGroup[]>={
+ 'Underlay / insulation':['underlay','insulation'],
+};
 const prefix='Requested roofing scope: ';
 const reviewNote='Review additional observed features separately; requested scope is not approval of quantities or products.';
 export function scopeText(groups:readonly RoofScopeGroup[],note:string){
@@ -21,11 +25,21 @@ export function scopeText(groups:readonly RoofScopeGroup[],note:string){
  return `${prefix}${chosen.map(g=>g[1]).join('; ')}.\n${reviewNote}${extra?'\nAdditional instructions: '+extra:''}`;
 }
 /** Separate editable instructions from the exact native category envelope.
- * Unrecognised legacy prose is left intact for the owner to classify. */
+ * Unrecognised legacy prose is left intact for the owner to classify.
+ * Legacy combined labels (e.g. "Underlay / insulation") still decode cleanly. */
 export function parseScopeText(scope:string):{groups:RoofScopeGroup[];note:string}|null{
  const lines=scope.split(/\r?\n/),first=lines[0];if(!first.startsWith(prefix)||!first.endsWith('.'))return null;
- const labels=first.slice(prefix.length,-1).split('; ');if(labels.some(label=>!roofScopeGroups.some(group=>group[1]===label)))return null;
- const groups=roofScopeGroups.filter(group=>labels.includes(group[1])).map(group=>group[0]);if(!groups.length)return null;
+ const labels=first.slice(prefix.length,-1).split('; ');
+ const groupSet=new Set<RoofScopeGroup>();
+ for(const label of labels){
+  const direct=roofScopeGroups.find(g=>g[1]===label);
+  if(direct){groupSet.add(direct[0]);continue;}
+  const legacy=legacyGroupLabels[label];
+  if(legacy){for(const g of legacy)groupSet.add(g);continue;}
+  return null;
+ }
+ const groups=roofScopeGroups.map(g=>g[0]).filter(id=>groupSet.has(id));
+ if(!groups.length)return null;
  if(lines[1]===reviewNote)lines.splice(1,1);
  let note=lines.slice(1).join('\n');if(note.startsWith('Additional instructions: '))note=note.slice('Additional instructions: '.length);
  return {groups,note};
@@ -37,6 +51,38 @@ export function requestedRequirements(scope:string):Set<string>{
  return new Set(roofScopeGroups.filter(group=>parsed.groups.includes(group[0])).flatMap(group=>[...group[2]]));
 }
 export const intakeName=(name:string)=>name.replace(/\.[^.]+$/,'').trim().slice(0,120)||'Roof estimate';
+
+const ADDRESS_PATTERN=/\b(?:lot\s+\d+[a-z]?(?:\s+[a-z0-9'/-]+){1,6}|\d{1,5}[a-z]?\s+[a-z][a-z'\-]+(?:\s+[a-z][a-z'\-]+){0,3}\s+(?:road|rd|street|st|avenue|ave|drive|dr|lane|ln|place|pl|crescent|cres|terrace|tce|way|close|cl|court|ct|parade|pde|boulevard|blvd|highway|hwy|grove|rise|view|green|downs|heights|park|walk|mews|esplanade))\b/i;
+
+/** Suggest a clean human-readable job name from literal drawing address evidence
+ * or a cleaned drawing filename. Never invents an address; editable by the user. */
+export function suggestJobName(title?:string,dossier?:import('../structured-geometry/roof-recognition').Dossier,sourceName?:string):string{
+ const cleanName=(raw:string)=>raw
+  .replace(/\.[^.]+$/,'')
+  .replace(/\s*[-–—_]+\s*(?:bc|building\s+consent|for\s+consent|consent|working|architectural|roof|issue|issued|rev\s*[a-z0-9]+|v\d+)\b.*$/i,'')
+  .replace(/\s*(?:bc\s+plans?|building\s+consent\s+plans?|plans?\s+set)\s*$/i,'')
+  .replace(/[_]+/g,' ')
+  .replace(/\s+/g,' ')
+  .trim()
+  .slice(0,120);
+ const candidates:string[]=[];
+ if(dossier?.pages?.length){
+  for(const page of dossier.pages.slice(0,8)){
+   for(const hit of page.hits){
+    const m=ADDRESS_PATTERN.exec(hit.excerpt);
+    if(m?.[0])candidates.push(m[0].trim());
+   }
+  }
+ }
+ if(title){const m=ADDRESS_PATTERN.exec(title);if(m?.[0])candidates.unshift(m[0].trim());}
+ if(sourceName){const m=ADDRESS_PATTERN.exec(sourceName);if(m?.[0])candidates.push(m[0].trim());}
+ const best=candidates.find(c=>c.length>=6);
+ if(best)return cleanName(best)||best.slice(0,120);
+ const fromTitle=title?cleanName(title):'';
+ if(fromTitle)return fromTitle;
+ const fromSource=sourceName?cleanName(sourceName):'';
+ return fromSource||'Roof estimate';
+}
 
 /** Literal references only, never count the occurrences as installed features. */
 export function specialRoofReferences(dossier:import('../structured-geometry/roof-recognition').Dossier|undefined,sourceHash:string|undefined){

@@ -17,13 +17,13 @@ import {ScanAssistResponseError} from './scanassist-provider-core';
 import {requestPageTriageCandidate,verifiedPageTriageImage} from './page-triage-provider.server';
 import {validatePageTriageContext,type PageTriageContext} from './pdf-page-selection';
 import {PAGE_TRIAGE_PROMPT_VERSION} from './page-triage-provider';
-import {buildReviewTasks,validateReviewTaskAction,recordReviewTaskResolution,prepareReviewScopeAction} from './review-tasks';
+import {buildReviewTasks,validateReviewTaskAction,recordReviewTaskResolution,prepareReviewScopeAction,isHardTransferBlocker} from './review-tasks';
 import {AGENT_MAX_CALLS,AGENT_MODEL,AGENT_REASONING,AGENT_PROMPT_VERSION,AGENT_KNOWLEDGE_VERSION,applyChoice,autoCalibration,candidateGroups,currentAgent,deterministicChoice,nativeChoice,ownerCalibration,possiblePages,validateChoice,selectedAgentIds,provisionalCalibration,nextCalibration,calibrationAssessment,calibrationReadyForHandoff,effectiveAgentCalibration,type EstimatingAgent,type AgentReceipt} from './estimating-agent';
 import {requestAgentDecision,agentProviderReady} from './agent-provider.server';
 import {AgentDecisionError} from './estimating-agent';
 import {readVisibleBusinessRules,readCurrentBusinessRules,prepareBusinessMemory,decisionBusinessMemory,makeBusinessPreference,parseBusinessPreference,isBusinessPreference,businessPreferenceSlot,preferredStockProfile,stockPreferenceDismissed,dismissJobStockSettings,dropDismissedInheritedStock,BUSINESS_PREFERENCE_PREFIX} from './business-memory';
 import {requestIntelligenceNativeAccess,freshIntelligenceNativeAccess} from './native-access.server';
-import {openNativeWorkspace,completeNativeQuotation,nativeWorkspaceRuleSnapshot} from './native-workspace.server';
+import {openNativeWorkspace,completeNativeQuotation,nativeWorkspaceRuleSnapshot,readLinkedWorkspaces} from './native-workspace.server';
 import {parseQuoteCompletionIntent,isCurrentReviewedCompletion,validateCompletionRevision} from './quote-completion-intent';
 import {QUOTE_TEMPLATE_COLUMNS,bindQuoteTemplatePreference,type QuoteTemplate} from './quote-preferences';
 import {prepareAgentRoofReview,restoredAgentRoof,agentGeometryFingerprint} from '../roofing/agent-review';
@@ -220,7 +220,7 @@ export async function executeAssistantInterview(a:Access,host:string,body:unknow
   await check();const rule=approvedDefaults(await visibleRules(a),a.company,a.user,proposal.id,proposal.settings,proposal.fingerprint,true,Date.now());return (await commitCompanyDefaults(a,rule,check)).defaults;
  }});
 }
-export async function execute(a:Access,host:string,body:Record<string,unknown>,trace?:ReturnType<typeof supportTrace>,nativeConfirm=false){const action=body.action;if(action==='roof-cost-handoff-confirm'&&!nativeConfirm)throw Error('Use the native review to confirm the estimate');if(typeof action==='string'&&action.startsWith('bip-')){const ports=bipPorts(a,trace);let interviewAccess=false;if(ports.interviewEnabled?.()){try{const {access}=await requestAccess('p3');interviewAccess=access.companyId===a.company&&access.userId===a.user&&access.phases.p1&&access.permissions.settings==='edit';}catch{/* Historical evidence remains available without assistant access. */}}ports.interviewEnabled=()=>interviewAccess;ports.knowledgeEnabled=()=>interviewAccess&&process.env.QC_INTELLIGENCE_BIP_KNOWLEDGE_QUALIFIED==='true';return executeBip({company:a.company,user:a.user,ports},body,async()=>{const fresh=await authorize(host);if(fresh.company!==a.company||fresh.user!==a.user)throw Error('Company access changed');});}if(action==='list'){const {data,error}=await query(a).order('updated_at',{ascending:false}).limit(50);if(error)throw Error('Intelligence database is not configured. Ask the installer to apply the pilot migration.');return {jobs:data??[],scanRoutingEnabled:scanRoutingQualified(),agentEnabled:agentEnabled(),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,budget:await budget(a)};}
+export async function execute(a:Access,host:string,body:Record<string,unknown>,trace?:ReturnType<typeof supportTrace>,nativeConfirm=false){const action=body.action;if(action==='roof-cost-handoff-confirm'&&!nativeConfirm)throw Error('Use the native review to confirm the estimate');if(typeof action==='string'&&action.startsWith('bip-')){const ports=bipPorts(a,trace);let interviewAccess=false;if(ports.interviewEnabled?.()){try{const {access}=await requestAccess('p3');interviewAccess=access.companyId===a.company&&access.userId===a.user&&access.phases.p1&&access.permissions.settings==='edit';}catch{/* Historical evidence remains available without assistant access. */}}ports.interviewEnabled=()=>interviewAccess;ports.knowledgeEnabled=()=>interviewAccess&&process.env.QC_INTELLIGENCE_BIP_KNOWLEDGE_QUALIFIED==='true';return executeBip({company:a.company,user:a.user,ports},body,async()=>{const fresh=await authorize(host);if(fresh.company!==a.company||fresh.user!==a.user)throw Error('Company access changed');});}if(action==='list'){const {data,error}=await query(a).order('updated_at',{ascending:false}).limit(50);if(error)throw Error('Intelligence database is not configured. Ask the installer to apply the pilot migration.');const rows=data??[];const linkedWorkspaces=rows.length?await readLinkedWorkspaces(a.db,a.company,a.user,'',rows.map(r=>r.id)).catch(()=>({})):{};return {jobs:rows,linkedWorkspaces,scanRoutingEnabled:scanRoutingQualified(),agentEnabled:agentEnabled(),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,budget:await budget(a)};}
  if(action==='agent-status'){if(!agentEnabled())throw Error('Single-job intelligence is not enabled');return {workerStatus:await geometryWorkerStatus(),agentLive:agentProviderReady(),agentModel:AGENT_MODEL};}
  if(action==='business-preferences'||action==='business-preference-save'){
   const {client,access}=await requestIntelligenceNativeAccess('p3');
@@ -273,7 +273,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
  if(action==='teach'){const id=randomUUID();if(body.scope!=='company'&&body.scope!=='user')throw Error('Choose a knowledge scope');if(isNativeDefaults(boundedText(body.subject,200))||isRoofMethod(boundedText(body.subject,200))||isBusinessPreference(boundedText(body.subject,200)))throw Error('Use the native company defaults review');const m=makeRule(a.company,a.user,id,boundedText(body.subject,200),boundedText(body.content,4000),body.scope,Date.now());if(body.approved!==true)throw Error('Explicit approval required');const {error}=await a.db.from(rules).insert({id,company_id:a.company,user_id:a.user,record:m});if(error)throw Error('Could not save rule');return {rules:(await visibleRules(a)).filter(r=>!isRoofMethod(r.record.subject))};}
  if(action==='revoke'){const id=uuid(body.ruleId),r=(await visibleRules(a)).find(x=>x.record.id===id&&!x.revokedAt);if(!r||isRoofMethod(r.record.subject))throw Error('Rule unavailable');const {error}=await a.db.from(rules).update({revoked_at:new Date().toISOString(),revoked_by:a.user}).eq('id',id).eq('company_id',a.company).is('revoked_at',null);if(error)throw Error('Could not revoke rule');const reread=await visibleRules(a);if(!reread.find(x=>x.record.id===id)?.revokedAt)throw Error('Revocation not confirmed');return {rules:reread.filter(r=>!isRoofMethod(r.record.subject))};}
  if(action==='create'){const state=applyCompanyDefaults(initialState(boundedText(body.title,120),boundedText(body.scope,4000)),await visibleRules(a),a.company,a.user,Date.now());const id=uuid(body.id);if(id[14]==='8')throw Error('Reserved identity');const {error}=await a.db.from(jobs).insert({id,company_id:a.company,user_id:a.user,state});if(error){const existing=await get(a,id);if(existing.state.title!==state.title||existing.state.scope!==state.scope)throw Error('Job identity already used. Start a new job.');return {job:existing};}const saved=await get(a,id);if(saved.revision!==1||JSON.stringify(parseRescanPolicy(saved.state.policy))!==JSON.stringify(state.policy)||saved.state.waste!==state.waste||canonicalJson(saved.state.roofDefaultsOrigin??null)!==canonicalJson(state.roofDefaultsOrigin??null))throw Error('Job created but initial settings not confirmed. Refresh jobs.');return {job:saved};}
- const row=await get(a,body.id),s=row.state;if(action==='get'){return {job:row,...(agentEnabled()?{jobReview:await reviewPacket(a,row),candidate:agentScopeCandidateRoof(s),sources:jobSourceSummaries(s)}:{}),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,report:report(s),geometryEnabled:geometryWorkerConfigured(),agentEnabled:agentEnabled(),scanRoutingEnabled:scanRoutingQualified(),ifcEnabled:ifcWorkerQualified(),budget:await budget(a)};}
+ const row=await get(a,body.id),s=row.state;if(action==='get'){const linkedMap=await readLinkedWorkspaces(a.db,a.company,a.user,'',[row.id]).catch(()=>({} as Record<string,import('./native-workspace').LinkedWorkspaceSummary>));return {job:row,linkedWorkspace:linkedMap[row.id]??null,...(agentEnabled()?{jobReview:await reviewPacket(a,row),candidate:agentScopeCandidateRoof(s),sources:jobSourceSummaries(s)}:{}),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,report:report(s),geometryEnabled:geometryWorkerConfigured(),agentEnabled:agentEnabled(),scanRoutingEnabled:scanRoutingQualified(),ifcEnabled:ifcWorkerQualified(),budget:await budget(a)};}
  if(action==='libraries'){
   const client=await createSupabaseServerClient();
   const [components,collections,metadata]=await Promise.all([
@@ -300,6 +300,8 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
  if(action==='job-delete'){
   if(row.id[14]==='8')throw Error('Reserved identity');
   if(body.confirmed!==true)throw Error('Confirm permanent deletion');
+  const linked=await a.db.from('intelligence_native_workspaces').select('quote_id').eq('job_id',row.id).eq('company_id',a.company).maybeSingle();
+  if(!linked.error&&linked.data?.quote_id)throw Error('This job is linked to a QuoteCore+ Job Space. Archive it instead so the quote keeps its source drawings and audit trail.');
   const ownerPaths=new Set<string>(),modelPaths=new Set<string>();
   const prefix=`${a.company}/${a.user}/${row.id}`;
   ownerPaths.add(`${prefix}/source.pdf`);
@@ -340,7 +342,9 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
  const completionRetry=action==='roof-cost-complete'&&isCurrentReviewedCompletion(row,a.user,{revision:body.revision,source:body.source,fingerprint:body.fingerprint,approved:body.approved});
  if(!completionRetry)current(row,body.revision);
  if(action==='native-workspace-open'){
-  if(!agentEnabled()||Object.keys(body).length!==3)throw Error('Current Intelligence workspace request required');
+  const hasJobName=body.jobName!==undefined;
+  if(!agentEnabled()||Object.keys(body).length!==(hasJobName?4:3))throw Error('Current Intelligence workspace request required');
+  const jobName=hasJobName?boundedText(body.jobName,120):undefined;
   idle(row);
   const {client,access}=await requestIntelligenceNativeAccess('p1');
   const check=async()=>{
@@ -349,7 +353,15 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    current(await get(a,row.id),row.revision);
   };
   await check();
-  const nativeWorkspace=await openNativeWorkspace(access,row,{check,packet:await reviewPacket(a,row),sources:jobSourceSummaries(s)});
+  const packet=await reviewPacket(a,row);
+  const verifiedMeasurements=!packet.tasks.some(isHardTransferBlocker)?agentScopeCandidateRoof(s):null;
+  const readPlanFile=async()=>{
+   if(!s.source)return null;
+   const kind=s.source.kind==='image'?'png':'pdf';
+   const fileBytes=await bytes(a,row,kind);
+   return {name:s.source.name,bytes:fileBytes,hash:s.source.hash,mimeType:kind==='png'?'image/png':'application/pdf'};
+  };
+  const nativeWorkspace=await openNativeWorkspace(access,row,{check,packet,sources:jobSourceSummaries(s),...(jobName?{jobName}:{}),...(verifiedMeasurements?{unpricedRoof:verifiedMeasurements}:{}),readPlanFile});
   return {job:row,nativeWorkspace};
  }
  if(action==='agent-plan-mint'||action==='agent-plan-register'||action==='agent-image-page'){
@@ -769,7 +781,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
     const intent=parseQuoteCompletionIntent(command),alreadyReviewed=validateCompletionRevision(row,a.user,intent);
     await checkHandoff();
     const findings=await reviewPacket(a,row);
-    if(findings.tasks.some(t=>t.status==='held'&&t.priority==='blocker'))throw Error('Information is still needed for the measured estimate. Address the listed findings or open the editable job workspace to continue there.');
+    if(findings.tasks.some(isHardTransferBlocker))throw Error('Scale, geometry or current pricing still needs attention before transferring verified measurements. Resolve those items or finish manually in Job Space.');
     if(!alreadyReviewed)await executeCostReview(a.company,a.user,{action:'roof-cost-agent-confirm',revision:row.revision,fingerprint:intent.fingerprint,approved:true},ports);
     const saved=await get(a,row.id),preview=await reviewed(saved.revision);
     if(!isCurrentReviewedCompletion(saved,a.user,intent)||preview.fingerprint!==intent.fingerprint||preview.source!==intent.source)throw Error('Reviewed estimate changed. Review the current quantities and prices again.');
@@ -778,7 +790,13 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
      current(await get(a,saved.id),saved.revision);
      if((await reviewed(saved.revision)).fingerprint!==preview.fingerprint||canonicalJson(await nativeWorkspaceRuleSnapshot(a.db,a.company))!==canonicalJson(ruleSnapshot))throw Error('Candidate or company knowledge changed. Return to Intelligence.');
     };
-    const nativeWorkspace=await completeNativeQuotation(access,saved,preview,await ports.readLibrary(),ruleSnapshot,{check:checkCurrent,packet:await reviewPacket(a,saved),sources:jobSourceSummaries(saved.state)},trace);
+    const readPlanFile=async()=>{
+     if(!saved.state.source)return null;
+     const kind=saved.state.source.kind==='image'?'png':'pdf';
+     const fileBytes=await bytes(a,saved,kind);
+     return {name:saved.state.source.name,bytes:fileBytes,hash:saved.state.source.hash,mimeType:kind==='png'?'image/png':'application/pdf'};
+    };
+    const nativeWorkspace=await completeNativeQuotation(access,saved,preview,await ports.readLibrary(),ruleSnapshot,{check:checkCurrent,packet:await reviewPacket(a,saved),sources:jobSourceSummaries(saved.state),...(intent.jobName?{jobName:intent.jobName}:{}),unpricedRoof:agentScopeCandidateRoof(saved.state),readPlanFile},trace);
     return {job:saved,nativeWorkspace};
    }
    if(action==='roof-cost-handoff-confirm'){

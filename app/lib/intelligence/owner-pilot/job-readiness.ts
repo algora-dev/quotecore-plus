@@ -18,6 +18,13 @@ export type JobReadiness={
 export function isRoutineEstimateReview(task:ReviewTask):boolean{
  return task.id==='estimate:review'&&task.kind==='estimate'&&task.priority==='review'&&task.status==='needs-review';
 }
+/** True technical blockers that prevent transferring verified measurements into
+ * Job Space (missing source, unconfirmed/provisional scale, missing geometry or
+ * pitch, or stale estimate). Partial scope/component holds transfer safely. */
+export function isHardTransferBlocker(task:ReviewTask):boolean{
+ if(task.status!=='held'||task.priority!=='blocker')return false;
+ return task.kind==='source'||task.kind==='calibration'||task.id==='geometry:unavailable'||task.id==='geometry:group'||task.id==='geometry:pitch'||task.id==='estimate:stale';
+}
 export function buildJobReadiness(input:JobReadinessInput):JobReadiness{
  const packet=input.packet?.revision===input.revision?input.packet:null;
  const current=!!packet&&input.agentCurrent;

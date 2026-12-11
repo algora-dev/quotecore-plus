@@ -92,3 +92,44 @@
 .qc-intel-progress-bar{width:45%;height:100%;border-radius:999px;background:linear-gradient(90deg,#ff6b35,#fb923c);animation:qc-intel-indeterminate 1.4s ease-in-out infinite}
 @keyframes qc-intel-spin{to{transform:rotate(360deg)}}
 @keyframes qc-intel-indeterminate{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}
+
+/* ─── Unified 4-Tab Hub, Canvas Loader, Materials Subtabs & Transfer Bar ─── */
+.qc-intel-hub-nav{display:grid;gap:8px}
+.qc-intel-hub-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;background:var(--qc-bg-subtle);padding:6px;border-radius:14px;border:1px solid var(--qc-border-divider)}
+.qc-intel-hub-tab{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:8px 12px;border-radius:10px;border:1px solid transparent;background:transparent;color:var(--qc-text-secondary);font-size:14px;font-weight:600;cursor:pointer;transition:background-color .15s ease,color .15s ease,box-shadow .15s ease}
+.qc-intel-hub-tab:hover{color:var(--qc-text-primary);background:rgba(15,23,42,.04)}
+.qc-intel-hub-tab.is-active{background:var(--qc-bg-surface);color:var(--qc-text-primary);border-color:rgba(255,107,53,.35);box-shadow:0 1px 3px rgba(15,23,42,.08)}
+.qc-intel-hub-step{width:22px;height:22px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;background:rgba(148,163,184,.22);color:var(--qc-text-secondary)}
+.qc-intel-hub-tab.is-active .qc-intel-hub-step{background:#ff6b35;color:#fff}
+@media(max-width:640px){.qc-intel-hub-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.qc-intel-subtabs{display:inline-flex;flex-wrap:wrap;gap:6px;padding:4px;border-radius:10px;background:var(--qc-bg-subtle);border:1px solid var(--qc-border-divider);width:fit-content}
+.qc-intel-subtab{padding:7px 14px;border-radius:8px;border:0;background:transparent;color:var(--qc-text-secondary);font-size:13px;font-weight:600;cursor:pointer;transition:background-color .15s ease,color .15s ease}
+.qc-intel-subtab.is-active{background:var(--qc-bg-surface);color:var(--qc-text-primary);box-shadow:0 1px 2px rgba(15,23,42,.08)}
+
+.qc-intel-canvas-loading{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(248,250,252,.82);backdrop-filter:blur(1px);border-radius:8px;font-size:13px;font-weight:600;color:var(--qc-text-secondary);pointer-events:none}
+
+.qc-intel-transfer-bar{border-color:rgba(255,107,53,.32);background:linear-gradient(180deg,var(--qc-bg-surface),rgba(255,107,53,.03))}
+.qc-intel-transfer-top{display:grid;grid-template-columns:minmax(220px,1.2fr) minmax(220px,1fr);gap:14px;align-items:end}
+.qc-intel-transfer-name label{display:grid;gap:4px;font-size:12px;font-weight:600;color:var(--qc-text-secondary)}
+.qc-intel-transfer-summary{display:grid;gap:4px}
+.qc-intel-transfer-summary strong{font-size:18px;color:var(--qc-text-primary);display:inline-flex;align-items:center;flex-wrap:wrap}
+.qc-intel-transfer-summary p{margin:0;font-size:13px}
+@media(max-width:680px){.qc-intel-transfer-top{grid-template-columns:1fr}}
+
+/* ─── 3D CAD Workspace Toolbar & Perimeter Pills ─── */
+.qc-intel-3d-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;background:var(--qc-bg-subtle);border:1px solid var(--qc-border-divider);border-radius:12px}
+.qc-intel-segmented{display:inline-flex;gap:4px;background:var(--qc-bg-surface);border:1px solid var(--qc-border-divider);border-radius:9px;padding:3px}
+.qc-intel-seg-btn{padding:6px 12px;border-radius:7px;border:0;background:transparent;color:var(--qc-text-secondary);font-size:13px;font-weight:600;cursor:pointer}
+.qc-intel-seg-btn.is-active{background:#ff6b35;color:#fff}
+.qc-intel-icon-group{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
+.qc-intel-icon-btn{width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border-radius:8px;border:1px solid var(--qc-border-divider);background:var(--qc-bg-surface);color:var(--qc-text-primary);cursor:pointer;transition:border-color .15s ease,background-color .15s ease,color .15s ease}
+.qc-intel-icon-btn:hover{border-color:rgba(255,107,53,.5);color:#ea580c}
+.qc-intel-icon-btn.is-active{background:#fff7ed;border-color:#ff6b35;color:#ea580c}
+.qc-intel-icon-select{height:36px;padding:0 10px;border-radius:8px;border:1px solid var(--qc-border-divider);background:var(--qc-bg-surface);color:var(--qc-text-primary);font-size:13px;font-weight:600;cursor:pointer}
+.qc-intel-perimeter-strip{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.qc-intel-perimeter-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--qc-border-divider);background:var(--qc-bg-surface);color:var(--qc-text-primary);cursor:pointer}
+.qc-intel-perimeter-chip.is-active{border-color:#ff6b35;background:#fff7ed;color:#c2410c}
+.qc-intel-dot{width:9px;height:9px;border-radius:999px;display:inline-block}
+.qc-intel-legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--qc-text-secondary);align-items:center}
+.qc-intel-legend-item{display:inline-flex;align-items:center;gap:6px}

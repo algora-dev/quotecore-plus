@@ -5,32 +5,33 @@ import {UnifiedRoofReview} from './UnifiedRoofReview';
 import {CalibrationEvidence} from './CalibrationEvidence';
 import {JobReadiness} from './JobReadiness';
 import {JobScopeEditor} from './JobScopeEditor';
-import {buildJobReadiness} from '@/app/lib/intelligence/owner-pilot/job-readiness';
+import {buildJobReadiness,isHardTransferBlocker} from '@/app/lib/intelligence/owner-pilot/job-readiness';
+import type {LinkedWorkspaceSummary} from '@/app/lib/intelligence/owner-pilot/native-workspace';
 import type {RoofReviewSelection} from '@/app/lib/intelligence/structured-geometry/roof-review-view';
-import {REVIEW_STAGES,reviewStageForAction,type ReviewStage} from '@/app/lib/intelligence/owner-pilot/review-stages';
+import {reviewStageForAction,type ReviewStage} from '@/app/lib/intelligence/owner-pilot/review-stages';
 import {MeasurementGroups} from './MeasurementGroups';
 import {MaterialPlanning} from './MaterialPlanning';
 import {ImagePitchEditor} from './ImagePitchEditor';
 import {CalibrationEditor,GroupChooser,ComponentChoice} from './EstimatingAgent';
 import {RoofSkeletonReview} from './RoofSkeletonReview';
 import {PlanarReconstruction} from './GeometryInspection';
-import {readRetainedPlanImage} from './native-plan-preview';
+import {readRetainedPlanImage,useSharedPlanPreview} from './native-plan-preview';
 import {currentAgent,candidateGroups} from '@/app/lib/intelligence/owner-pilot/estimating-agent';
 import {currentSourceHash,currentSourceKind} from '@/app/lib/intelligence/owner-pilot/job-sources';
 import {calibrationReadyForHandoff} from '@/app/lib/intelligence/owner-pilot/agent-calibration';
 import {requirementReview} from '@/app/lib/intelligence/roofing/requirements';
-import {requestedRequirements} from '@/app/lib/intelligence/roofing/intake-scope';
+import {requestedRequirements,suggestJobName} from '@/app/lib/intelligence/roofing/intake-scope';
 import type {State,Point} from '@/app/lib/intelligence/owner-pilot/core';
 import type {CanonicalRoof} from '@/app/lib/intelligence/roofing/canonical-review';
 import type {CostPreview} from '@/app/lib/intelligence/roofing/native-cost-review';
 import type {ReviewTaskPacket,ReviewTaskActionRequest} from '@/app/lib/intelligence/owner-pilot/review-tasks';
 
 export type JobWorkbenchProps={
- state:State;revision:number;busy:boolean;busyMessage?:string;actionError?:string;nativeDestination?:{href:string;label:string};advancing?:boolean;live:boolean;budget?:{used:number;cap:number};workerStatus?:string;
+ state:State;revision:number;busy:boolean;busyMessage?:string;actionError?:string;linkedWorkspace?:LinkedWorkspaceSummary|null;nativeDestination?:{href:string;label:string};advancing?:boolean;live:boolean;budget?:{used:number;cap:number};workerStatus?:string;
  review:ReviewTaskPacket|null;candidate:CanonicalRoof|null;preview?:CostPreview;reviewed?:boolean;handoffEnabled?:boolean;focusAction?:string;
  command:(action:string,fields?:Record<string,unknown>)=>Promise<unknown>;
  prepare:(mode:'native'|'agent',consent:boolean)=>void;resume:()=>void;pause?:()=>void;openSource:()=>Promise<string>;openPlan:()=>Promise<string>;
- nativeDraft?:ReactNode;initialReviewStage?:ReviewStage;openWorkspace?:()=>void;completeQuotation?:(fingerprint:string)=>void;
+ nativeDraft?:ReactNode;initialReviewStage?:ReviewStage;openWorkspace?:(jobName?:string)=>void;completeQuotation?:(fingerprint:string,jobName?:string)=>void;
  onReviewAction:(request:ReviewTaskActionRequest)=>void;advanced:()=>void;reviewEstimate:()=>void;confirmReview:(fingerprint:string)=>void;handoff:()=>void;
 };
 const fmt=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:3});
@@ -38,18 +39,34 @@ const money=(n:number,currency:string)=>`${currency} ${n.toLocaleString(undefine
 const quantityBasis=(basis:string)=>basis==='projected-area'?'plan area · before pitch':basis==='gross-surface'?'roof surface · includes pitch':basis==='modelled-net-surface'?'net roof surface · includes pitch':basis==='physical-length'?'physical length · includes slope':basis==='projected-length'?'plan length · before slope':'source count';
 const priceQuantity=(line:CostPreview['lines'][number])=>`${fmt(line.nativeQuantity)} ${line.quantityUnit==='m2'?'m²':line.quantityUnit??line.physical.unit}${line.requiredUnits!=null?` · ${fmt(line.requiredUnits)} units`:''}`;
 type Focus='calibrate'|'choose_page'|'choose_group'|'choose_layer'|'edit_geometry'|'edit_scope'|'';
+type HubTab='calibration'|'plan'|'model'|'materials';
+type MaterialsSubTab='list'|'cutlist'|'offcuts';
 
-/** One current job and one explicit measured source. Every mutation goes back
- * through the existing versioned native command; this view grants no approval. */
+const HUB_TABS:{id:HubTab;step:string;label:string}[]=[
+ {id:'calibration',step:'1',label:'Calibration'},
+ {id:'plan',step:'2',label:'Measurements'},
+ {id:'model',step:'3',label:'3D Roof'},
+ {id:'materials',step:'4',label:'Materials'},
+];
+
+/** Unified 4-tab estimating hub with shared preview ownership and fast-track
+ * Job Space transfer. Every mutation goes through versioned native commands. */
 export function JobWorkbench(props:JobWorkbenchProps){
  const {state:s,revision,busy,live,budget}=props,a=currentAgent(s),set=s.jobSources,hash=currentSourceHash(s),kind=currentSourceKind(s),processing=set?.processing;
- const [mode,setMode]=useState<'native'|'agent'>(processing?.mode??(live?'agent':'native')),[consent,setConsent]=useState(false),[focus,setFocus]=useState<Focus>(''),[stage,setStage]=useState<ReviewStage>(props.initialReviewStage??'overview'),[selection,setSelection]=useState<RoofReviewSelection|null>(null),[showPreparation,setShowPreparation]=useState(!props.candidate),[showDrawings,setShowDrawings]=useState(false),[focusRequest,setFocusRequest]=useState(0),[error,setError]=useState(''),[pending,setPending]=useState(false),[ack,setAck]=useState<{fingerprint:string;revision:number;candidate:string}|null>(null),[layer,setLayer]=useState(s.structured?.selectedLayer??''),[page,setPage]=useState(String(s.plan?.page??a?.triage?.selectedPage??''));
+ const defaultStage:ReviewStage=props.initialReviewStage??'calibration';
+ const [mode,setMode]=useState<'native'|'agent'>(processing?.mode??(live?'agent':'native')),[consent,setConsent]=useState(false),[focus,setFocus]=useState<Focus>(''),[stage,setStage]=useState<ReviewStage>(defaultStage),[materialsTab,setMaterialsTab]=useState<MaterialsSubTab>('list'),[selection,setSelection]=useState<RoofReviewSelection|null>(null),[showPreparation,setShowPreparation]=useState(!props.candidate),[showDrawings,setShowDrawings]=useState(false),[focusRequest,setFocusRequest]=useState(0),[error,setError]=useState(''),[pending,setPending]=useState(false),[ack,setAck]=useState<{fingerprint:string;revision:number;candidate:string}|null>(null),[layer,setLayer]=useState(s.structured?.selectedLayer??''),[page,setPage]=useState(String(s.plan?.page??a?.triage?.selectedPage??''));
+ const suggestedName=useMemo(()=>suggestJobName(s.title,s.dossier,s.source?.name),[s.title,s.dossier,s.source?.name]);
+ const [jobName,setJobName]=useState(suggestedName);
+ const jobNameEdited=useRef(false);
+ useEffect(()=>{if(!jobNameEdited.current)setJobName(suggestedName);},[suggestedName]);
  const [scopeRequirement,setScopeRequirement]=useState<string>();
  const stageSection=useRef<HTMLElement>(null),feedbackSection=useRef<HTMLDivElement>(null),previousStage=useRef(stage);
  const sourceSection=useRef<HTMLDivElement>(null),reviewSection=useRef<HTMLDivElement>(null),focusSection=useRef<HTMLDivElement>(null),estimateSection=useRef<HTMLDivElement>(null),finalSection=useRef<HTMLDivElement>(null);
  const disabled=busy||pending,current=!!a&&a.revision===revision,prepared=current?a.prepared:undefined;
  const candidate=props.candidate?.sourceHash===hash?props.candidate:null,p=s.pdfEvidence?.document;
  const image=kind==='image'||a?.extraction==='image',nativePdf=!image&&p?.sourceHash===hash?p:undefined;
+ // Single job-scoped preview owner shared across Calibration and Measurements.
+ const sharedPreview=useSharedPlanPreview(nativePdf,props.openSource,!!nativePdf);
  const groups=useMemo(()=>nativePdf?candidateGroups(nativePdf):[],[nativePdf]),ids=a&&a.group!==null?groups[a.group]?.ids:undefined;
  const requested=useMemo(()=>requestedRequirements(s.scope),[s.scope]);
  const requirements=useMemo(()=>candidate?requirementReview(candidate,s.roofScopeHistory).filter(r=>requested.has(r.id)||r.applicability==='applicable'||!!prepared?.requirements.some(p=>p.id===r.id)||!requested.size&&!!r.observedQuantity):[],[candidate,s.roofScopeHistory,requested,prepared]);
@@ -64,20 +81,28 @@ export function JobWorkbench(props:JobWorkbenchProps){
  const provisional=image?scanCal?.status==='provisional':cal?.method==='provisional'||cal?.status==='provisional';
  const packet=props.review?.revision===revision?props.review:null;
  const preview=props.preview?.jobRevision===revision&&props.preview.sourceHash===hash?props.preview:undefined;
+ const hardBlockers=useMemo(()=>(packet?.tasks??[]).filter(isHardTransferBlocker),[packet]);
  const blocking=!!packet?.tasks.some(t=>t.status==='held'&&t.priority==='blocker'),hasPrice=!!prepared?.estimate?.lines.length||!!preview?.lines.length;
- const canReview=current&&a?.stage==='review'&&primaryActive&&!!candidate&&!!packet&&scaleReady&&!provisional&&!blocking&&hasPrice;
+ // Legacy complete review gate (kept strict when legacy confirmReview mode is used)
+ const canReviewStrict=current&&a?.stage==='review'&&primaryActive&&!!candidate&&!!packet&&scaleReady&&!provisional&&!blocking&&hasPrice;
+ // Safe partial transfer gate: allows transfer whenever scale/geometry/pricing have no hard technical blocker.
+ const canTransferMeasured=current&&a?.stage==='review'&&primaryActive&&!!candidate&&!!packet&&scaleReady&&!provisional&&!hardBlockers.length;
+ const canCompletePriced=canTransferMeasured&&hasPrice;
  const readiness=buildJobReadiness({revision,packet,agentCurrent:current,agentStage:a?.stage,processing:processing?.status,hasCandidate:!!candidate,hasPrice,scaleReady:!!scaleReady,provisional:!!provisional,primaryActive,reviewed:props.reviewed&&!preview});
  const checked=!!preview&&ack?.fingerprint===preview.fingerprint&&ack.revision===revision&&ack.candidate===(candidate?.inputFingerprint??'');
  const locked=disabled||!!a?.running;
- useEffect(()=>{setFocus('');setSelection(null);setStage(props.initialReviewStage??'overview');setLayer(s.structured?.selectedLayer??'');setPage(String(s.plan?.page??a?.triage?.selectedPage??''));setError('');setAck(null);},[set?.activeId,hash]);
+ useEffect(()=>{setFocus('');setSelection(null);setStage(props.initialReviewStage??'calibration');setLayer(s.structured?.selectedLayer??'');setPage(String(s.plan?.page??a?.triage?.selectedPage??''));setError('');setAck(null);},[set?.activeId,hash]);
  const scroll=(ref:{current:HTMLElement|null})=>{ref.current?.scrollIntoView?.({behavior:'smooth',block:'start'});ref.current?.focus({preventScroll:true});};
  function chooseStage(next:ReviewStage){setStage(next);setFocus('');setFocusRequest(n=>n+1);}
  function navigate(action:string){
-  const next=reviewStageForAction(action);if(next)setStage(next);
+  const next=reviewStageForAction(action);
+  if(next==='quote')setStage('calibration');
+  else if(next)setStage(next);
   if(['calibrate','choose_page','choose_group','choose_layer','edit_geometry','edit_scope'].includes(action)){setFocus(action as Focus);setFocusRequest(n=>n+1);return;}
   setFocus('');
   if(action==='choose_source'||action==='inspect_source'){setShowDrawings(true);setFocusRequest(n=>n+1);return;}
   if(action==='inspect_plan'||action==='inspect_3d'){setFocusRequest(n=>n+1);return;}
+  if(action==='review_estimate')scroll(finalSection);
  }
  useEffect(()=>{if(props.focusAction)navigate(props.focusAction);},[props.focusAction]);
  useEffect(()=>{if(focus)scroll(focusSection);},[focus,focusRequest]);
@@ -92,16 +117,40 @@ export function JobWorkbench(props:JobWorkbenchProps){
  const planAreaM2=candidate?(candidate.quantities.find(q=>q.basis==='projected-area')?.value??candidate.faces.reduce((sum,f)=>sum+f.projected,0)):null;
  const surfaceAreaM2=candidate?(candidate.quantities.find(q=>q.basis==='gross-surface'||q.basis==='modelled-net-surface')?.value??(candidate.faces.every(f=>f.gross!==null)?candidate.faces.reduce((sum,f)=>sum+(f.gross??0),0):null)):null;
  const sheetPurchase=s.agentMaterialPlan?.status==='prepared'?s.agentMaterialPlan.purchase:undefined;
+ const activeLines=preview?.lines??prepared?.estimate?.lines??[];
  const directCost=preview?{amount:preview.costs.direct,currency:preview.currency}:prepared?.estimate?{amount:prepared.estimate.costs.direct,currency:prepared.estimate.currency}:null;
+ const pricedReqIds=useMemo(()=>new Set(activeLines.map(l=>l.requirement)),[activeLines]);
+ const unpricedMeasuredRows=useMemo(()=>requirements.filter(r=>r.applicability!=='excluded'&&!pricedReqIds.has(r.id)&&r.quantity?.value!=null&&r.quantity.value>0),[requirements,pricedReqIds]);
+ const unmeasuredTodoCount=useMemo(()=>requirements.filter(r=>r.applicability!=='excluded'&&!pricedReqIds.has(r.id)&&(r.quantity?.value==null||r.quantity.value<=0)&&requested.has(r.id)).length,[requirements,pricedReqIds,requested]);
+ const pitches=candidate?[...new Set(candidate.faces.map(f=>f.pitch).filter((x):x is number=>x!==null))]:[];
+ const pitchLabel=pitches.length===1?`${fmt(pitches[0])}° pitch`:pitches.length>1?`${fmt(Math.min(...pitches))}°–${fmt(Math.max(...pitches))}°`:null;
+ const activeHubTab:HubTab=stage==='plan'||stage==='model'||stage==='materials'?stage:'calibration';
+ const linked=props.linkedWorkspace;
+ const readyFingerprint=preview?.fingerprint??(props.reviewed&&s.roofCostReview?s.roofCostReview.fingerprint:undefined);
+
+ function handlePrimaryTransfer(){
+  const targetName=jobName.trim()||suggestedName;
+  if(props.completeQuotation&&canCompletePriced){
+   if(readyFingerprint){props.completeQuotation(readyFingerprint,targetName);return;}
+   props.reviewEstimate();
+   return;
+  }
+  if(props.openWorkspace)props.openWorkspace(targetName);
+ }
+
  return <div className="qc-owner-form" aria-label="Job workbench">
+  {/* Top KPI Summary Strip */}
   {candidate&&<div className="qc-intel-kpi-strip" aria-label="Measured roof summary">
    <div className="qc-intel-kpi"><strong>{planAreaM2!==null?`${fmt(planAreaM2)} m²`:'—'}</strong><span>Plan area (before pitch)</span></div>
    <div className="qc-intel-kpi"><strong>{surfaceAreaM2!==null?`${fmt(surfaceAreaM2)} m²`:'Pending pitch'}</strong><span>Roof surface (incl. pitch)</span></div>
-   <div className="qc-intel-kpi"><strong>{candidate.faces.length} faces · {candidate.edges.length} edges</strong><span>Measured roof features</span></div>
-   <div className="qc-intel-kpi"><strong>{sheetPurchase?`${sheetPurchase.newSheets} sheets · ${fmt(sheetPurchase.purchasedLinealM)} lm`:directCost?money(directCost.amount,directCost.currency):'Ready to price'}</strong><span>{sheetPurchase?'Sheet purchase plan':directCost?'Direct cost (ex margin/tax)':'Estimate'}</span></div>
+   <div className="qc-intel-kpi"><strong>{candidate.faces.length} faces · {candidate.edges.length} edges</strong><span>{pitchLabel??'Measured roof geometry'}</span></div>
+   <div className="qc-intel-kpi"><strong>{directCost?money(directCost.amount,directCost.currency):sheetPurchase?`${sheetPurchase.newSheets} sheets · ${fmt(sheetPurchase.purchasedLinealM)} lm`:'Measured'}</strong><span>{directCost?`${activeLines.length} priced${unpricedMeasuredRows.length?` · ${unpricedMeasuredRows.length} needs pricing`:''}`:sheetPurchase?'Sheet purchase plan':'Ready for Job Space'}</span></div>
   </div>}
-  <JobReadiness readiness={readiness} packet={packet} expanded={stage==='overview'} busy={locked} onOverview={()=>chooseStage('overview')} onReview={reviewAction} openWorkspace={props.openWorkspace}/>
-  {(error||props.actionError||props.busyMessage||props.nativeDestination)&&<div ref={feedbackSection} tabIndex={-1} className="qc-owner-action-feedback">{(error||props.actionError)&&<p role="alert" className="qc-owner-warning">{error||props.actionError}</p>}{props.busyMessage&&<p role="status" aria-live="polite" className="qc-owner-progress">{props.busyMessage}</p>}{props.nativeDestination&&<p role="status">Your native workspace is ready. <a href={props.nativeDestination.href}>{props.nativeDestination.label}</a></p>}</div>}
+
+  <JobReadiness readiness={readiness} packet={packet} expanded={stage==='overview'} busy={locked} onOverview={()=>chooseStage('calibration')} onReview={reviewAction} openWorkspace={props.openWorkspace?()=>props.openWorkspace!(jobName.trim()||suggestedName):undefined}/>
+
+  {(error||props.actionError||props.busyMessage||props.nativeDestination)&&<div ref={feedbackSection} tabIndex={-1} className="qc-owner-action-feedback">{(error||props.actionError)&&<p role="alert" className="qc-owner-warning">{error||props.actionError}</p>}{props.busyMessage&&<p role="status" aria-live="polite" className="qc-owner-progress">{props.busyMessage}</p>}{props.nativeDestination&&<p role="status">Your Job Space is ready. <a href={props.nativeDestination.href} className="underline font-semibold">{props.nativeDestination.label} →</a></p>}</div>}
+
   {(!candidate||processing?.status==='running'||processing?.status==='paused')&&<details className="qc-owner-preparation" open={showPreparation} onToggle={e=>setShowPreparation(e.currentTarget.open)}><summary>{candidate?'Preparation settings':'Prepare this job'}</summary><section className="qc-owner-card" aria-busy={disabled||undefined}>
    <div className="qc-owner-head"><div><h2>Prepare this job</h2></div><QcButton disabled={locked} onClick={props.advanced}>Advanced tools</QcButton></div>
    {!processing||processing.status!=='running'?<><div className="qc-owner-actions"><label className="qc-owner-check"><input type="radio" name="job-preparation-mode" checked={selectedMode==='native'} disabled={locked} onChange={()=>setMode('native')}/>Native tools (fast, no AI calls)</label><label className="qc-owner-check"><input type="radio" name="job-preparation-mode" checked={selectedMode==='agent'} disabled={locked||!agentAvailable} onChange={()=>setMode('agent')}/>Native tools + AI fallback</label></div>
@@ -111,13 +160,24 @@ export function JobWorkbench(props:JobWorkbenchProps){
    {(a?.running||s.attempts.some(attempt=>attempt.state==='running'))&&<QcButton disabled={disabled} onClick={()=>void command(a?.running?'agent-recover':'recover')}>Recover interrupted step</QcButton>}
   </section>
   </details>}
-  <section ref={stageSection} tabIndex={-1} className="qc-owner-card qc-owner-review-nav" aria-label="Job views" style={{padding:'12px 16px',gap:10}}><nav aria-label="Job review views">{REVIEW_STAGES.map(item=><QcButton key={item.id} variant={stage===item.id?'primary':'ghost'} aria-current={stage===item.id?'page':undefined} onClick={()=>chooseStage(item.id)}>{item.label}</QcButton>)}</nav>{provisional&&<p className="qc-owner-warning" style={{margin:0}}>{cal?`Provisional working scale 1:${fmt(cal.denominator)}`:'Provisional image scale'} — open Calibration to confirm scale before importing measurements.</p>}</section>
-  {stage==='calibration'&&files.length>1&&<details open={showDrawings} onToggle={e=>setShowDrawings(e.currentTarget.open)}><summary>Job drawings ({files.length})</summary><div ref={sourceSection} tabIndex={-1}><section className="qc-owner-card">{files.map(file=>{const active=set?set.activeId===file.id:true,primary=set?set.primaryId===file.id:true;return <article key={file.id} className="qc-owner-line"><div><strong>{file.name}</strong><p>{file.kind.toUpperCase()}{active?' · viewing':''}{primary?' · measurement source':''}{file.kind==='reference'?' · supporting information only':''}</p></div><div className="qc-owner-actions">{set&&<><QcButton disabled={locked||active||file.excluded||file.status!=='ready'} onClick={()=>void command('file-select',{fileId:file.id})}>View</QcButton><QcButton disabled={locked||primary||file.excluded||file.status!=='ready'||file.kind==='reference'} onClick={()=>void command('file-primary',{fileId:file.id})}>Use for measurements</QcButton></>}</div></article>;})}</section></div></details>}
-  {nativePdf&&<div hidden={stage!=='calibration'||!!focus}><CalibrationEvidence key={`${hash}:${nativePdf.page}`} document={nativePdf} state={s} ids={ids} openSource={props.openSource} busy={locked} active={stage==='calibration'&&!focus} onCorrect={()=>navigate('calibrate')}/></div>}
-  {stage==='calibration'&&!focus&&!nativePdf&&<section className="qc-owner-card"><h3>Drawing scale</h3><p>{image&&scanCal?scanCal.reason:scaleReady?'Scale confirmed.':'Open scale calibration below to set a known dimension.'}</p>{image&&<QcButton variant="primary" disabled={locked||!s.plan} onClick={()=>navigate('calibrate')}>Set or check scale on plan image</QcButton>}</section>}
-  {(stage==='calibration'||stage==='materials')&&<div className="qc-owner-actions">{kind==='pdf'&&(!candidate||image)&&<QcButton size="sm" disabled={locked} onClick={()=>navigate('choose_page')}>Change PDF page</QcButton>}{groups.length>1&&<QcButton size="sm" disabled={locked} onClick={()=>navigate('choose_group')}>Choose roof region</QcButton>}{s.structured?.source.format==='dxf'&&<QcButton size="sm" disabled={locked} onClick={()=>navigate('choose_layer')}>Choose CAD layer</QcButton>}<QcButton size="sm" variant="ghost" disabled={locked} onClick={()=>{setScopeRequirement(undefined);navigate('edit_scope');}}>Edit included scope</QcButton></div>}
+
+  {/* Unified 4-Tab Review Hub */}
+  <section ref={stageSection} tabIndex={-1} className="qc-intel-hub-nav" aria-label="Job views">
+   <nav aria-label="Job review views" className="qc-intel-hub-tabs">
+    {HUB_TABS.map(item=><button key={item.id} type="button" className={`qc-intel-hub-tab${activeHubTab===item.id?' is-active':''}`} aria-current={activeHubTab===item.id?'page':undefined} onClick={()=>chooseStage(item.id)}><span className="qc-intel-hub-step">{item.step}</span><span>{item.label}</span></button>)}
+   </nav>
+   {provisional&&<p className="qc-owner-warning" style={{margin:'8px 0 0'}}>{cal?`Provisional working scale 1:${fmt(cal.denominator)}`:'Provisional image scale'} — confirm scale in Calibration before importing verified measurements.</p>}
+  </section>
+
+  {activeHubTab==='calibration'&&files.length>1&&<details open={showDrawings} onToggle={e=>setShowDrawings(e.currentTarget.open)}><summary>Job drawings ({files.length})</summary><div ref={sourceSection} tabIndex={-1}><section className="qc-owner-card">{files.map(file=>{const active=set?set.activeId===file.id:true,primary=set?set.primaryId===file.id:true;return <article key={file.id} className="qc-owner-line"><div><strong>{file.name}</strong><p>{file.kind.toUpperCase()}{active?' · viewing':''}{primary?' · measurement source':''}{file.kind==='reference'?' · supporting information only':''}</p></div><div className="qc-owner-actions">{set&&<><QcButton disabled={locked||active||file.excluded||file.status!=='ready'} onClick={()=>void command('file-select',{fileId:file.id})}>View</QcButton><QcButton disabled={locked||primary||file.excluded||file.status!=='ready'||file.kind==='reference'} onClick={()=>void command('file-primary',{fileId:file.id})}>Use for measurements</QcButton></>}</div></article>;})}</section></div></details>}
+
+  {/* Tab 1: Calibration (clean image + scale markers only, no roof measurements) */}
+  {nativePdf&&<div hidden={activeHubTab!=='calibration'||!!focus}><CalibrationEvidence key={`${hash}:${nativePdf.page}`} document={nativePdf} state={s} ids={ids} openSource={props.openSource} sharedPreview={sharedPreview} busy={locked} active={activeHubTab==='calibration'&&!focus} onCorrect={()=>navigate('calibrate')}/></div>}
+  {activeHubTab==='calibration'&&!focus&&!nativePdf&&<section className="qc-owner-card"><h3>Drawing scale</h3><p>{image&&scanCal?scanCal.reason:scaleReady?'Scale confirmed.':'Open scale calibration below to set a known dimension.'}</p>{image&&<QcButton variant="primary" disabled={locked||!s.plan} onClick={()=>navigate('calibrate')}>Set or check scale on plan image</QcButton>}</section>}
+  {(activeHubTab==='calibration'||activeHubTab==='materials')&&!focus&&<div className="qc-owner-actions">{kind==='pdf'&&(!candidate||image)&&<QcButton size="sm" disabled={locked} onClick={()=>navigate('choose_page')}>Change PDF page</QcButton>}{groups.length>1&&<QcButton size="sm" disabled={locked} onClick={()=>navigate('choose_group')}>Choose roof region</QcButton>}{s.structured?.source.format==='dxf'&&<QcButton size="sm" disabled={locked} onClick={()=>navigate('choose_layer')}>Choose CAD layer</QcButton>}<QcButton size="sm" variant="ghost" disabled={locked} onClick={()=>{setScopeRequirement(undefined);navigate('edit_scope');}}>Edit included scope</QcButton></div>}
+
   {focus&&<div ref={focusSection} tabIndex={-1}>
-   <div className="qc-owner-actions"><QcButton disabled={disabled} onClick={()=>setFocus('')}>Return to this view</QcButton></div>
+   <div className="qc-owner-actions"><QcButton disabled={disabled} onClick={()=>setFocus('')}>← Return to review</QcButton></div>
    {focus==='calibrate'&&(image&&s.source&&s.plan?<ImageScaleEditor key={`${hash}:${s.plan.hash}:${s.plan.page}:${scanCal?.version??0}`} state={s} busy={locked} open={props.openPlan} save={calibration=>command('agent-image-calibrate',{calibration},true)}/>:nativePdf?<CalibrationEditor key={`${hash}:${nativePdf.page}:${cal?.version??0}`} document={nativePdf} state={s} ids={ids} open={props.openSource} busy={locked} save={calibration=>void command('agent-calibrate',{calibration},true)}/>:<p>Upload or select the current plan image or extracted PDF page to set its scale.</p>)}
    {focus==='choose_page'&&<section className="qc-owner-card"><h3>Choose the roof drawing page</h3><p>Select the page containing the roof plan. The selected page is retained with its source identity before image interpretation.</p>{a?.triage&&<p>{a.triage.why||'Automatic page selection needs your review.'} {a.triage.pages.length} of {a.triage.pageCount} pages inspected{a.triage.omittedPages?`; ${a.triage.omittedPages} pages outside that visual inspection`:''}.</p>}{pageCount?<label>PDF page (1–{pageCount})<input className="qc-owner-input" type="number" min="1" max={pageCount} step="1" value={page} disabled={locked} onChange={e=>setPage(e.target.value)}/></label>:<p>Prepare this PDF first to establish its actual page count.</p>}{s.plan&&<p>Page {s.plan.page} is currently active. Choosing another page keeps the retained images, calibration and scan history in this job.</p>}{retainedPages.length>0&&<p>Retained image pages: {retainedPages.join(', ')}. Select a retained page to return to its saved work.</p>}<QcButton variant="primary" disabled={locked||!pageValid} onClick={()=>void command('agent-image-page',{page:pageNumber},true)}>Use this PDF page</QcButton></section>}
    {focus==='choose_group'&&(nativePdf&&groups.length?<GroupChooser document={nativePdf} busy={locked} open={props.openSource} selected={a?.group??null} choose={group=>void command('agent-select-group',{group},true)}/>:<p>No selectable roof groups have been extracted from this source. Inspect the retained drawing or use the existing drawing tools.</p>)}
@@ -125,29 +185,89 @@ export function JobWorkbench(props:JobWorkbenchProps){
    {focus==='edit_scope'&&<JobScopeEditor state={s} candidate={candidate} current={current&&primaryActive&&!!prepared} busy={locked} focusRequirement={scopeRequirement} saveRequested={scope=>command('job-scope',{scope},true)} saveDecision={decision=>command('agent-scope-decision',{decision},true)}/> }
    {focus==='edit_geometry'&&(image&&s.source&&s.plan?<ImagePitchEditor state={s} busy={locked} save={correction=>command('agent-image-pitches',{correction},true)}/>:nativePdf?.roofProposal?<RoofSkeletonReview document={nativePdf} dossier={s.dossier} correction={s.pdfEvidence?.proposalCorrection} calibrationOverride={cal} open={props.openSource} busy={locked} save={correction=>void command('agent-correct',{correction},true)}/>:s.structured?.document?.basis==='planar-linework'?<section className="qc-owner-card"><h3>Reconstruct the selected CAD roof</h3><PlanarReconstruction model={s.structured} busy={locked} save={planes=>void command('agent-model-planes',{planes},true)}/></section>:<section className="qc-owner-card"><h3>Drawing correction</h3><p>Use the existing drawing workspace to correct this source geometry or add the missing source evidence.</p><QcButton disabled={locked} onClick={props.advanced}>Open drawing tools</QcButton></section>)}
   </div>}
-  {!focus&&(stage==='plan'||stage==='model')&&<div ref={reviewSection} tabIndex={-1}><UnifiedRoofReview state={s} busy={locked} sourceIdentity={set?.activeId??hash??undefined} openSource={props.openSource} openPlan={props.openPlan} reviewMode={stage==='model'?'3d':'plan'} focusSelection={selection} onSelect={setSelection} focusRequest={focusRequest} onEdit={()=>navigate('edit_geometry')}/></div>}
-  {stage==='materials'&&!focus&&<>
-  <div ref={estimateSection} tabIndex={-1}><section className="qc-owner-card"><h3>Measurements and estimate</h3>{prepared?.estimate?<p><strong>{money(prepared.estimate.costs.direct,prepared.estimate.currency)}</strong> · prepared direct costs before margin and tax{provisional?' · provisional scale':''}</p>:<p>Measured quantities appear below as they become available. Missing quantities and rates remain visible.</p>}
-   {requirements.length>0&&<div className="qc-owner-table"><table><thead><tr><th>Work</th><th>Original measurement</th><th>Component and cost</th></tr></thead><tbody>{requirements.map(r=>{const q=r.quantity??r.observedQuantity,line=prepared?.estimate?.lines.find(l=>l.requirement===r.id),held=prepared?.held.find(h=>h.requirement===r.id);return <tr key={r.id}><td>{r.label}</td><td>{q?.value==null?'Not established':`${fmt(q.value)} ${q.unit}`}{q&&<small className="block">{quantityBasis(q.basis)} · {q.features.length} source features</small>}{r.applicability==='excluded'?' · excluded':!r.quantity&&q?(q.basis==='projected-length'?' · projected only':' · partial') :''}</td><td>{line?<>{line.name} · {money(line.materialCost+line.labourCost,prepared!.estimate!.currency)}<small className="block">{priceQuantity(line)} for pricing · configured allowances included</small></>:held?.reason??r.reason}</td></tr>;})}</tbody></table></div>}
-   {options.length>0&&<><h4>Choose remaining company components</h4><p>Only current native-library options are shown. Choosing a component recalculates its existing pricing method.</p>{options.map(option=><ComponentChoice key={`${option.requirement}:${option.items.map(i=>i.revision).join(',')}`} option={option} busy={locked} choose={(requirement,libraryId,libraryRevision)=>void command('agent-select-component',{requirement,libraryId,libraryRevision})}/>)}</>}
-   {candidate&&<QcButton disabled={locked} onClick={()=>void command('agent-reprice')}>Refresh estimate</QcButton>}
-  </section></div>
-  {candidate&&<MeasurementGroups key={`${hash}:${s.measurementGroups?.revision??0}`} roof={candidate} saved={s.measurementGroups} busy={locked||!current} materialPurchaseActive={!!coveringLine?.materialPurchase} save={change=>command('agent-measurement-groups',{change})}/>}
-  {candidate&&<MaterialPlanning key={`${hash}:${materialComponent?.componentId??''}:${materialComponent?.componentRevision??''}:${JSON.stringify(s.agentMaterialSettings??null)}`} expanded state={s} component={materialComponent} busy={locked} current={current&&['audit','review'].includes(a?.stage??'')} save={settings=>command('agent-material-settings',{settings})} clear={()=>command('agent-material-clear')} onSaveProfile={materialComponent?stock=>command('business-preference-save',{scope:'company',approved:true,preference:{kind:'stock',libraryId:materialComponent.componentId,libraryRevision:materialComponent.componentRevision,...stock}}):undefined}/>}
-  </>}
-  {(stage==='overview'||stage==='quote')&&!focus&&<>
-  <div ref={finalSection} tabIndex={-1}><section className="qc-owner-card"><div className="qc-owner-head" style={{alignItems:'center'}}><div><h3>Quotation summary</h3></div>{props.openWorkspace&&<QcButton variant="ghost" disabled={locked} onClick={props.openWorkspace}>Open blank / manual workspace</QcButton>}</div>{props.reviewed&&!preview?<><div className="qc-owner-actions"><QcButton variant="primary" disabled={locked||!props.handoffEnabled||!canReview} onClick={()=>props.completeQuotation&&s.roofCostReview?props.completeQuotation(s.roofCostReview.fingerprint):props.handoff()}>{props.completeQuotation?'Confirm & create quotation →':'Continue to native draft'}</QcButton><QcButton disabled={locked||!canReview} onClick={props.reviewEstimate}>Refresh prices</QcButton></div></>:<>
-   {!primaryActive&&<p className="qc-owner-warning">Return to the measurement source before preparing its final review.</p>}
-   {!scaleReady&&<p className="qc-owner-warning">Confirm drawing scale in Calibration before importing measured quantities.</p>}
-   {!props.completeQuotation&&<QcButton variant="primary" disabled={locked||!canReview} onClick={props.reviewEstimate}>Prepare final review</QcButton>}
-   {props.completeQuotation&&!preview&&canReview&&<div className="qc-owner-actions"><QcButton variant="primary" disabled={locked} onClick={props.reviewEstimate}>Load priced summary</QcButton></div>}
-   {!preview&&prepared?.estimate&&prepared.estimate.lines.length>0&&<><p><strong>{money(prepared.estimate.costs.direct,prepared.estimate.currency)}</strong> · direct cost (before margin &amp; tax)</p><div className="qc-owner-table"><table><thead><tr><th>Item</th><th>Measured</th><th>Order / price basis</th><th>Direct cost</th></tr></thead><tbody>{prepared.estimate.lines.map((line,i)=><tr key={`${line.requirement}:${i}`}><td>{line.name}</td><td>{line.physical.value===null?'—':`${fmt(line.physical.value)} ${line.physical.unit}`}</td><td>{priceQuantity(line)}</td><td>{money(line.materialCost+line.labourCost,prepared.estimate!.currency)}</td></tr>)}</tbody></table></div></>}
-   {preview&&<><p><strong>{money(preview.costs.direct,preview.currency)}</strong> · direct cost (before margin &amp; tax)</p><div className="qc-owner-table"><table><thead><tr><th>Item</th><th>Measured</th><th>Order / price basis</th><th>Direct cost</th></tr></thead><tbody>{preview.lines.map((line,i)=><tr key={`${line.requirement}:${i}`}><td>{line.name}</td><td>{line.physical.value===null?'—':`${fmt(line.physical.value)} ${line.physical.unit}`}</td><td>{priceQuantity(line)}</td><td>{money(line.materialCost+line.labourCost,preview.currency)}</td></tr>)}</tbody></table></div>
-    {props.completeQuotation?<div className="qc-owner-actions"><QcButton variant="primary" disabled={locked||!canReview||!props.handoffEnabled} onClick={()=>props.completeQuotation!(preview.fingerprint)}>Confirm &amp; create quotation →</QcButton></div>:<><label className="qc-owner-check"><input type="checkbox" checked={checked} disabled={locked||!canReview} onChange={e=>setAck(e.target.checked?{fingerprint:preview.fingerprint,revision,candidate:candidate?.inputFingerprint??''}:null)}/>I reviewed the source drawing, calibration, included scope, quantities, component choices and unresolved items shown here.</label><QcButton variant="primary" disabled={locked||!checked||!canReview} onClick={()=>props.confirmReview(preview.fingerprint)}>Save this review</QcButton></>}
+
+  {/* Tab 2 (Measurements 2D Plan) & Tab 3 (3D Roof) — kept mounted when candidate exists to preserve camera/selection */}
+  {!focus&&(activeHubTab==='plan'||activeHubTab==='model')&&<div ref={reviewSection} tabIndex={-1}><UnifiedRoofReview state={s} busy={locked} sourceIdentity={set?.activeId??hash??undefined} openSource={props.openSource} openPlan={props.openPlan} sharedPreview={sharedPreview} reviewMode={activeHubTab==='model'?'3d':'plan'} focusSelection={selection} onSelect={setSelection} focusRequest={focusRequest} onEdit={()=>navigate('edit_geometry')}/></div>}
+
+  {/* Tab 4: Materials Hub (Materials List | Cut List | Offcuts Map) */}
+  {activeHubTab==='materials'&&!focus&&<div ref={estimateSection} tabIndex={-1} className="qc-owner-form">
+   <div role="tablist" aria-label="Materials views" className="qc-intel-subtabs">
+    {([['list','Materials list'],['cutlist','Cut list'],['offcuts','Offcuts map']] as const).map(([id,label])=><button key={id} type="button" role="tab" aria-selected={materialsTab===id} className={`qc-intel-subtab${materialsTab===id?' is-active':''}`} onClick={()=>setMaterialsTab(id)}>{label}</button>)}
+   </div>
+   {materialsTab==='list'&&<>
+    <section className="qc-owner-card">
+     <div className="qc-owner-head" style={{alignItems:'center'}}>
+      <div><h3>Materials &amp; pricing</h3>{prepared?.estimate?<p><strong>{money(prepared.estimate.costs.direct,prepared.estimate.currency)}</strong> · direct cost before margin &amp; tax{provisional?' · provisional scale':''}</p>:<p>Measured quantities appear below. Items without a matched product transfer as Needs pricing.</p>}</div>
+      {candidate&&<QcButton size="sm" disabled={locked} onClick={()=>void command('agent-reprice')}>Refresh prices</QcButton>}
+     </div>
+     {requirements.length>0&&<div className="qc-owner-table"><table><thead><tr><th>Work</th><th>Measured</th><th>Product &amp; cost</th></tr></thead><tbody>{requirements.map(r=>{const q=r.quantity??r.observedQuantity,line=prepared?.estimate?.lines.find(l=>l.requirement===r.id),held=prepared?.held.find(h=>h.requirement===r.id);return <tr key={r.id}><td>{r.label}</td><td>{q?.value==null?'Not established':`${fmt(q.value)} ${q.unit}`}{q&&<small className="block">{quantityBasis(q.basis)} · {q.features.length} source features</small>}{r.applicability==='excluded'?' · excluded':!r.quantity&&q?(q.basis==='projected-length'?' · projected only':' · partial') :''}</td><td>{line?<>{line.name} · <strong>{money(line.materialCost+line.labourCost,prepared!.estimate!.currency)}</strong><small className="block">{priceQuantity(line)}</small></>:r.quantity?.value!=null&&r.quantity.value>0&&r.applicability!=='excluded'?<span className="qc-intel-pill" data-tone="warning">Needs pricing · transfers measured</span>:held?.reason??r.reason}</td></tr>;})}</tbody></table></div>}
+     {options.length>0&&<details open><summary>Match remaining company products ({options.length})</summary><div className="qc-owner-form" style={{marginTop:8}}>{options.map(option=><ComponentChoice key={`${option.requirement}:${option.items.map(i=>i.revision).join(',')}`} option={option} busy={locked} choose={(requirement,libraryId,libraryRevision)=>void command('agent-select-component',{requirement,libraryId,libraryRevision})}/>)}</div></details>}
+    </section>
+    {candidate&&<MeasurementGroups key={`${hash}:${s.measurementGroups?.revision??0}`} roof={candidate} saved={s.measurementGroups} busy={locked||!current} materialPurchaseActive={!!coveringLine?.materialPurchase} save={change=>command('agent-measurement-groups',{change})}/>}
    </>}
-   {!canReview&&blocking&&<p className="qc-owner-muted">Open <strong>Optional checks &amp; exclusions</strong> above to exclude or resolve unpriced items, or click <strong>Open job workspace</strong> to finish manually in Job Space.</p>}
-  </>}</section></div>{props.nativeDraft}</>}
-  {stage!=='overview'&&<nav className="qc-owner-actions" aria-label="Review view navigation"><QcButton onClick={()=>chooseStage('overview')}>Back to overview</QcButton>{stage!=='quote'&&<QcButton variant="primary" onClick={()=>chooseStage('quote')}>Continue to quotation</QcButton>}</nav>}
+   {(materialsTab==='cutlist'||materialsTab==='offcuts')&&candidate&&<MaterialPlanning key={`${hash}:${materialComponent?.componentId??''}:${materialComponent?.componentRevision??''}:${JSON.stringify(s.agentMaterialSettings??null)}`} expanded viewMode={materialsTab} state={s} component={materialComponent} busy={locked} current={current&&['audit','review'].includes(a?.stage??'')} save={settings=>command('agent-material-settings',{settings})} clear={()=>command('agent-material-clear')} onSaveProfile={materialComponent?stock=>command('business-preference-save',{scope:'company',approved:true,preference:{kind:'stock',libraryId:materialComponent.componentId,libraryRevision:materialComponent.componentRevision,...stock}}):undefined}/>}
+  </div>}
+
+  {/* Persistent Bottom Fast-Track Transfer Bar (Always accessible — bypass any tab) */}
+  <div ref={finalSection} tabIndex={-1}>
+   <section className="qc-owner-card qc-intel-transfer-bar" aria-label="Save and transfer to Job Space">
+    {linked?<>
+     <div className="qc-owner-head" style={{alignItems:'center'}}>
+      <div>
+       <h3>Linked to Job Space</h3>
+       <p>This job has been saved into QuoteCore+ Job Space{linked.jobName?` as “${linked.jobName}”`:''}. Later edits here will not overwrite your Job Space.</p>
+      </div>
+      <div className="qc-owner-actions">
+       <a href={linked.href} className="qc-button" data-qc-component="C02" data-qc-variant="primary" data-qc-size="md">Open linked Job Space →</a>
+       <a href={linked.customerHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Customer quote</a>
+      </div>
+     </div>
+    </>:<>
+     <div className="qc-intel-transfer-top">
+      <div className="qc-intel-transfer-name">
+       <label>
+        <span>Job Space name</span>
+        <input className="qc-owner-input" maxLength={120} disabled={locked} value={jobName} onChange={e=>{jobNameEdited.current=true;setJobName(e.target.value);}} placeholder="Enter job address or name"/>
+       </label>
+      </div>
+      <div className="qc-intel-transfer-summary">
+       {directCost?<strong>{money(directCost.amount,directCost.currency)}{(unpricedMeasuredRows.length>0||unmeasuredTodoCount>0)&&<span className="qc-intel-pill" data-tone="warning" style={{marginLeft:8}}>Partial estimate</span>}</strong>:<strong>{candidate?'Measurements ready':'Preparation needed'}</strong>}
+       <p>
+        {activeLines.length>0&&<span>{activeLines.length} priced</span>}
+        {unpricedMeasuredRows.length>0&&<span>{activeLines.length>0?' · ':''}{unpricedMeasuredRows.length} measured (Needs pricing)</span>}
+        {unmeasuredTodoCount>0&&<span>{(activeLines.length>0||unpricedMeasuredRows.length>0)?' · ':''}{unmeasuredTodoCount} to finish in Job Space</span>}
+        {activeLines.length===0&&unpricedMeasuredRows.length===0&&unmeasuredTodoCount===0&&<span>Transfer extracted measurements and plans into an editable QuoteCore+ Job Space.</span>}
+       </p>
+      </div>
+     </div>
+
+     {!primaryActive&&<p className="qc-owner-warning" style={{margin:0}}>Return to the measurement source before preparing its final review.</p>}
+     {!scaleReady&&<p className="qc-owner-warning" style={{margin:0}}>Confirm drawing scale in Calibration before importing measured quantities.</p>}
+     {hardBlockers.length>0&&<div className="qc-owner-warning" role="alert">
+      <strong>Resolve before transferring verified measurements:</strong>
+      <ul style={{margin:'6px 0 0',paddingLeft:18}}>
+       {hardBlockers.map(t=><li key={t.id}><strong>{t.title}</strong> — {t.found} {t.actions[0]&&<QcButton size="sm" variant="ghost" disabled={locked} onClick={()=>navigate(t.actions[0].kind)}>{t.actions[0].label}</QcButton>}</li>)}
+      </ul>
+     </div>}
+
+     <div className="qc-owner-actions" style={{justifyContent:'space-between'}}>
+      <div className="qc-owner-actions">
+       {props.completeQuotation?<>
+        <QcButton variant="primary" disabled={locked||!canTransferMeasured||(canCompletePriced&&!props.handoffEnabled)} onClick={handlePrimaryTransfer}>
+         {canCompletePriced&&!readyFingerprint?'Prepare & Save to Job Space →':'Save & Open in Job Space →'}
+        </QcButton>
+        {props.openWorkspace&&<QcButton variant="ghost" disabled={locked} onClick={()=>props.openWorkspace!(jobName.trim()||suggestedName)}>Finish in Job Space</QcButton>}
+       </>:<>
+        {/* Legacy explicit confirmation flow retained for non-completeQuotation callers */}
+        {props.reviewed&&!preview?<><QcButton variant="primary" disabled={locked||!props.handoffEnabled||!canReviewStrict} onClick={props.handoff}>Continue to native draft</QcButton><QcButton disabled={locked||!canReviewStrict} onClick={props.reviewEstimate}>Refresh prices</QcButton></>:<><QcButton variant="primary" disabled={locked||!canReviewStrict} onClick={props.reviewEstimate}>Prepare final review</QcButton>{preview&&<><label className="qc-owner-check"><input type="checkbox" checked={checked} disabled={locked||!canReviewStrict} onChange={e=>setAck(e.target.checked?{fingerprint:preview.fingerprint,revision,candidate:candidate?.inputFingerprint??''}:null)}/>I reviewed the source drawing, calibration, included scope, quantities, component choices and unresolved items shown here.</label><QcButton variant="primary" disabled={locked||!checked||!canReviewStrict} onClick={()=>props.confirmReview(preview.fingerprint)}>Save this review</QcButton></>}</>}
+       </>}
+      </div>
+      {activeLines.length>0&&<details style={{fontSize:13}}><summary style={{padding:0}}>Preview {activeLines.length} priced lines</summary><div className="qc-owner-table" style={{marginTop:10}}><table><thead><tr><th>Item</th><th>Measured</th><th>Order / price basis</th><th>Direct cost</th></tr></thead><tbody>{activeLines.map((line,i)=><tr key={`${line.requirement}:${i}`}><td>{line.name}</td><td>{line.physical.value===null?'—':`${fmt(line.physical.value)} ${line.physical.unit}`}</td><td>{priceQuantity(line)}</td><td>{money(line.materialCost+line.labourCost,(preview?.currency??prepared?.estimate?.currency)??'NZD')}</td></tr>)}</tbody></table></div></details>}
+     </div>
+    </>}
+   </section>
+   {props.nativeDraft}
+  </div>
  </div>;
 }
 

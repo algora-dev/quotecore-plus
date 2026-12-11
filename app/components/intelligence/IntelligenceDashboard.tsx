@@ -7,6 +7,7 @@ import { IntelligenceDropzone } from './IntelligenceDropzone';
 import { roofScopeGroups, type RoofScopeGroup } from '@/app/lib/intelligence/roofing/intake-scope';
 import type { State } from '@/app/lib/intelligence/owner-pilot/core';
 import type { OwnerJobSummary } from '@/app/lib/intelligence/owner-pilot/client-result';
+import type { LinkedWorkspaceSummary } from '@/app/lib/intelligence/owner-pilot/native-workspace';
 
 export type DashboardJobRow = {
   id: string;
@@ -103,6 +104,7 @@ function relativeTime(iso: string): string {
 interface Props {
   workspaceSlug: string;
   jobs: DashboardJobRow[];
+  linkedWorkspaces?: Record<string, LinkedWorkspaceSummary>;
   busy: boolean;
   agentEnabled: boolean;
   agentLive: boolean;
@@ -131,6 +133,7 @@ interface Props {
 export function IntelligenceDashboard({
   workspaceSlug,
   jobs,
+  linkedWorkspaces = {},
   busy,
   agentEnabled,
   agentLive,
@@ -435,6 +438,8 @@ export function IntelligenceDashboard({
               <ul className="qc-intel-job-list" aria-label="Saved Intelligence jobs">
                 {filtered.map((j) => {
                   const st = jobStage(j);
+                  const linked = linkedWorkspaces[j.id];
+                  const linkedHref = linked ? `/${workspaceSlug}/quotes/${linked.quoteId}` : null;
                   const confirming = confirmDeleteId === j.id;
                   return (
                     <li key={j.id} className="qc-intel-job-item">
@@ -448,9 +453,21 @@ export function IntelligenceDashboard({
                         <span>{st.detail}</span>
                       </button>
                       <div className="qc-intel-job-meta">
-                        <span className="qc-intel-pill" data-tone={st.tone}>
-                          {st.label}
-                        </span>
+                        {linkedHref && !st.archived ? (
+                          <Link
+                            href={linkedHref}
+                            prefetch={false}
+                            className="qc-intel-pill"
+                            data-tone="success"
+                            title="Open linked QuoteCore+ Job Space"
+                          >
+                            In Job Space →
+                          </Link>
+                        ) : (
+                          <span className="qc-intel-pill" data-tone={st.tone}>
+                            {st.label}
+                          </span>
+                        )}
                         <span className="qc-intel-job-time">{relativeTime(j.updated_at)}</span>
                         {confirming ? (
                           <>
@@ -484,14 +501,16 @@ export function IntelligenceDashboard({
                             >
                               {st.archived ? 'Restore' : 'Archive'}
                             </QcButton>
-                            <QcButton
-                              size="sm"
-                              variant="ghost"
-                              disabled={busy}
-                              onClick={() => setConfirmDeleteId(j.id)}
-                            >
-                              Delete
-                            </QcButton>
+                            {!linked && (
+                              <QcButton
+                                size="sm"
+                                variant="ghost"
+                                disabled={busy}
+                                onClick={() => setConfirmDeleteId(j.id)}
+                              >
+                                Delete
+                              </QcButton>
+                            )}
                           </>
                         )}
                       </div>

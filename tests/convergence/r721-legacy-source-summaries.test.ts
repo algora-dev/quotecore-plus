@@ -10,7 +10,7 @@ import {scopeText} from '../../app/lib/intelligence/roofing/intake-scope';
 const id=(n:number)=>`b1000000-0000-4000-8000-${String(n).padStart(12,'0')}`,at='2026-12-05T12:00:00.000Z';
 function legacy():State{
  const {state}=calibrationFixture();
- return {...state,scope:scopeText(['covering','underlay'],''),estimatingAgent:{version:1,sourceHash:state.source!.hash,mode:'native',stage:'review',page:1,tried:[1],group:null,receipts:[],message:'Retained native candidate.',revision:3,reviewPreparedAt:at}};
+ return {...state,scope:scopeText(['covering','underlay','insulation'],''),estimatingAgent:{version:1,sourceHash:state.source!.hash,mode:'native',stage:'review',page:1,tried:[1],group:null,receipts:[],message:'Retained native candidate.',revision:3,reviewPreparedAt:at}};
 }
 
 test('legacy source summaries restore actual review tasks without migrating state or changing native price fingerprints',()=>{
