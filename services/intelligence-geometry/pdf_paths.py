@@ -4,29 +4,35 @@ compound paths, clipping, Form XObjects and transparency are not interpreted.
 """
 import hashlib, math, sys, json
 from pathlib import Path
-from pypdf import PdfReader
 from shapely.geometry import Polygon, LineString
 from shapely.errors import GEOSException
 from linework import polygonize_segments, MAX_SEGMENTS
 from roof_skeleton import MAX_RAW, reduce_strokes, proposal, fall_evidence
 from pdf_calibration import calibration
+from pdf_reader import strict_reader
+from pdf_footprint import footprint_proposal, display_frame
 
 MAX_OPS=100000; MAX_POINTS=12000; MAX_CANDIDATES=100
 
 def extract_pdf(path,page_number,topology=False):
     path=Path(path)
     if not 0<path.stat().st_size<=20*1024*1024:raise ValueError('PDF exceeds native path pilot size limit')
-    reader=PdfReader(path,strict=True)
+    data=path.read_bytes()
+    reader=strict_reader(data)
     if reader.is_encrypted or not 1<=page_number<=len(reader.pages):raise ValueError('PDF page unavailable or encrypted')
     page=reader.pages[page_number-1]
-    if page.rotation!=0 or float(page.user_unit)!=1 or list(page.mediabox)!=list(page.cropbox) or float(page.cropbox.left)!=0 or float(page.cropbox.bottom)!=0:raise ValueError('Rotated, cropped or nonstandard-unit PDF requires a qualified coordinate adapter')
+    unsupported='Rotated, cropped or nonstandard-unit PDF requires a qualified coordinate adapter'
+    if page.rotation not in (0,90,180,270) or (page.rotation and not topology) or float(page.user_unit)!=1 or list(page.mediabox)!=list(page.cropbox) or float(page.cropbox.left)!=0 or float(page.cropbox.bottom)!=0:raise ValueError(unsupported)
     w,h=float(page.cropbox.right),float(page.cropbox.top)
     if not 0<w<=20000 or not 0<h<=20000:raise ValueError('Unsupported PDF page size')
     content=page.get_contents();ops=content.operations if content is not None else []
     if len(ops)>MAX_OPS:raise ValueError('PDF operator budget exceeded')
     image_ops=0;unknown_objects=0;vector_ops=0
     matrix=(1,0,0,1,0,0);fill=(0.,0.,0.);stroke=(0.,0.,0.);stack=[];sub=[];cur=None;bad=False;clip=False;graphics=False;optional=False;marked=[];candidates=[];counts={};points=0;segments=[];refs=[];styles=[];dashed=False;line_held=False;raw=[]
-    line_width=1.;stroke_precision={}
+    # Exact quarter-turn matrices preserve original operator references. A
+    # rotated sheet is returned only if the review-only adapter below qualifies.
+    w,h,matrix=display_frame(w,h,page.rotation)
+    line_width=1.;stroke_precision={};layers={}
     def xy(x,y):
         a,b,c,d,e,f=matrix;x,y=float(x),float(y);p=(a*x+c*y+e,b*x+d*y+f)
         if not all(math.isfinite(v) and abs(v)<=1e7 for v in p):raise ValueError('Invalid PDF coordinate')
@@ -72,7 +78,9 @@ def extract_pdf(path,page_number,topology=False):
                     value=float(state['/LW']);line_width=value if math.isfinite(value) and value>=0 else None
             except (KeyError,TypeError,AttributeError,ValueError):line_width=None
         elif op in (b'BMC',b'BDC'):
-            marked.append(optional);optional=optional or bool(args and str(args[0])=='/OC')
+            marked.append(optional)
+            if args and str(args[0])=='/OC':
+                optional=args[1] if not optional and len(args)==2 and isinstance(args[1],str) and 0<len(args[1])<=128 else True
         elif op==b'EMC':
             if not marked:raise ValueError('Unbalanced marked content')
             optional=marked.pop()
@@ -109,6 +117,7 @@ def extract_pdf(path,page_number,topology=False):
                             if not all(0<=x<=w and 0<=y<=h for x,y in (a,b)) or len(raw)>=MAX_RAW:
                                 line_held=True;continue
                             ref=f'{i}:{j}:{k}'
+                            if isinstance(optional,str):layers[ref]=optional
                             raw.append((LineString([a,b]),ref,'dashed' if dashed else 'solid',stroke))
                             A,B,C,D,_,_=matrix;det=A*D-B*C;dx,dy=b[0]-a[0],b[1]-a[1]
                             if line_width is not None and 0<line_width<=1e9 and all(math.isfinite(v) and abs(v)<=1e9 for v in matrix) and math.isfinite(det) and abs(det)>1e-15:
@@ -134,16 +143,30 @@ def extract_pdf(path,page_number,topology=False):
     for p in candidates:
         if len(selected)>=MAX_CANDIDATES or n+len(p['ring'])>MAX_POINTS:break
         selected.append(p);n+=len(p['ring'])
-    result={'schemaVersion':1,'sourceHash':hashlib.sha256(path.read_bytes()).hexdigest(),'page':page_number,'width':w,'height':h,'coordinateFrame':{'units':'pdf-points','origin':'bottom-left','rotation':0,'userUnit':1,'crop':'media-box'},'paths':selected,'candidateCount':len(candidates),'omitted':counts,'engine':'pypdf top-level straight paint paths','truncated':len(selected)!=len(candidates)}
+    result={'schemaVersion':1,'sourceHash':hashlib.sha256(data).hexdigest(),'page':page_number,'width':w,'height':h,'coordinateFrame':{'units':'pdf-points','origin':'bottom-left','rotation':0,'userUnit':1,'crop':'media-box'},'paths':selected,'candidateCount':len(candidates),'omitted':counts,'engine':'pypdf top-level straight paint paths','truncated':len(selected)!=len(candidates)}
 
     # Top-level drawing-content evidence only; nested Form XObjects remain unknown.
     result['contentKind']='mixed' if vector_ops and image_ops else 'unknown' if unknown_objects else 'vector' if vector_ops else 'image' if image_ops else 'unknown'
     if topology:
         cells=[];issues=[];details={}
-        try:cal=calibration(page,raw,w,h)
-        except (ValueError,ArithmeticError,GEOSException):cal=None
-        try:observations=calibration(page,raw,w,h,observations=True)
-        except (ValueError,ArithmeticError,GEOSException):observations=None
+        footprint=None
+        if layers and len(raw)<=MAX_SEGMENTS:
+            try:footprint=footprint_proposal(reader,page_number,raw,layers,stroke_precision,w,h)
+            except (ValueError,ArithmeticError,GEOSException):pass
+        if page.rotation and not footprint:raise ValueError(unsupported)
+        if footprint:
+            # Keep this conditional scale out of automatic calibration. Neither
+            # the repeated dashes nor the hatching constitute exact roof faces.
+            result['footprintProposal']=footprint
+            line_held=True
+            issues.append('Review only. Repeated collinear dashes support the shared side. Coincident panel seams are checked within half the source pen width. Verify the boundary, scope, scale restrictions and pitch before use.')
+            cal=None
+            observations={'scales':[footprint['scaleBar']['denominator']],'notToScale':bool(footprint['scaleRestriction']),'incomplete':True,'dimensions':[]}
+        else:
+            try:cal=calibration(page,raw,w,h)
+            except (ValueError,ArithmeticError,GEOSException):cal=None
+            try:observations=calibration(page,raw,w,h,observations=True)
+            except (ValueError,ArithmeticError,GEOSException):observations=None
         roof=None
         if len(raw)>MAX_SEGMENTS:
             try:roof=proposal(raw,candidates,w,h,cal)

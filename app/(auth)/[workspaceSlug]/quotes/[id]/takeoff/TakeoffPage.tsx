@@ -49,6 +49,7 @@ interface Props {
   quoteId: string;
   quote: QuoteRow;
   planUrl: string;
+  initialPlanPath?: string;
   components: Component[];
   /** Named component libraries for the add-component selector. */
   collections?: ComponentCollection[];
@@ -89,6 +90,7 @@ export function TakeoffPage({
   quoteId,
   quote,
   planUrl,
+  initialPlanPath,
   components,
   collections,
   hydrationData,
@@ -190,6 +192,7 @@ export function TakeoffPage({
       workspaceSlug={workspaceSlug}
       quote={quote}
       planUrl={planUrl}
+      initialPlanPath={initialPlanPath}
       components={components}
       collections={collections}
       hydrationData={hydrationData}

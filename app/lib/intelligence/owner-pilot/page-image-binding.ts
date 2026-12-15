@@ -38,3 +38,10 @@ export function currentPageAttempts(s:State):Attempt[]{
 export const currentPageAttempt=(s:State)=>currentPageAttempts(s)[0];
 export const currentPageScan=(s:State)=>currentPageAttempts(s).find(attempt=>attempt.state==='completed'&&attempt.scan)?.scan;
 
+export function imageScaleTargetId(s:State){
+ if(!s.source||s.source.kind==='image'||!s.plan)return null;
+ return currentPageScan(s)?.requestId??currentPageAttempts(s).find(attempt=>attempt.state==='failed'
+  &&attempt.sourceHash===s.source!.hash&&attempt.imageHash===s.plan!.hash&&attempt.sourcePage===s.plan!.page
+  &&attempt.receipt?.requestId)?.receipt?.requestId??null;
+}
+

@@ -905,6 +905,7 @@ export async function loadTakeoffHydrationData(
     .from('quote_takeoff_measurements')
     .select('id, component_library_id, measurement_type, measurement_value, measurement_unit, canvas_points, is_visible, page_id, quote_roof_area_id, entry_inputs')
     .eq('quote_id', quoteId)
+    .or('entry_inputs->>origin.is.null,entry_inputs->>origin.neq.intelligence-draft-v1')
     .order('created_at', { ascending: true });
 
   // 3b. Per-entry pitch (2026-07-06): quote_takeoff_measurements has no pitch
@@ -1005,6 +1006,7 @@ export async function loadTakeoffMeasurements(quoteId: string) {
       )
     `)
     .eq('quote_id', quoteId)
+    .or('entry_inputs->>origin.is.null,entry_inputs->>origin.neq.intelligence-draft-v1')
     .order('created_at');
   
   if (error) {

@@ -19,6 +19,7 @@ import {makeBusinessPreference} from '../../app/lib/intelligence/owner-pilot/bus
 import {digest as nativeDigest} from '../../app/lib/intelligence/policy/approval';
 import {scopeText} from '../../app/lib/intelligence/roofing/intake-scope';
 import {ownerClientResult} from '../../app/lib/intelligence/owner-pilot/client-result';
+import {parsePdfFootprintProposal,pdfFootprintQuantities} from '../../app/lib/intelligence/structured-geometry/pdf-footprint';
 
 type Data=Record<string,any>;
 const root=resolve(import.meta.dirname,'../..'),fixtures=process.env.QC_PLAN_REVIEW_FIXTURES!;
@@ -60,7 +61,14 @@ function recordStorage(operation:string,bucket:string,path:string){
  assert.ok(path.startsWith(`${company}/${user}/${jobId}/files/`),'Storage access must use the authenticated tenant, actor, job and retained file ID');
  assert.ok(!path.includes('..'));h.storageCalls.push({operation,bucket,path});
 }
-function project(row:Data,columns:string){if(columns==='*')return clone(row);return Object.fromEntries(columns.split(',').map(k=>[k,clone(row[k]??null)]));}
+function project(row:Data,columns:string){
+ if(columns==='*')return clone(row);
+ return Object.fromEntries(columns.split(',').map(column=>{
+  const [name,expression=name]=column.split(':');
+  const value=field(row,expression)??null;
+  return [name,expression.includes('->>')&&value!==null?String(value):clone(value)];
+ }));
+}
 function field(row:Data,key:string){return key.replace(/->>?/g,'.').split('.').reduce((v,k)=>v?.[k],row as any);}
 class Query{
  private filters:((r:Data)=>boolean)[]=[];private columns='*';private maximum=Infinity;private ordering:{key:string;ascending:boolean}|undefined;private patch:Data|undefined;private options:Data={};
@@ -246,6 +254,244 @@ test('an owner supplies missing image pitches through the real dispatcher and na
  const workspace=h.job.state.jobSources.files.find((f:Data)=>f.id===file.id).workspace;assert.deepEqual(workspace.imagePitchCorrection,h.job.state.imagePitchCorrection);
 });
 
+async function failedPdfJob(legacyStraightRidge=false,legacyDimension=true){
+ reset();ai();
+ const file=await upload('pdf',sourceBytes);h.dossierError.add(file.hash);
+ await command('job-start',{mode:'native'});await finishJob();
+ await command('job-start',{mode:'agent',consent:true});await command('job-next');
+ assert.equal((await command('job-next')).renderRequest.needsPage,true);
+ await command('agent-image-page',{page:1});
+ assert.equal((await command('job-next')).renderRequest.page,1);
+ const image=png(),imageHash=hash(image),renderFrame={sourceHash:file.hash,page:1,width:500,height:400,rotation:0};
+ const minted=await command('agent-plan-mint',{page:1,hash:imageHash,size:image.length,renderFrame});
+ const path=minted.upload.bucket+'/'+minted.upload.path;
+ h.storage.set(path,image);
+ await command('agent-plan-register',{page:1,hash:imageHash});
+ h.provider=async()=>{
+  const reply=imageReply(),invalid=geometry();invalid.faces.push(invalid.faces[0]);
+  reply.output[0].content[0].text=JSON.stringify(invalid);
+  return reply;
+ };
+ await finishJob();
+ assert.equal(h.job.state.attempts[0].state,'failed');
+ if(legacyStraightRidge){
+  // Simulate a persisted receipt rejected by the earlier two-point parser.
+  const result=geometry(legacyDimension);result.edges[0].points.splice(1,0,{x:150,y:140});
+  const rawOutput=JSON.stringify({...result,faces:result.faces.map(f=>({...f,pitch:null}))});
+  for(const state of [h.job.state,h.job.state.jobSources.files[0].workspace])state.attempts[0].receipt.rawOutput=rawOutput;
+ }
+ h.job=clone(h.job);
+ return {file,image,path};
+}
+
+function conditionalFootprint(){
+ const refs=['left','top','right','bottom'];
+ const proposal={
+  schemaVersion:1,reviewRequired:true,commercialAuthorized:false,sourceRotation:270,
+  existingLabel:[20,100],proposedLabel:[40,100],scaleRestriction:'Do not scale except for Building Control purposes.',
+  pitchEvidence:[{page:1,degrees:39,label:'Roof plan 39°'},{page:2,degrees:22,label:'Elevation 22°'}],
+  scaleBar:{a:[20,30],b:[303.5,30],metres:5,denominator:50,refs:['bar']},
+  full:{ring:[[40,120],[320,120],[320,360],[40,360]],refs},
+  addition:{ring:[[260,120],[320,120],[320,210],[260,210]],refs,hatchRefs:['hatch']},
+ };
+ return {proposal,refs:new Set([...refs,'bar','hatch'])};
+}
+
+test('conditional vector footprint preserves restrictions and rejects invalid ref, scale and addition evidence',()=>{
+ const {proposal,refs}=conditionalFootprint();
+ const parsed=parsePdfFootprintProposal(proposal,720,576,refs);
+ const q=pdfFootprintQuantities(parsed);
+ near(q.fullAreaM2,67200*(5/283.5)**2);
+ near(q.additionAreaM2,5400*(5/283.5)**2);
+ near(q.retainedAreaM2,q.fullAreaM2-q.additionAreaM2);
+ assert.deepEqual(parsed.pitchEvidence.map(x=>x.degrees),[39,22]);
+ assert.throws(()=>parsePdfFootprintProposal({...proposal,scaleBar:{...proposal.scaleBar,denominator:100}},720,576,refs),/printed scale/);
+ assert.throws(()=>parsePdfFootprintProposal({...proposal,full:{...proposal.full,refs:[...proposal.full.refs,'missing']}},720,576,refs),/Unbound/);
+ assert.throws(()=>parsePdfFootprintProposal({...proposal,addition:{...proposal.addition,ring:[[310,120],[350,120],[350,210],[310,210]]}},720,576,refs),/inside/);
+});
+
+test('a new native job records conditional proposed footprint and finishes without a paid call',async()=>{
+ reset();ai();
+ const {proposal,refs}=conditionalFootprint();
+ h.document={...h.document,footprintProposal:parsePdfFootprintProposal(proposal,720,576,refs)};
+ await upload('pdf',sourceBytes);
+ await command('job-start',{mode:'native'});
+ await finishJob();
+ const reopened=await command('get'),s=reopened.job.state;
+ assert.equal(s.pdfEvidence.document.footprintProposal.commercialAuthorized,false);
+ assert.equal(s.estimatingAgent.stage,'review');
+ assert.equal(s.estimatingAgent.mode,'native');
+ assert.equal(s.attempts.length,0);
+ assert.equal(h.providerCalls,0);
+ assert.equal(h.claims,0);
+});
+
+const footprintAcceptance=[process.env.QC_FOOTPRINT_REAL_PDF,process.env.QC_FOOTPRINT_REAL_PATH_RESULT,process.env.QC_FOOTPRINT_REAL_DOSSIER];
+test('the retained acceptance PDF reaches whole-roof conditional review with no AI reservation', {skip:!footprintAcceptance.every(path=>path&&existsSync(path))},async()=>{
+ reset();ai();
+ const [pdfPath,resultPath,dossierPath]=footprintAcceptance as string[];
+ const pdf=readFileSync(pdfPath),sourceHash=hash(pdf);
+ h.document=parsePdfPaths(JSON.parse(readFileSync(resultPath,'utf8')),sourceHash,3);
+ h.dossier=parseDossier(JSON.parse(readFileSync(dossierPath,'utf8')),sourceHash);
+ await upload('pdf',pdf);
+ await command('job-start',{mode:'agent',consent:true});
+ await finishJob();
+ const {job,jobReview,candidate}=await command('get');
+ const retained=job.state.pdfEvidence.document;
+ assert.equal(retained.page,3);
+ assert.equal(retained.sourceHash,sourceHash);
+ const {footprintProposal}=retained;
+ assert.equal(footprintProposal.sourceRotation,270);
+ assert.equal(footprintProposal.scaleBar.denominator,50);
+ assert.equal(footprintProposal.scaleBar.metres,5);
+ assert.match(footprintProposal.scaleRestriction,/Building Control/i);
+ assert.deepEqual([...new Set(footprintProposal.pitchEvidence.map((item:{degrees:number})=>item.degrees))].sort((a,b)=>a-b),[22,39]);
+ const q=pdfFootprintQuantities(footprintProposal);
+ assert.ok(Math.abs(q.fullAreaM2-82.25)<.08);
+ assert.ok(Math.abs(q.additionAreaM2-30.04)<.08);
+ assert.equal(candidate,null);
+ assert(jobReview.tasks.some((task:Data)=>task.kind==='calibration'&&task.status==='held'));
+ assert.equal(h.providerCalls,0);
+ assert.equal(h.claims,0);
+ assert.equal(job.state.agentRoofReview,undefined);
+});
+
+test('a saved image job can read the same page footprint once without replacing the earlier attempt',async()=>{
+ const {file}=await failedPdfJob(true);
+ const {proposal,refs}=conditionalFootprint();
+ h.document={...h.document,footprintProposal:parsePdfFootprintProposal(proposal,720,576,refs)};
+ const before=clone(h.job.state.attempts),calls=h.providerCalls,claims=h.claims,workerCalls=h.workerCalls;
+ await assert.rejects(command('agent-pdf-footprint',{sourceHash:file.hash,page:2}),/current saved roof page/);
+ await assert.rejects(command('agent-pdf-footprint',{sourceHash:'f'.repeat(64),page:1}),/current saved PDF/);
+ await command('agent-pdf-footprint',{sourceHash:file.hash,page:1});
+ await command('agent-pdf-footprint',{sourceHash:file.hash,page:1});
+ const s=(await command('get')).job.state;
+ assert.deepEqual(s.attempts,before);
+ assert.equal(s.pdfEvidence.document.page,1);
+ assert.ok(s.pdfEvidence.document.footprintProposal.scaleRestriction);
+ assert.equal(h.providerCalls,calls);
+ assert.equal(h.claims,claims);
+ assert.equal(h.workerCalls,workerCalls+1);
+});
+
+test('visual scale analysis recovers one failed PDF receipt and holds quantities until the selected roof view is confirmed',async()=>{
+ const {file,image,path}=await failedPdfJob(true,false);
+ const failed=clone(h.job.state.attempts[0]),calls=h.providerCalls,claims=h.claims;
+ const target={sourceHash:file.hash,imageHash:hash(image),page:1,scanId:failed.receipt.requestId};
+ const request={...target,consent:true};
+ const roofBar={kind:'scale-bar',label:'5 m',metres:5,denominator:100,a:{x:50,y:260},b:{x:333.5,y:260}};
+ const floorBar={kind:'scale-bar',label:'5 m',metres:5,denominator:50,a:{x:50,y:680},b:{x:617,y:680}};
+ const views=[
+  {id:'roof',label:'Roof plan',kind:'roof',bounds:{x:80,y:80,width:150,height:120},denominator:100,notToScale:false,spans:[roofBar]},
+  {id:'floor',label:'Floor plan',kind:'floor',bounds:{x:20,y:350,width:700,height:370},denominator:50,notToScale:false,spans:[floorBar]},
+ ];
+ // The earlier native retry left the job awaiting an image. There is neither
+ // a manually drawn dimension nor an independent PDF frame from the worker.
+ for(const s of [h.job.state,h.job.state.jobSources.files[0].workspace]){
+  s.estimatingAgent.stage='image';s.estimatingAgent.extraction='native';
+ }
+ h.workerError=true;
+ h.provider=async(input:Data)=>{
+  h.scaleRequest=input;
+  return {id:'scale-only-1',model:'gpt-6.2-sol',status:'completed',output_text:JSON.stringify({views}),usage:{input_tokens:100,output_tokens:60}};
+ };
+ await assert.rejects(command('agent-image-scale-evidence',{...request,consent:false}),/Authorize/);
+ await assert.rejects(command('agent-image-scale-evidence',{...request,scanId:'stale'}),/current PDF/);
+ await assert.rejects(command('agent-image-scale-evidence',{...request,views}),/Unexpected/);
+ h.storage.set(path,png(2));
+ await assert.rejects(command('agent-image-scale-evidence',request),/source bytes changed/);
+ h.storage.set(path,image);
+ assert.equal(h.providerCalls,calls);assert.equal(h.claims,claims);
+ await command('agent-image-scale-evidence',request);
+ assert.equal(h.providerCalls,calls+1);assert.equal(h.claims,claims+1);
+ assert.equal(h.scaleRequest.text.format.name,'drawing_view_scale_evidence');
+ assert.equal(h.scaleRequest.text.format.strict,true);assert.equal(h.scaleRequest.store,false);
+ assert.equal(h.scaleRequest.input[0].content[1].image_url,'data:image/png;base64,'+image.toString('base64'));
+ h.job=clone(h.job);
+ const reopened=await command('get'),s=reopened.job.state,attempt=s.attempts[0],proof=attempt.scan?.scaleEvidence;
+ assert.equal(s.attempts.length,1);assert.equal(attempt.state,'completed');assert.equal(attempt.id,failed.id);
+ assert.deepEqual(attempt.receipt,failed.receipt);assert.equal(attempt.scan.requestId,failed.receipt.requestId);
+ assert.equal(attempt.scan.geometry.dimension,null);assert.deepEqual(attempt.scan.geometry.edges[0].points,geometry().edges[0].points);
+ assert.equal(proof.selectedViewId,'roof');assert.equal(proof.status,'provisional');assert.equal(proof.views.length,2);
+ assert.equal(s.estimatingAgent.extraction,'image');assert.equal(s.estimatingAgent.stage,'review');
+ assert.equal(s.estimatingAgent.receipts.at(-1).id,'scale-only-1');assert.equal(jobReasoningCalls(s),2);
+ assert.equal(s.scanCalibration.status,'provisional');
+ assert.deepEqual(s.calibration,{points:[roofBar.a,roofBar.b],metres:5});
+ assert(reopened.jobReview.tasks.some((task:Data)=>task.id==='calibration:image'&&task.status==='held'));
+ assert.equal(s.agentRoofReview,undefined);assert.equal(s.roofCostReview,undefined);
+ assert.deepEqual(s.jobSources.files[0].workspace.attempts[0].scan.scaleEvidence,proof);
+ await command('agent-image-scale-evidence',request);
+ const accept={...target,viewId:'roof',confirmed:true};
+ for(const invalid of [{viewId:'floor'},{confirmed:false},{page:2},{imageHash:'c'.repeat(64)},{metres:50},{points:[floorBar.a,floorBar.b]}])
+  await assert.rejects(command('agent-image-scale-confirm',{...accept,...invalid}));
+ assert.equal(h.job.state.scanCalibration.status,'provisional');
+ await command('agent-image-scale-confirm',accept);
+ assert.equal(h.job.state.scanCalibration.status,'owner-confirmed');assert.equal(h.job.state.estimatingAgent.stage,'cost');
+ assert.equal(h.job.state.estimatingAgent.mode,'native');
+ assert.deepEqual(h.job.state.calibration,s.calibration);assert.equal(h.job.state.agentRoofReview,undefined);
+ assert.equal(h.providerCalls,calls+1);assert.equal(h.claims,claims+1);
+});
+
+test('saved PDF recovery validates the original image receipt once, holds mixed-sheet scale and pitch, and makes no new request',async()=>{
+ const {path,image}=await failedPdfJob(true);
+ const before=clone(h.job.state),old=before.attempts[0],workers=h.workerRequests.length;
+ const packet=(await command('get')).jobReview;
+ assert(packet.tasks.some((t:Data)=>t.id==='geometry:unavailable'&&t.status==='held'));
+ assert(!packet.tasks.some((t:Data)=>t.id==='calibration:image'));
+ await assert.rejects(command('agent-retry-native',{rawOutput:old.receipt.rawOutput}),/only the saved PDF/);
+ h.storage.set(path,png(2));
+ await assert.rejects(command('agent-retry-native'),/source bytes changed/);
+ assert.deepEqual(h.job.state,before);h.storage.set(path,image);
+ await command('agent-retry-native');
+ const reopened=await command('get'),s=reopened.job.state;
+ assert.equal(s.attempts.length,1);assert.equal(s.attempts[0].id,old.id);assert.equal(s.attempts[0].state,'completed');
+ assert.deepEqual(s.attempts[0].receipt,old.receipt);assert.equal(s.attempts[0].scan.requestId,old.receipt.requestId);
+ assert.deepEqual(s.attempts[0].scan.geometry.edges[0].points,geometry().edges[0].points);
+ assert.deepEqual(s.plan,before.plan);assert.deepEqual(s.pageImages,before.pageImages);
+ assert.equal(s.scanCalibration.status,'provisional');assert.equal(s.estimatingAgent.stage,'review');assert.equal(s.estimatingAgent.mode,'native');
+ assert.equal(s.estimatingAgent.prepared,undefined);assert.equal(s.agentRoofReview,undefined);
+ assert(reopened.jobReview.tasks.some((t:Data)=>t.id==='calibration:image'&&t.status==='held'));
+ assert(reopened.jobReview.tasks.some((t:Data)=>t.id==='geometry:pitch'&&t.status==='held'));
+ assert.equal(ownerClientResult(reopened).job.state.attempts[0].receipt.rawOutput,null);
+ await assert.rejects(command('agent-retry-native'),/current preparation/);
+ assert.equal(h.workerRequests.length,workers);assert.equal(h.providerCalls,1);assert.equal(h.claims,1);assert.equal(jobReasoningCalls(s),1);
+});
+
+test('saved PDF recovery preserves confirmed endpoints when the previous scan becomes usable',async()=>{
+ await failedPdfJob(true);
+ await confirmImage(7);await untilReview();
+ const previous=clone(h.job.state.scanCalibration),cal=clone(h.job.state.calibration);
+ await command('agent-retry-native');
+ assert.deepEqual(h.job.state.scanCalibration,previous);assert.deepEqual(h.job.state.calibration,cal);
+ assert.equal(h.job.state.estimatingAgent.prepared,undefined);assert.equal(h.providerCalls,1);
+});
+
+test('saved PDF recovery retries native inspection after an outage and never repeats a failed paid scan',async()=>{
+ const {file}=await failedPdfJob();
+ const saved=clone(h.job.state),revision=h.job.revision;
+ await assert.rejects(command('agent-retry-native'),/Native inventory unavailable/);
+ assert.equal(h.job.revision,revision);assert.deepEqual(h.job.state,saved);
+ h.dossierError.clear();
+ await command('agent-retry-native');
+ assert.equal(h.job.state.estimatingAgent.stage,'extract');
+ await untilReview();
+ const s=h.job.state;
+ assert.equal(s.pdfEvidence.document.sourceHash,file.hash);assert.equal(s.pdfEvidence.document.page,1);
+ assert.deepEqual(s.attempts,saved.attempts);assert.deepEqual(s.pageImages,saved.pageImages);
+ assert.equal(s.estimatingAgent.mode,'native');assert.equal(h.providerCalls,1);assert.equal(h.claims,1);
+ assert.equal(s.agentRoofReview,undefined);assert.equal(s.pdfEvidence.agentCalibration.status,'provisional');
+});
+
+test('whole-job preparation leaves a failed image route when inventory recovers, including with AI mode selected',async()=>{
+ for(const mode of ['native','agent']){
+  await failedPdfJob();h.dossierError.clear();
+  const attempts=clone(h.job.state.attempts);
+  await command('job-start',{mode,consent:mode==='agent'});await finishJob();
+  assert(h.workerRequests.some((r:Data)=>r.kind==='paths'&&r.page===1));
+  assert.deepEqual(h.job.state.attempts,attempts);assert.equal(h.providerCalls,1);assert.equal(h.claims,1);
+ }
+});
+
 test('a recovered PDF worker failure leaves an advisory after image fallback, while real calibration still blocks final review',async()=>{
  reset();ai();imageProvider();const file=await upload('pdf',sourceBytes);h.dossierError.add(file.hash);
  await command('job-start',{mode:'agent',consent:true});await command('job-next');h.dossierError.clear();
@@ -356,7 +602,13 @@ test('private provider continuations are removed from current and inactive files
  await command('file-select',{fileId:second.id});await command('agent-start',{mode:'native'});h.job.state.estimatingAgent.conversation={encrypted:'private-current-token'};
  h.job.state.jobSources.files.find((f:Data)=>f.id===second.id).workspace.estimatingAgent.conversation={encrypted:'private-nested-token'};
  const saved=JSON.stringify(h.job),getResult=await command('get'),listResult=await command('list');
- for(const result of [getResult,listResult]){const clean=ownerClientResult(result);assert(!JSON.stringify(clean).includes('private-'));assert(JSON.stringify(result).includes('private-'));}
+ assert(JSON.stringify(getResult).includes('private-'));
+ assert(!JSON.stringify(ownerClientResult(getResult)).includes('private-'));
+ assert(!JSON.stringify(listResult).includes('private-'));
+ assert.equal(listResult.jobs[0].state,undefined);
+ const listed=ownerClientResult(listResult).jobs[0];
+ assert.equal(listed.summary.sourceCount,2);
+ assert.equal(listed.state.jobSources,undefined);
  assert.equal(JSON.stringify(h.job),saved);const visible=ownerClientResult(getResult);assert.equal(visible.job.state.jobSources.files.length,2);assert.equal(visible.job.state.source.hash,second.hash);
 });
 

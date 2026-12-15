@@ -55,7 +55,10 @@ export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPr
  const resolvedPreviewBusy=usesShared?sharedPreview.busy&&!sharedPreview.url:previewBusy;
  const resolvedPreviewError=usesShared?sharedPreview.error:previewError;
  const retryPreview=()=>usesShared?sharedPreview.retry():setPreviewAttempt(n=>n+1);
- if(result.error)return <section className="qc-owner-card"><h3>Roof review</h3><p role="status" className="qc-owner-warning">{result.error}. Existing source and correction tools remain available.</p>{onEdit&&<QcButton disabled={busy} onClick={onEdit}>Open drawing tools</QcButton>}</section>;
+ const imageRoute=state.source?.kind==='image'||state.estimatingAgent?.extraction==='image';
+ if(result.error)return <section className="qc-owner-card"><h3>Roof review</h3><p role="status" className="qc-owner-warning">{result.error}. Existing source and correction tools remain available.</p>
+  {onOpenTakeoff?<QcButton disabled={busy} onClick={onOpenTakeoff}>Edit in Digital Takeoff →</QcButton>:
+   onEdit&&<QcButton disabled={busy} onClick={onEdit}>{imageRoute?'Edit scanned pitches':'Open drawing tools'}</QcButton>}</section>;
  if(!v)return null;
  const activeGroup=v.groups.find(g=>g.id===groupId)??v.groups.find(g=>g.document)??v.groups[0],visible=v.faces.filter(f=>!hidden.includes(f.id)),selectedFace=selected?.kind==='face'?v.faces.find(f=>f.id===selected.id):undefined,selectedEdge=selected?.kind==='edge'?v.edges.find(e=>e.id===selected.id):undefined;
  const selectedFaces=selectedFace?[selectedFace.id]:selectedEdge?.faces??[];
@@ -85,7 +88,7 @@ export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPr
    <div><h3 style={{margin:0}}>{mode==='3d'?'3D roof model':'Roof measurements & perimeter'}</h3><p style={{margin:'2px 0 0'}}>{v.faces.length} faces · {v.edges.length} edges{v.page?` · Page ${v.page}`:''} · {v.scaleStatus}</p></div>
    <div className="qc-owner-actions">
     {onOpenTakeoff?<QcButton size="sm" variant="primary" disabled={busy} onClick={onOpenTakeoff}>Edit in Digital Takeoff →</QcButton>:takeoffHref?<a href={takeoffHref} className="qc-button" data-qc-component="C02" data-qc-variant="primary" data-qc-size="sm">Edit in Digital Takeoff →</a>:null}
-    {onEdit&&<QcButton size="sm" variant="ghost" disabled={busy} onClick={onEdit}>Pitch / edge notes</QcButton>}
+    {onEdit&&<QcButton size="sm" variant="ghost" disabled={busy} onClick={onEdit}>{imageRoute?'Edit scanned pitches':'Pitch / edge notes'}</QcButton>}
    </div>
   </div>
   {mode!=='3d'&&perimeter&&<div className="qc-intel-perimeter-strip" aria-label="Perimeter and corner summary">
@@ -109,7 +112,7 @@ export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPr
   </div>}
   {(selectedFace||selectedEdge)&&<div className="qc-owner-card" aria-live="polite"><h4>Selected {selectedFace?.label??selectedEdge!.label}</h4>{selectedFace?<p>{fmt(selectedFace.projected,'m²')} projected · {fmt(selectedFace.gross,'m²')} gross sloping · {selectedFace.pitch===null?'Pitch not established':`${fmt(selectedFace.pitch,'°')} pitch`}. {built.has(selectedFace.id)?'Native candidate plane.':'3D placement requires evidence.'}</p>:<p>{selectedEdge!.kind} · {edgeDescription(selectedEdge!)}. Faces {selectedEdge!.faces.map(id=>v.faces.find(f=>f.id===id)?.label??id).join(', ')||'Not associated'}.</p>}
    {(selectedFace?.issues??selectedEdge?.issues??[]).map(issue=><p key={issue} className="qc-owner-warning">{issue}</p>)}
-   <div className="qc-owner-actions"><QcButton disabled={!selectedFaces.length} onClick={()=>setHidden(v.faces.filter(f=>!selectedFaces.includes(f.id)).map(f=>f.id))}>Isolate selected faces</QcButton><QcButton disabled={!selectedFaces.length} onClick={()=>setHidden(old=>[...new Set([...old,...selectedFaces])])}>Hide selected faces</QcButton>{onEdit&&<QcButton disabled={busy} onClick={onEdit}>Edit in drawing tools</QcButton>}</div>
+   <div className="qc-owner-actions"><QcButton disabled={!selectedFaces.length} onClick={()=>setHidden(v.faces.filter(f=>!selectedFaces.includes(f.id)).map(f=>f.id))}>Isolate selected faces</QcButton><QcButton disabled={!selectedFaces.length} onClick={()=>setHidden(old=>[...new Set([...old,...selectedFaces])])}>Hide selected faces</QcButton>{imageRoute&&onOpenTakeoff?<QcButton disabled={busy} onClick={onOpenTakeoff}>Edit in Digital Takeoff</QcButton>:onEdit&&<QcButton disabled={busy} onClick={onEdit}>{imageRoute?'Review scanned pitches':'Edit in drawing tools'}</QcButton>}</div>
    <details><summary>Source references</summary>{(selectedFace?.sourceRefs??selectedEdge?.sourceRefs??[]).map(ref=><p key={ref} style={{overflowWrap:'anywhere'}}>{ref}</p>)}</details>
   </div>}
   {hidden.length>0&&<p>{hidden.length} faces hidden for inspection. <QcButton onClick={()=>setHidden([])}>Show all faces</QcButton></p>}

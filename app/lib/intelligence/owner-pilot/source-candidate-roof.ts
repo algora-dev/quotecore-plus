@@ -1,6 +1,6 @@
 /** Server-side candidate views. Reuse canonical source projections; none of these
  * adapters create a review receipt, change the source kind or approve pricing. */
-import {canonicalRoof,type CanonicalRoof} from '../roofing/canonical-review';
+import {canonicalRoof,localImageProjection,type CanonicalRoof} from '../roofing/canonical-review';
 import {digest} from '../policy/approval';
 import {parseRescanPolicy,type RescanPolicy} from '../quantities/rescan-math';
 import {initialState,parseCalibration,type Calibration,type Plan,type Scan,type Source} from './core';
@@ -21,7 +21,7 @@ export function imageCandidateRoof(input:ImageCandidateInput):(CanonicalRoof&{ca
  if(!input.calibration||input.calibrationStatus==='missing')return null;
  const calibration=parseCalibration(input.calibration,input.plan),policy=parseRescanPolicy(input.policy);
  const state={...initialState('Retained image candidate',input.scope),policy,source:input.source,plan:input.plan,calibration,attempts:[{id:scan.requestId,started:scan.at,state:'completed' as const,scan}]};
- const roof=canonicalRoof(state,'scan');
+ const roof=localImageProjection(state);
  return {...roof,calibrationStatus:input.calibrationStatus,
   inputFingerprint:digest({projectionVersion:SOURCE_CANDIDATE_ADAPTER_VERSION,sourceFingerprint:roof.inputFingerprint,calibrationStatus:input.calibrationStatus,...(input.pitchCorrection?{pitchCorrection:input.pitchCorrection}:{})}),
   findings:[...roof.findings,...(input.pitchCorrection?['Owner-supplied pitch evidence is applied to this candidate; original image interpretation is retained.']:[]),...(input.calibrationStatus==='provisional'?['Provisional image working scale; confirm a known dimension before final review or native draft handoff.']:[])]};

@@ -12,8 +12,8 @@ import { SupplierConfigProvider } from '../supplierConfig';
 import { getSupplierDef, supplierExists } from '../supplierDefs';
 import { ToolShell } from '../ToolShell';
 
-export default function SupplierDemoPage({ params }: { params: Promise<{ supplierSlug: string }> | { supplierSlug: string } }) {
-  const { supplierSlug } = use(params as Promise<{ supplierSlug: string }>);
+export default function SupplierDemoPage({ params }: { params: Promise<{ supplierSlug: string }> }) {
+  const { supplierSlug } = use(params);
   if (!supplierExists(supplierSlug)) notFound();
   const def = getSupplierDef(supplierSlug);
   return (

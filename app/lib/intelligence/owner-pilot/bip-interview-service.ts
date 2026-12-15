@@ -8,6 +8,7 @@ import {
   captureInterviewDefaults,
 } from './bip-interview';
 import type { defaultsStatus, previewDefaults } from './company-defaults';
+import { approveQuantityColumn, reviewQuantityColumn, type QuantityPorts } from './bip-quantity-column';
 type Defaults = ReturnType<typeof defaultsStatus>;
 type Proposal = ReturnType<typeof previewDefaults>;
 export type InterviewPorts = {
@@ -17,6 +18,7 @@ export type InterviewPorts = {
   previewDefaults: (settings: unknown) => Promise<Proposal>;
   approveDefaults: (proposal: Proposal) => Promise<Defaults>;
   authorize: () => Promise<void>;
+  quantity?: QuantityPorts;
 };
 export async function executeInterview(
   company: string,
@@ -40,11 +42,16 @@ export async function executeInterview(
     'open BIP interview stage first',
   );
   let defaultsSnapshot = await ports.defaults();
-  const view = () => interviewView(row, company, user, defaultsSnapshot);
+  const view = async (profile: BipRow = row, defaults = defaultsSnapshot) => {
+    const interview = interviewView(profile, company, user, defaults);
+    const quantity = ports.quantity
+      ? reviewQuantityColumn(profile, company, user, await ports.quantity.rules()) : undefined;
+    await ports.authorize();
+    return { ...interview, quantity };
+  };
   if (body.action === 'read') {
     ensure(Object.keys(body).length === 1, 'interview read');
-    await ports.authorize();
-    return { interview: view() };
+    return { interview: await view() };
   }
   ensure(row.revision === body.revision, 'BIP changed; refresh interview');
   ensure(
@@ -55,6 +62,14 @@ export async function executeInterview(
     ),
     'BIP processing in progress',
   );
+  if (body.action === 'approve-quantity') {
+    ensure(ports.quantity && Object.keys(body).length === 4 && body.approved === true,
+      'explicit personal quantity preference approval');
+    const saved = await approveQuantityColumn(row, company, user, body.fingerprint, {
+      ...ports.quantity, read: ports.read, cas: ports.cas, authorize: ports.authorize,
+    });
+    return { interview: await view(saved) };
+  }
   if (body.action === 'change') {
     ensure(Object.keys(body).length === 3, 'interview change fields');
     const next = changeInterview(row, company, user, body.change, new Date().toISOString());
@@ -77,8 +92,7 @@ export async function executeInterview(
       'interview readback not verified',
     );
     const defaults = await ports.defaults();
-    await ports.authorize();
-    return { interview: interviewView(reread, company, user, defaults) };
+    return { interview: await view(reread, defaults) };
   }
   ensure(
     body.action === 'preview-defaults' || body.action === 'approve-defaults',
@@ -95,8 +109,7 @@ export async function executeInterview(
   const fingerprint = interviewDefaultFingerprint(row, company, user, proposal.fingerprint);
   if (body.action === 'preview-defaults') {
     ensure(Object.keys(body).length === 3, 'defaults preview fields');
-    await ports.authorize();
-    return { interview: view(), proposal: { settings: proposal.settings, fingerprint } };
+    return { interview: await view(), proposal: { settings: proposal.settings, fingerprint } };
   }
   ensure(
     Object.keys(body).length === 5 && body.approved === true && body.fingerprint === fingerprint,
@@ -143,6 +156,5 @@ export async function executeInterview(
     saved && saved.id === id && saved.revision >= captured.revision,
     'interview approval readback not verified',
   );
-  await ports.authorize();
-  return { interview: interviewView(saved, company, user, defaultsSnapshot) };
+  return { interview: await view(saved) };
 }

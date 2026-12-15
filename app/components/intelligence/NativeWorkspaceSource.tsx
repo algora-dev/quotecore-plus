@@ -2,12 +2,13 @@ import {createSupabaseServerClient} from '@/app/lib/supabase/server';
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {parseNativeWorkspaceContext} from '@/app/lib/intelligence/owner-pilot/native-workspace';
 import {QcLinkButton} from '../ui/v2/QcButton';
+import {UnassignedMeasurements} from './UnassignedMeasurements';
 
 /** The source findings stay beside the existing native editors. This is an
  * internal review aid; it never appears in the customer PDF or public link. */
 export async function NativeWorkspaceSource({quoteId,companyId,workspaceSlug}:{quoteId:string;companyId:string;workspaceSlug:string}){
  const client=await createSupabaseServerClient() as unknown as SupabaseClient;
- const link=await client.from('intelligence_native_workspaces').select('job_id,context').eq('quote_id',quoteId).eq('company_id',companyId).maybeSingle();
+ const link=await client.from('intelligence_native_workspaces').select('job_id,context,profile:preference_snapshot->profile->>profileFamily,applied:preference_snapshot->linePriceRule->>profileFamily').eq('quote_id',quoteId).eq('company_id',companyId).maybeSingle();
  // Existing native quotes have no linkage; old databases keep their normal UI.
  if(link.error||!link.data)return null;
  let source;try{source=parseNativeWorkspaceContext(link.data.context);}catch{return null;}
@@ -18,5 +19,10 @@ export async function NativeWorkspaceSource({quoteId,companyId,workspaceSlug}:{q
   {count>0&&<details className="mt-3"><summary>Show remaining findings</summary><ul className="mt-2 list-disc space-y-2 pl-5">{source.findings.map(f=><li key={f.id}><strong>{f.title}</strong> — {f.found}{f.how.length>0&&<p>{f.how.join(' ')}</p>}</li>)}{source.preferenceIssues.map((issue,i)=><li key={`preference-${i}`}>{issue}</li>)}</ul></details>}
   {(source.totalFindings??0)>source.findings.length&&<p className="mt-2">Showing the first {source.findings.length} findings. Open the source review for the complete list and full instructions.</p>}
   <p className="mt-2 text-xs text-slate-600">This is the source review saved when you last continued from Intelligence. Your edits in this workspace remain under your control.</p>
+  {link.data.profile&&<p className="mt-2 text-xs text-slate-600">
+   {link.data.applied===link.data.profile&&<>Your personal preference for {String(link.data.profile).replace('-',' ')} roofs hid line prices at creation. </>}
+   After saving the customer quote, open the source review and choose <strong>Review saved quote changes</strong> to compare line prices.
+  </p>}
+  <UnassignedMeasurements key={quoteId} quoteId={quoteId} jobId={source.jobId} sources={source.sources}/>
  </aside>;
 }

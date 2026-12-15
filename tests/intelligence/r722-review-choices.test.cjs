@@ -119,3 +119,81 @@ test('resumed owner scope refresh in agent mode completes natively despite avail
  const fresh=serverFixture(clone(costed));let network=0,claims=0;fresh.access.db.rpc=async()=>{claims++;throw Error('Unexpected provider allowance claim');};const priorFetch=global.fetch;global.fetch=async()=>{network++;throw Error('Unexpected worker/provider request');};
  try{const result=await execute(fresh.access,'isolated.invalid',{action:'agent-next',id:jobId,revision:costed.estimatingAgent.revision});assert.equal(result.job.state.estimatingAgent.stage,'review');assert.equal(result.job.state.estimatingAgent.mode,'agent');assert.equal(result.job.state.estimatingAgent.reviewRefresh,undefined);assert.equal(result.job.state.estimatingAgent.receipts.length,0);assert(result.job.state.estimatingAgent.prepared.held.some(h=>h.requirement==='outlets'));assert.equal(network,0);assert.equal(claims,0);assert.equal(fresh.writes(),1);}finally{global.fetch=priorFetch;}
 });
+
+test('mixed advisory dismissal and scope exclusions are a single CAS, with evidence and source geometry retained', async()=>{
+ const s=fixture();
+ s.scope=scopeText(['covering','flashings','insulation'],'');
+ s.estimatingAgent.issues=[{code:'page-coverage',message:'Check retained detail drawings.'}];
+ s.estimatingAgent.prepared=prepareProposalCosts(company,actor,{id:jobId,revision:4,state:s},library());
+ const p=packet(s),advisory=p.tasks.find(t=>t.id.startsWith('issue:page-coverage:'));
+ const absent=p.tasks.find(t=>t.id.startsWith('quantity:')&&t.priority==='review'&&t.actions.some(a=>a.kind==='ignore_scope'));
+ assert(absent);
+ const items=[{taskId:advisory.id,actionId:'ignore_check'},{taskId:'quantity:insulation',actionId:'ignore_scope'},{taskId:absent.id,actionId:'ignore_scope'}];
+ const command={action:'review-action-batch',id:jobId,revision:4,packetFingerprint:p.fingerprint,items};
+ const h=serverFixture(s);
+ await assert.rejects(execute(h.access,'isolated.invalid',{...command,items:[items[0],items[0]]}));
+ await assert.rejects(execute(h.access,'isolated.invalid',{...command,items:[items[1],{taskId:advisory.id,actionId:'inspect_plan'}]}));
+ assert.equal(h.writes(),0);
+ const result=await execute(h.access,'isolated.invalid',command);
+ assert.equal(h.writes(),1);
+ assert.equal(result.reviewReprice,true);
+ const saved=result.job.state;
+ assert.equal(saved.roofScopeHistory.length,2);
+ assert.equal(saved.reviewTaskResolutions[0].taskId,advisory.id);
+ assert.deepEqual(saved.structured,s.structured);
+ assert(!saved.roofCostReview);
+ const reopened=packet(reprice(saved,saved.roofScopeHistory));
+ assert.equal(reopened.tasks.find(t=>t.id===advisory.id).status,'resolved');
+});
+
+test('an unassigned or non-sheet job rejects a forged default preview and saves no settings',async()=>{
+ const s=fixture(),h=serverFixture(s);
+ assert.equal(s.estimatingAgent.prepared.sheetComponent,undefined);
+ for(const action of ['agent-material-preview','agent-material-settings']){
+  await assert.rejects(execute(h.access,'isolated.invalid',{action,id:jobId,revision:4,componentId:'default-longrun-preview',componentRevision:'preview-v1'}),/choose a current long-run covering/);
+ }
+ assert.equal(h.writes(),0);
+});
+
+test('zero labour is held for a current owner decision, never inferred from a component or automated selection',()=>{
+ const s=fixture(),lib=library(),{digest}=require('../../app/lib/intelligence/policy/approval.ts');
+ lib.rows[0].default_labour_rate=0;
+ const calculate=()=>prepareProposalCosts(company,actor,{id:jobId,revision:4,state:s},lib);
+ const line=()=>calculate().estimate?.lines.find(l=>l.requirement==='covering');
+ assert(!line());
+ assert(calculate().held.some(h=>h.requirement==='covering'&&/labour/.test(h.reason)));
+ const selection={requirement:'covering',libraryId:lib.rows[0].id,libraryRevision:digest(lib.rows[0]),reason:'Owner chose this product',origin:'owner'};
+ s.estimatingAgent.componentSelections=[selection];
+ assert(!line());
+ selection.confirmedNoLabour=true;
+ assert.equal(line().labourCost,0);
+ selection.origin='agent';
+ assert(!line());
+});
+
+test('an incompatible covering requires explicit profile-specific owner confirmation and stays out of stock planning',()=>{
+ const {ownerCalibration}=require('../../app/lib/intelligence/owner-pilot/estimating-agent.ts');
+ const {digest}=require('../../app/lib/intelligence/policy/approval.ts');
+ const document={schemaVersion:1,sourceHash:hash,page:1,width:300,height:300,paths:[],candidateCount:0,omitted:{},engine:'Synthetic retained PDF',truncated:false,roofProposal:{reviewRequired:true,outline:[[0,0],[100,0],[100,100],[0,100]],outlineRefs:['a','b'],lines:[{a:[50,0],b:[50,100],refs:['ridge'],connected:true,preferred:true}],faces:[[[0,0],[50,0],[50,100],[0,100]],[[50,0],[100,0],[100,100],[50,100]]],fallEvidence:[{face:0,pitch:25,downhill:180,shaftRef:'a',headRef:'b',labelPoint:[20,20]},{face:1,pitch:25,downhill:0,shaftRef:'c',headRef:'d',labelPoint:[80,20]}]}};
+ const s=fixture();
+ s.source={name:'drawing.pdf',hash,bytes:1};
+ s.structured=undefined;
+ s.pdfNativePage=1;
+ s.pdfEvidence={document,agentCalibration:ownerCalibration(document,{sourceHash:hash,page:1,method:'owner-scale',denominator:100,confirmed:true})};
+ s.dossier={schemaVersion:1,sourceHash:hash,engine:'Synthetic native dossier',pageCount:1,truncated:false,pages:[{page:1,width:300,height:300,status:'text',roles:['roof-plan'],hits:[{kind:'covering',line:1,excerpt:'Trapezoidal roof covering',degrees:[]}]}]};
+ s.estimatingAgent={...s.estimatingAgent,extraction:'native',page:1,tried:[1]};
+ const lib=library();
+ Object.assign(lib.rows[0],{name:'Corrugated roof covering',sold_by:'lineal',cover_width_mm:760});
+ const calculate=()=>prepareProposalCosts(company,actor,{id:jobId,revision:4,state:s},lib);
+ const line=()=>calculate().estimate?.lines.find(l=>l.requirement==='covering');
+ assert(!line());
+ assert(calculate().held.some(h=>h.requirement==='covering'&&/substitution/.test(h.reason)));
+ const selection={requirement:'covering',libraryId:lib.rows[0].id,libraryRevision:digest(lib.rows[0]),reason:'Owner chose this product',origin:'owner'};
+ s.estimatingAgent.componentSelections=[selection];
+ assert(!line());
+ selection.substitutedProfile='trapezoidal';
+ assert.equal(line().name,lib.rows[0].name);
+ assert.equal(calculate().sheetComponent,undefined);
+ s.dossier.pages[0].hits.push({kind:'covering',line:2,excerpt:'Shingles',degrees:[]});
+ assert(!line());
+});

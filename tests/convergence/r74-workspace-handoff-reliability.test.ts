@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {initialState,type State} from '../../app/lib/intelligence/owner-pilot/core';
 import {nativeWorkspaceContext,parseNativeWorkspaceContext,workspaceResult} from '../../app/lib/intelligence/owner-pilot/native-workspace';
 import {
  buildReconciledUnpricedPlans,
  classifyLinkedWorkspaceState,
- commitUploadedPlanImage,
  deleteIntelligenceJobSafely,
- prepareDraftForPricedHandoff,
+ existingVerifiedPlan,
  resolveSelectedPlanSelection,
  retainWorkspaceDrawings,
  syncUnpricedMeasuredComponentsWithPorts,
@@ -27,8 +26,11 @@ const companyId='10000000-0000-4000-8000-000000000001';
 const userId='20000000-0000-4000-8000-000000000001';
 const jobId='30000000-0000-4000-8000-000000000001';
 const quoteId='40000000-0000-4000-8000-000000000001';
-const sourceHash='a'.repeat(64);
-const imageHash='b'.repeat(64);
+const fileHash=(value:Buffer)=>createHash('sha256').update(value).digest('hex');
+const pdfBytes=Buffer.from('%PDF-1.7 test roof plan');
+const pngBytes=Buffer.from('fake-png-bytes-page-14');
+const sourceHash=fileHash(pdfBytes);
+const imageHash=fileHash(pngBytes);
 const inputFingerprint='c'.repeat(64);
 
 function makeMemoryStorageHarness(options?:{
@@ -47,6 +49,7 @@ function makeMemoryStorageHarness(options?:{
 
  const ports:QuoteFileRetentionPorts={
   async uploadObject(storagePath,bytes,contentType){
+   if(objects.has(storagePath))return {error:'Object already exists'};
    objects.set(storagePath,{bytes:Buffer.from(bytes),mime:contentType});
    return {error:null};
   },
@@ -98,7 +101,7 @@ function makeMemoryStorageHarness(options?:{
   async verifyStorageObject(storagePath){
    const obj=objects.get(storagePath);
    if(!obj)return {exists:false};
-   return {exists:true,size:obj.bytes.length,mime:obj.mime};
+   return {exists:true,size:obj.bytes.length,mime:obj.mime,hash:fileHash(obj.bytes)};
   },
   async removeStorageObject(storagePath){
    objects.delete(storagePath);
@@ -131,6 +134,7 @@ function makeMemoryComponentStore(initialComponents:QuoteComponentSnapshot[]=[],
    return entries.filter(e=>e.quote_component_id===cid).sort((a,b)=>a.sort_order-b.sort_order).map(e=>({...e}));
   },
   async insertComponent(row){
+   if(components.some(c=>c.id===row.id))return {error:'Duplicate component key'};
    components.push({...row,measurement_import_line_id:null});
    return {error:null};
   },
@@ -139,6 +143,7 @@ function makeMemoryComponentStore(initialComponents:QuoteComponentSnapshot[]=[],
    if(failBatchCallNumber!==null&&batchCallCount===failBatchCallNumber){
     return {error:'Simulated transient DB timeout on entry batch'};
    }
+   if(rows.some(row=>entries.some(e=>e.id===row.id)))return {error:'Duplicate entry key'};
    for(const r of rows){
     entries.push({
      id:r.id,
@@ -196,130 +201,25 @@ function makeRoofWithManyGutterEdges(edgeCount:number):CanonicalRoof{
 }
 
 // ============================================================================
-// Scenario 1: Open Digital Takeoff first on a fully priced job, then complete
-// the transfer — priced lines arrive once with intact rates, and legacy drafts
-// with untouched placeholders recover cleanly without overwriting user edits.
-// ============================================================================
-
-test('Scenario 1: Takeoff-first leaves draft clean for priced completion, recovers untouched legacy placeholders, and protects user edits',async()=>{
- // 1a. Opening Digital Takeoff before transfer inserts zero components -> Finish Transfer stays enabled.
- const afterTakeoffOpen=classifyLinkedWorkspaceState([],new Set());
- assert.equal(afterTakeoffOpen.componentCount,0);
- assert.equal(afterTakeoffOpen.pricedTransferComplete,false);
- assert.equal(afterTakeoffOpen.userEditedComponentCount,0);
-
- // Prepare draft on an empty Takeoff-first quote succeeds immediately.
- const emptyStatus=await prepareDraftForPricedHandoff(quoteId,{
-  readComponents:async()=>[],
-  readEntriesForComponents:async()=>[],
-  countRoofAreas:async()=>0,
-  hasImportedLines:async()=>false,
-  deleteUnpricedPlaceholderComponents:async()=>{throw Error('should not delete');},
- });
- assert.equal(emptyStatus,'ready');
-
- // Simulate priced lines arriving once with intact material & labour rates.
- const importLineId=randomUUID();
- const pricedComponentId=randomUUID();
- const pricedComponents:QuoteComponentSnapshot[]=[
-  {
-   id:pricedComponentId,
-   quote_id:quoteId,
-   component_library_id:randomUUID(),
-   name:'Colorsteel 5 Rib .40',
-   material_rate:38.5,
-   labour_rate:24.0,
-   final_quantity:130.5,
-   is_customer_visible:true,
-   measurement_import_line_id:importLineId,
-   calc_audit:{sourceMeasurementVersion:1},
-  },
- ];
- const afterPricedTransfer=classifyLinkedWorkspaceState(pricedComponents,new Set([pricedComponentId]));
- assert.equal(afterPricedTransfer.pricedTransferComplete,true);
- assert.equal(afterPricedTransfer.importedLineCount,1);
- assert.equal(afterPricedTransfer.componentCount,1);
- assert.equal(pricedComponents[0].material_rate,38.5);
- assert.equal(pricedComponents[0].labour_rate,24.0);
-
- // Re-running prepareDraftForPricedHandoff on an already-imported draft is an idempotent no-op.
- const replayStatus=await prepareDraftForPricedHandoff(quoteId,{
-  readComponents:async()=>pricedComponents,
-  readEntriesForComponents:async()=>[],
-  countRoofAreas:async()=>0,
-  hasImportedLines:async()=>true,
-  deleteUnpricedPlaceholderComponents:async()=>{throw Error('must not delete imported components');},
- });
- assert.equal(replayStatus,'already-imported');
-
- // 1b. Legacy draft created by old Takeoff-first behavior (only untouched $0 placeholders).
- const legacyCompId=randomUUID();
- const legacyPlaceholder:QuoteComponentSnapshot={
-  id:legacyCompId,
-  quote_id:quoteId,
-  component_library_id:null,
-  name:'Roof covering (Needs pricing)',
-  material_rate:0,
-  labour_rate:0,
-  final_quantity:130.5,
-  is_customer_visible:false,
-  measurement_import_line_id:null,
-  calc_audit:{intelligenceUnpriced:true,requirement:'covering',expectedTotal:130.5},
+// Scenario 1. A receipt must match every imported component. Existing native
+// edits and legacy placeholders always require manual review.
+test('Takeoff-first, partial imports and legacy placeholders preserve manual work',()=>{
+ const empty=classifyLinkedWorkspaceState([],new Set(),0);
+ assert.equal(empty.pricedTransferComplete,false);
+ const priced:QuoteComponentSnapshot={
+  id:randomUUID(),quote_id:quoteId,component_library_id:randomUUID(),name:'Roof covering',
+  material_rate:38.5,labour_rate:24,final_quantity:130.5,is_customer_visible:true,
+  measurement_import_line_id:randomUUID(),calc_audit:{sourceMeasurementVersion:1},
  };
- const legacyEntry:QuoteComponentEntrySnapshot={
-  id:randomUUID(),
-  quote_component_id:legacyCompId,
-  raw_value:130.5,
-  value_after_waste:130.5,
-  sort_order:0,
-  entry_inputs:{intelligenceUnpriced:true,note:'f-1'},
- };
- const legacyClass=classifyLinkedWorkspaceState([legacyPlaceholder],new Set());
- assert.equal(legacyClass.pricedTransferComplete,false);
- assert.equal(legacyClass.unpricedPlaceholderCount,1);
- assert.equal(legacyClass.userEditedComponentCount,0);
-
- const deletedIds:string[]=[];
- const clearedStatus=await prepareDraftForPricedHandoff(quoteId,{
-  readComponents:async()=>[legacyPlaceholder],
-  readEntriesForComponents:async()=>[legacyEntry],
-  countRoofAreas:async()=>0,
-  hasImportedLines:async()=>false,
-  deleteUnpricedPlaceholderComponents:async(_qid,ids)=>{deletedIds.push(...ids);return {error:null};},
- });
- assert.equal(clearedStatus,'cleared-legacy-placeholders');
- assert.deepEqual(deletedIds,[legacyCompId]);
-
- // 1c. Draft where the user edited a placeholder (gave it a rate or renamed it) must NEVER be overwritten!
- const userEditedPlaceholder:QuoteComponentSnapshot={
-  ...legacyPlaceholder,
-  material_rate:42.0,
- };
- const editedClass=classifyLinkedWorkspaceState([userEditedPlaceholder],new Set());
- assert.equal(editedClass.pricedTransferComplete,false);
- assert.equal(editedClass.userEditedComponentCount,1);
- await assert.rejects(
-  ()=>prepareDraftForPricedHandoff(quoteId,{
-   readComponents:async()=>[userEditedPlaceholder],
-   readEntriesForComponents:async()=>[legacyEntry],
-   countRoofAreas:async()=>0,
-   hasImportedLines:async()=>false,
-   deleteUnpricedPlaceholderComponents:async()=>{throw Error('must not delete user-edited component');},
-  }),
-  /already contains edited components/i,
- );
-
- // 1d. Draft where the user drew a roof area in Digital Takeoff must NEVER be overwritten!
- await assert.rejects(
-  ()=>prepareDraftForPricedHandoff(quoteId,{
-   readComponents:async()=>[],
-   readEntriesForComponents:async()=>[],
-   countRoofAreas:async()=>1,
-   hasImportedLines:async()=>false,
-   deleteUnpricedPlaceholderComponents:async()=>{throw Error('must not delete');},
-  }),
-  /Digital Takeoff roof areas/i,
- );
+ const ids=new Set([priced.id]);
+ assert.equal(classifyLinkedWorkspaceState([priced],ids,1).pricedTransferComplete,true);
+ assert.equal(classifyLinkedWorkspaceState([priced],ids,2).pricedTransferComplete,false);
+ assert.equal(classifyLinkedWorkspaceState([priced],new Set(),1).pricedTransferComplete,false);
+ const edited={...priced,id:randomUUID(),measurement_import_line_id:null,component_library_id:null,
+  name:'Edited quantity (Needs pricing)',final_quantity:87,material_rate:0,labour_rate:0,
+  is_customer_visible:false,calc_audit:{intelligenceUnpriced:true,requirement:'covering'}};
+ assert.equal(classifyLinkedWorkspaceState([edited],new Set(),0).userEditedComponentCount,1);
+ assert.equal(edited.final_quantity,87);
 });
 
 // ============================================================================
@@ -330,8 +230,6 @@ test('Scenario 1: Takeoff-first leaves draft clean for priced completion, recove
 
 test('Scenario 2: Drawing copy failure uses finaliser, is retryable, and protects linked deletion from removing sole drawing',async()=>{
  const harness=makeMemoryStorageHarness({failFinalise:true,customBillingEnforceFinalise:true});
- const pdfBytes=Buffer.from('%PDF-1.7 test roof plan');
- const pngBytes=Buffer.from('fake-png-bytes-page-14');
 
  // Attempt 1: finaliseUpload fails (e.g. custom billing hold failure).
  const failed=await retainWorkspaceDrawings({
@@ -347,24 +245,15 @@ test('Scenario 2: Drawing copy failure uses finaliser, is retryable, and protect
  assert.equal(harness.quoteFiles.length,0);
  assert.ok(harness.getStats().finaliseCalls>=1);
 
- // Linked job deletion MUST be blocked while quote has no verified copy, and storage MUST NOT be touched!
+ const deletion={jobId,companyId,userId,revision:2};
  let storageRemoved=false;
- let unlinkCalled=false;
- await assert.rejects(
-  ()=>deleteIntelligenceJobSafely(
-   {jobId,companyId,userId,hasSourceDrawing:true},
-   {
-    findLinkedWorkspace:async()=>({quoteId}),
-    verifyDrawingRetention:async qid=>verifyQuoteDrawingRetention({companyId,quoteId:qid,sourceKind:'pdf',sourceHash,selectedPage:14},harness.ports),
-    unlinkWorkspace:async()=>{unlinkCalled=true;return {error:null};},
-    deleteJobRow:async()=>({error:null}),
-    removeIntelligenceStorage:async()=>{storageRemoved=true;},
-   },
-  ),
-  /drawing copy in its linked Job Space is missing or unverified/i,
- );
- assert.equal(storageRemoved,false,'Intelligence storage must remain intact when linked quote lacks verified drawing');
- assert.equal(unlinkCalled,false,'Must not attempt unlink when drawing retention is unverified');
+ const ports={
+  findLinkedWorkspace:async()=>({quoteId}),
+  deleteJobRow:async()=>{throw Error('linked job must remain intact');},
+  removeIntelligenceStorage:async()=>{storageRemoved=true;},
+ };
+ await assert.rejects(()=>deleteIntelligenceJobSafely(deletion,ports),/Archive/);
+ assert.equal(storageRemoved,false);
 
  // Also verify metadata insert failure cleans up orphan storage object.
  harness.setFailFinalise(false);
@@ -392,35 +281,13 @@ test('Scenario 2: Drawing copy failure uses finaliser, is retryable, and protect
  assert.equal(retried.planImage.status,'verified');
  assert.equal(harness.quoteFiles.length,2);
 
- // Even when drawing copy IS verified, if DB unlink fails (e.g. missing DELETE grant on intelligence_native_workspaces),
- // deletion must fail cleanly BEFORE wiping Intelligence storage!
- storageRemoved=false;
- await assert.rejects(
-  ()=>deleteIntelligenceJobSafely(
-   {jobId,companyId,userId,hasSourceDrawing:true},
-   {
-    findLinkedWorkspace:async()=>({quoteId}),
-    verifyDrawingRetention:async qid=>verifyQuoteDrawingRetention({companyId,quoteId:qid,sourceKind:'pdf',sourceHash,selectedPage:14},harness.ports),
-    unlinkWorkspace:async()=>({error:'permission denied for table intelligence_native_workspaces'}),
-    deleteJobRow:async()=>({error:null}),
-    removeIntelligenceStorage:async()=>{storageRemoved=true;},
-   },
-  ),
-  /workspace-unlink database migration/i,
- );
- assert.equal(storageRemoved,false,'Must never delete storage if DB unlink fails');
-
- // Once unlink + job delete succeed, storage cleanup runs.
- const deleted=await deleteIntelligenceJobSafely(
-  {jobId,companyId,userId,hasSourceDrawing:true},
-  {
-   findLinkedWorkspace:async()=>({quoteId}),
-   verifyDrawingRetention:async qid=>verifyQuoteDrawingRetention({companyId,quoteId:qid,sourceKind:'pdf',sourceHash,selectedPage:14},harness.ports),
-   unlinkWorkspace:async()=>({error:null}),
-   deleteJobRow:async()=>({error:null}),
-   removeIntelligenceStorage:async()=>{storageRemoved=true;},
-  },
- );
+ // Linked jobs are always retained until atomic unlink is approved.
+ await assert.rejects(()=>deleteIntelligenceJobSafely(deletion,ports),/Archive/);
+ await assert.rejects(()=>deleteIntelligenceJobSafely(deletion,{...ports,findLinkedWorkspace:async()=>({quoteId:null})}),/Archive/);
+ const unlinked={...ports,findLinkedWorkspace:async()=>null,deleteJobRow:async()=>({deleted:false})};
+ await assert.rejects(()=>deleteIntelligenceJobSafely(deletion,unlinked),/changed/);
+ assert.equal(storageRemoved,false);
+ const deleted=await deleteIntelligenceJobSafely(deletion,{...unlinked,deleteJobRow:async()=>({deleted:true})});
  assert.equal(deleted.deletedJobId,jobId);
  assert.equal(storageRemoved,true);
 });
@@ -469,7 +336,7 @@ test('Scenario 3: Selected PDF page is retained as PNG for Takeoff canvas with p
  assert.deepEqual(parseNativeWorkspaceContext(ctx).planSelection,selection);
 
  const harness=makeMemoryStorageHarness({customBillingEnforceFinalise:true});
- const pdfBytes=Buffer.from('%PDF-1.7 multi-page plan set');
+
 
  // Step 1: Server retains original PDF as 'supporting' and reports planImage needs browser render.
  const step1=await retainWorkspaceDrawings({
@@ -489,23 +356,15 @@ test('Scenario 3: Selected PDF page is retained as PNG for Takeoff canvas with p
  assert.equal(harness.quoteFiles[0].mime_type,'application/pdf');
  assert.match(harness.quoteFiles[0].description??'',/selected page 14/);
 
- // Step 2: Client renders page 14 PNG (2400x1695), uploads via signed URL, and commits through finaliser.
- const renderedPngPath=`${companyId}/${quoteId}/rendered-page-14.png`;
- const renderedPngBytes=Buffer.from('PNG-page-14-rendered-canvas');
- await harness.ports.uploadObject(renderedPngPath,renderedPngBytes,'image/png');
- const committed=await commitUploadedPlanImage({
-  companyId,userId,quoteId,
-  storagePath:renderedPngPath,
-  fileName:'Lot7-BC-Plans-page-14.png',
-  bytes:renderedPngBytes,
-  width:2400,
-  height:1695,
-  planSelection:{...selection,imageHash,coordinateBasis:{...selection.coordinateBasis!,renderWidth:2400,renderHeight:1695}},
+ // The verified browser rendering is retained through the same server path.
+ const renderedPngBytes=pngBytes;
+ const committed=await retainWorkspaceDrawings({
+  companyId,userId,quoteId,planSelection:{...selection,imageHash},
+  planImage:{name:'roof-page-14.png',bytes:renderedPngBytes,hash:imageHash,page:14,width:2400,height:1695},
  },harness.ports);
-
  assert.equal(committed.status,'verified');
- assert.equal(committed.width,2400);
- assert.equal(committed.height,1695);
+ assert.equal(committed.planImage.width,2400);
+ assert.equal(committed.planImage.height,1695);
 
  // Verify Takeoff's exact query: earliest file_type='plan' is the PNG, while original PDF stays available as 'supporting'.
  const planRows=harness.quoteFiles.filter(f=>f.file_type==='plan');
@@ -641,8 +500,108 @@ test('Scenario 4: >200 unpriced entries (260) reconcile exactly to total and res
   roof,
   pricedRequirements:pricedReqs,
  },store.ports);
- assert.equal(attempt4.failed.length,0);
+ assert.equal(attempt4.failed.length,1);
  assert.equal(attempt4.skippedUserEdited,1);
  assert.equal(store.components[0].name,'Custom Quad Spouting');
  assert.equal(store.components[0].material_rate,18.5);
+});
+
+test('Unrelated drawings and earlier pages cannot satisfy a retention check',async()=>{
+ const h=makeMemoryStorageHarness();
+ const identity={companyId,quoteId,sourceKind:'pdf' as const,sourceHash,selectedPage:14};
+ const manualPath=`${companyId}/${quoteId}/manual-plan.pdf`;
+ h.objects.set(manualPath,{mime:'application/pdf',bytes:pdfBytes});
+ h.quoteFiles.push({
+  id:randomUUID(),quote_id:quoteId,company_id:companyId,file_type:'plan',
+  file_name:'manual-plan.pdf',file_size:pdfBytes.length,mime_type:'application/pdf',storage_path:manualPath,
+ });
+ const manual=await verifyQuoteDrawingRetention(identity,h.ports);
+ assert.equal(manual.sourcePdf.status,'failed');
+ const first=await retainWorkspaceDrawings({
+  companyId,userId,quoteId,planSelection:{sourceKind:'pdf',sourceHash,page:1},
+  sourcePdf:{name:'roof.pdf',bytes:pdfBytes,hash:sourceHash},
+  planImage:{name:'page1.png',bytes:pngBytes,hash:imageHash,page:1},
+ },h.ports);
+ assert.equal(first.status,'verified');
+ assert.equal(h.quoteFiles[0].file_type,'plan');
+ assert.equal(h.quoteFiles[0].description,undefined);
+ const next=await verifyQuoteDrawingRetention(identity,h.ports);
+ assert.equal(next.status,'needs-plan-image');
+ assert.equal(next.planImage.fileId,undefined);
+ const different=await verifyQuoteDrawingRetention({...identity,sourceHash:'d'.repeat(64)},h.ports);
+ assert.equal(different.sourcePdf.status,'failed');
+ const object=h.objects.get(first.sourcePdf.storagePath!)!;
+ object.bytes=Buffer.alloc(object.bytes.length);
+ assert.equal((await verifyQuoteDrawingRetention({...identity,selectedPage:1},h.ports)).sourcePdf.status,'failed');
+});
+
+test('Upload preflight skips the source PDF unless the selected image was already retained',async()=>{
+ const h=makeMemoryStorageHarness();
+ const identity={companyId,quoteId,sourceKind:'pdf' as const,sourceHash,selectedPage:14};
+ const planSelection={sourceKind:'pdf' as const,sourceHash,page:14};
+ const original=await retainWorkspaceDrawings({
+  companyId,userId,quoteId,planSelection,sourcePdf:{name:'roof.pdf',bytes:pdfBytes,hash:sourceHash},
+ },h.ports);
+ const downloads:string[]=[];
+ const ports={...h.ports,verifyStorageObject:async (path:string)=>{
+  downloads.push(path);
+  return h.ports.verifyStorageObject(path);
+ }};
+ assert.equal(await existingVerifiedPlan(identity,ports),undefined);
+ assert.deepEqual(downloads,[]);
+ const rendered=await retainWorkspaceDrawings({
+  companyId,userId,quoteId,planSelection,planImage:{name:'p14.png',bytes:pngBytes,hash:imageHash,page:14},
+ },h.ports);
+ const retained=await existingVerifiedPlan(identity,ports);
+ assert.equal(retained?.status,'verified');
+ assert.equal(retained?.planImage.fileId,rendered.planImage.fileId);
+ assert.deepEqual(downloads,[rendered.planImage.storagePath,original.sourcePdf.storagePath]);
+});
+
+test('Concurrent retries converge on one component and one entry per physical measurement',async()=>{
+ const store=makeMemoryComponentStore();
+ const job={id:jobId,revision:2,state:initialState('Gutter','Gutter')};
+ const input={quoteId,job,roof:makeRoofWithManyGutterEdges(2),pricedRequirements:new Set(['covering','underlay','fascia','labour','fixings'])};
+ const results=await Promise.all([1,2].map(()=>syncUnpricedMeasuredComponentsWithPorts(input,store.ports)));
+ assert.deepEqual(results.map(result=>result.verified),[1,1]);
+ assert.equal(store.components.length,1);
+ assert.equal(store.entries.length,2);
+ assert.equal(new Set(store.entries.map(e=>e.id)).size,2);
+});
+
+test('A manually removed entry is never silently reinserted by a retry',async()=>{
+ const store=makeMemoryComponentStore();
+ const job={id:jobId,revision:2,state:initialState('Gutter','Gutter')};
+ const input={quoteId,job,roof:makeRoofWithManyGutterEdges(201),pricedRequirements:new Set(['covering','underlay','fascia','labour','fixings'])};
+ assert.equal((await syncUnpricedMeasuredComponentsWithPorts(input,store.ports)).verified,1);
+ store.entries.splice(4,1);
+ const saved=store.entries.map(entry=>entry.id);
+ for(const verifyOnly of [true,false]){
+  const result=await syncUnpricedMeasuredComponentsWithPorts(input,store.ports,verifyOnly);
+  assert.equal(result.verified,0);
+  assert.equal(result.skippedUserEdited,1);
+  assert.deepEqual(store.entries.map(entry=>entry.id),saved);
+ }
+});
+
+test('A changed source, revision or parent total cannot complete an earlier partial snapshot',async()=>{
+ const store=makeMemoryComponentStore();
+ const job={id:jobId,revision:2,state:initialState('Gutter','Gutter')};
+ const input={quoteId,job,roof:makeRoofWithManyGutterEdges(260),pricedRequirements:new Set(['covering','underlay','fascia','labour','fixings'])};
+ store.setFailBatchCallNumber(2);
+ assert.equal((await syncUnpricedMeasuredComponentsWithPorts(input,store.ports)).failed.length,1);
+ store.setFailBatchCallNumber(null);
+ const pending=await syncUnpricedMeasuredComponentsWithPorts(input,store.ports,true);
+ assert.equal(pending.failed.length,1);
+ assert.equal(store.entries.length,200);
+ const revised=await syncUnpricedMeasuredComponentsWithPorts({...input,job:{...job,revision:3}},store.ports);
+ assert.equal(revised.verified,0);
+ const changed=await syncUnpricedMeasuredComponentsWithPorts({...input,roof:{...input.roof,inputFingerprint:'d'.repeat(64)}},store.ports);
+ assert.equal(changed.failed.length,1);
+ assert.equal(store.entries.length,200);
+ store.components[0].final_quantity=87;
+ const tampered=await syncUnpricedMeasuredComponentsWithPorts(input,store.ports);
+ assert.equal(tampered.failed.length,1);
+ assert.equal(store.components[0].final_quantity,87);
+ assert.equal(store.entries.length,200);
 });

@@ -1,7 +1,32 @@
 /** Browser rows are read-only views. Full workspaces and provider continuation
  * stay in the owned server record and are reloaded for every operation. */
 import type {State,Attempt} from './core';
-export type OwnerJobSummary={status:string;sourceCount:number;archived?:boolean;model?:{format:'dxf'|'ifc';sourceHash:string;basis?:string;faceCount:number}};
+import {JOB_SOURCE_LIMIT} from './job-sources';
+export type OwnerJobSummary={status:string;sourceCount:number;archived?:boolean;model?:{format:'dxf'|'ifc';sourceHash:string;basis?:string;faceCount?:number;hasFaces?:boolean}};
+
+/** PostgREST JSON projections. Never select a full file or a model's faces
+ * for list navigation. Those can contain several copies of drawing evidence. */
+export const OWNER_JOB_LIST_SELECT = [
+ 'id','revision','updated_at','title:state->>title','archived:state->>archivedAt',
+ 'sourceName:state->source->>name','agentStage:state->estimatingAgent->>stage',
+ 'readyPage:state->plan->>page','reviewed:state->>reviewedAt',
+ 'progress:state->jobSources->processing->>status','multi:state->jobSources->>version',
+ 'modelSource:state->structured->source','modelReviewed:state->structured->>reviewedAt',
+ 'modelHash:state->structured->document->>sourceHash','modelBasis:state->structured->document->>basis',
+ 'firstFace:state->structured->document->faces->0->>id',
+ ...Array.from({length:JOB_SOURCE_LIMIT},(_,i)=>[
+  'file'+i+':state->jobSources->files->'+i+'->>status',
+  'excluded'+i+':state->jobSources->files->'+i+'->>excluded',
+ ]).flat(),
+].join(',');
+
+export function projectedOwnerJob(r:Record<string,unknown>){
+ const model=r.modelSource as NonNullable<State['structured']>['source']|null;
+ const sourceCount=r.multi?Array.from({length:JOB_SOURCE_LIMIT},(_,i)=>i).filter(i=>r['file'+i]==='ready'&&r['excluded'+i]!=='true').length:Number(!!r.sourceName)+Number(!!model);
+ const status=r.archived?'Archived':r.progress==='running'?'Preparation saved in progress':r.progress==='paused'?'Preparation paused':r.progress==='review'||r.agentStage==='review'?'Prepared for review':r.modelReviewed?'Model review recorded':r.firstFace?'Model faces extracted':model?'Model uploaded':r.reviewed?'Review recorded':r.readyPage?'Plan ready':r.sourceName?'Drawing uploaded':'Awaiting drawings';
+ const summary:OwnerJobSummary={status,sourceCount,...(r.archived?{archived:true}:{}),...(r.modelHash&&model?{model:{format:model.format,sourceHash:String(r.modelHash),basis:r.modelBasis?String(r.modelBasis):undefined,hasFaces:!!r.firstFace}}:{})};
+ return {id:r.id,revision:r.revision,updated_at:r.updated_at,summary,state:{title:String(r.title??''),...(r.archived?{archivedAt:r.archived}:{}),...(r.sourceName?{source:{name:String(r.sourceName)}}:{}),...(model?{structured:{source:model}}:{})}};
+}
 
 function summary(s:State):OwnerJobSummary{
  const m=s.structured,d=m?.document,a=s.estimatingAgent,processing=s.jobSources?.processing;
@@ -41,6 +66,7 @@ export function ownerClientResult<T>(value:T):T{
  const row=(input:unknown,compact:boolean)=>{
   if(!input||typeof input!=='object'||Array.isArray(input))return input;
   const r=input as Record<string,unknown>,s=r.state;
+  if(compact&&!s&&'title' in r)return projectedOwnerJob(r);
   if(!s||typeof s!=='object'||Array.isArray(s))return input;
   return {...r,summary:summary(s as State),state:publicWorkspace(s as State,compact?'list':'current')};
  };

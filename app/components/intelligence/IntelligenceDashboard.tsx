@@ -123,7 +123,7 @@ interface Props {
   onIntakeModeChange: (mode: 'native' | 'agent') => void;
   intakeConsent: boolean;
   onIntakeConsentChange: (checked: boolean) => void;
-  onSubmitNewJob: () => void;
+  onSubmitNewJob: (saveOnly?: boolean) => void;
   onOpenJob: (id: string) => void;
   onArchiveJob: (job: DashboardJobRow, archived: boolean) => void;
   onDeleteJob: (job: DashboardJobRow) => void;
@@ -357,6 +357,8 @@ export function IntelligenceDashboard({
                 <QcButton type="submit" variant="primary" disabled={!canSubmit}>
                   Upload &amp; prepare estimate →
                 </QcButton>
+                {agentEnabled && <QcButton type="button" disabled={busy || !scopeGroups.length} onClick={() => onSubmitNewJob(true)}>Save for later</QcButton>}
+                {agentEnabled && <p className="text-sm">Save the drawings in Intelligence and prepare the estimate when you return.</p>}
               </div>
             )}
           </form>
@@ -440,7 +442,7 @@ export function IntelligenceDashboard({
                   const st = jobStage(j);
                   const linked = linkedWorkspaces[j.id];
                   const linkedHref = linked ? `/${workspaceSlug}/quotes/${linked.quoteId}` : null;
-                  const confirming = confirmDeleteId === j.id;
+                  const confirming = !linked && confirmDeleteId === j.id;
                   return (
                     <li key={j.id} className="qc-intel-job-item">
                       <button
@@ -480,7 +482,7 @@ export function IntelligenceDashboard({
                                 onDeleteJob(j);
                               }}
                             >
-                              {linked ? 'Confirm delete (quote stays safe)' : 'Confirm delete'}
+                              Confirm delete
                             </QcButton>
                             <QcButton
                               size="sm"
@@ -501,14 +503,16 @@ export function IntelligenceDashboard({
                             >
                               {st.archived ? 'Restore' : 'Archive'}
                             </QcButton>
-                            <QcButton
-                              size="sm"
-                              variant="ghost"
-                              disabled={busy}
-                              onClick={() => setConfirmDeleteId(j.id)}
-                            >
-                              Delete
-                            </QcButton>
+                            {!linked && (
+                              <QcButton
+                                size="sm"
+                                variant="ghost"
+                                disabled={busy}
+                                onClick={() => setConfirmDeleteId(j.id)}
+                              >
+                                Delete
+                              </QcButton>
+                            )}
                           </>
                         )}
                       </div>

@@ -105,7 +105,7 @@ export function nativeRequest(document:GeometryDocument,groupId:string,settings:
  return {roof,faces,profile:settings.profile,settings:{...DEFAULT_SETTINGS,stockMode:settings.stockMode,straightRuns:settings.straightRuns?.version===1?{version:2,mode:'longest'}:settings.straightRuns??{version:2,mode:'exact'},maxTrials:8,maxMilliseconds:1500,maxSheets:400,globalBankSearch:false,provisionalReuse:false},surface:measured.faces.reduce((sum,f)=>sum+f.netSurface,0)};
 }
 
-export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:()=>number=Date.now):AgentMaterialPlan{
+export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:()=>number=Date.now,onDraft?:(id:string,draft:Draft)=>void):AgentMaterialPlan{
  const started=now(),settings=parseAgentMaterialSettings(raw),snapshot=materialInputSnapshot(s,settings),inputFingerprint=snapshot.inputFingerprint,base={version:1 as const,adapterVersion:MATERIAL_ADAPTER_VERSION as typeof MATERIAL_ADAPTER_VERSION,sourceHash:settings.sourceHash,inputFingerprint,componentId:settings.componentId,componentRevision:settings.componentRevision,settingsFingerprint:digest(settings),provisional:false,commercialAuthorized:false as const,orderReady:false as const};
  if(snapshot.reason!==undefined)return {...base,status:'held',reason:snapshot.reason,durationMs:Math.max(0,now()-started),groups:[]};
  const current=s.agentMaterialPlan;
@@ -135,6 +135,7 @@ export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:(
    let review:MaterialReview|undefined,reviewUnavailable:string|undefined;
    try{review=buildMaterialReview(draft,quantity,ledger);if(JSON.stringify(review).length>850000){review=undefined;reviewUnavailable='This detailed layout exceeds the retained interactive preview limit. The reconciled purchase schedule remains available; use the native offcut workspace for this larger layout.';}}
    catch(error){reviewUnavailable=error instanceof Error?error.message:'The interactive sheet review needs to be regenerated.';}
+   onDraft?.(group.id,draft);
    resultGroups.push({id:group.id,label:group.label,faceIds:group.faceIds,...(review?{review}:{}),...(reviewUnavailable?{reviewUnavailable}:{}),newSheets:quantity.newSheetCount,reusedPositions:quantity.reusedPositions,nativeQuantityFingerprint:proposal.quantityFingerprint,nativeEngineVersion:proposal.engineVersion});
   }
   const expected=roof.quantities.find(q=>q.basis==='modelled-net-surface'&&q.value!==null)??roof.quantities.find(q=>q.basis==='gross-surface'&&q.value!==null);
@@ -153,30 +154,18 @@ export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:(
  }catch(error){return {...base,status:'held',reason:error instanceof Error?error.message:'Native sheet planning needs review.',durationMs:Math.max(0,now()-started),groups:[]};}
 }
 
-/** Run the exact native Offcuts generator and also render QuoteCore+'s native
- * Offcuts SVG (solid parent blocks + matching cross-hatch offcuts + grey fillers
- * + water/lap arrows) per roof group for live display without bloating DB state. */
+/** Render the very same validated draft that supplied each purchase row.
+ * Cached receipts use their retained interactive projection. A view switch
+ * must never solve again just to draw a different layout. */
 export function prepareAgentMaterialPreviewWithSvgs(s:State,raw:AgentMaterialSettings,now:()=>number=Date.now):{plan:AgentMaterialPlan;nativeSvgs:Record<string,string>}{
- const plan=prepareAgentMaterialPlan(s,raw,now);
  const nativeSvgs:Record<string,string>={};
- if(plan.status!=='prepared')return {plan,nativeSvgs};
- try{
-  const settings=parseAgentMaterialSettings(raw);
-  const view=buildRoofReview(s);
-  if(!view||view.sourceHash!==settings.sourceHash)return {plan,nativeSvgs};
-  const groups=materialRoofGroups(view);
-  for(const group of groups){
-   const request=nativeRequest(group.document!,group.id,settings,plan.inputFingerprint);
-   const solution=optimise(request);
-   if(!solution||solution.status==='invalid')continue;
-   const draft:Draft={schemaVersion:1,roof:request.roof,faces:request.faces,profile:request.profile,settings:request.settings,solution};
-   const px=Math.max(request.roof.sceneWidth,request.roof.sceneHeight,1)/960;
-   nativeSvgs[group.id]=renderSvg(draft,{phase:'solution',showSheets:true,showSources:true,sceneUnitsPerPixel:px});
-  }
- }catch{
-  // Best-effort SVG preview; structured plan & purchase rows remain authoritative.
- }
- return {plan,nativeSvgs};
+ const plan=prepareAgentMaterialPlan(s,raw,now,(id,draft)=>{
+  try{
+   const px=Math.max(draft.roof.sceneWidth,draft.roof.sceneHeight,1)/960;
+   nativeSvgs[id]=renderSvg(draft,{phase:'solution',showSheets:true,showSources:true,sceneUnitsPerPixel:px});
+  }catch{/* Keep the reconciled receipt and its interactive inspector. */}
+ });
+ return {plan,nativeSvgs:plan.status==='prepared'?nativeSvgs:{}};
 }
 
 function receiptFingerprint(plan:AgentMaterialPlan){return digest(clean({adapter:plan.adapterVersion,sourceHash:plan.sourceHash,inputFingerprint:plan.inputFingerprint,componentId:plan.componentId,componentRevision:plan.componentRevision,settingsFingerprint:plan.settingsFingerprint,provisional:plan.provisional,groups:plan.groups,purchase:plan.purchase?{...plan.purchase,receiptFingerprint:undefined}:null}));}

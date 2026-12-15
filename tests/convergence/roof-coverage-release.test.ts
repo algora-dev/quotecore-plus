@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {initialState,type Point,type State,type Scan} from '../../app/lib/intelligence/owner-pilot/core';
+import {bindImageScaleObservations,buildImageScaleEvidence,imageRoofReview,nativeRoofReview} from '../../app/lib/intelligence/owner-pilot/image-scale-evidence';
+import {buildReviewTasks,isHardTransferBlocker as serverBlocker} from '../../app/lib/intelligence/owner-pilot/review-tasks';
+import {buildJobReadiness,isHardTransferBlocker as clientBlocker} from '../../app/lib/intelligence/owner-pilot/job-readiness';
+import {eligibleMeasurementRoof,buildMeasurementPlan,syncMeasurementPlan} from '../../app/lib/intelligence/owner-pilot/unassigned-measurements';
+import {nativeWorkspaceContext,workspaceResult} from '../../app/lib/intelligence/owner-pilot/native-workspace';
+import {resolveSelectedPlanSelection} from '../../app/lib/intelligence/owner-pilot/native-workspace-helpers';
+import {agentCandidateRoof} from '../../app/lib/intelligence/roofing/agent-candidate';
+import {prepareAgentRoofReview,restoredAgentRoof,agentGeometryFingerprint} from '../../app/lib/intelligence/roofing/agent-review';
+import {availableRoofSources,canonicalRoof} from '../../app/lib/intelligence/roofing/canonical-review';
+import {scopeText} from '../../app/lib/intelligence/roofing/intake-scope';
+import type {XY} from '../../app/lib/intelligence/structured-geometry/pdf-evidence';
+import type {PdfFootprintProposal} from '../../app/lib/intelligence/structured-geometry/pdf-footprint';
+
+const sourceHash='a'.repeat(64),imageHash='b'.repeat(64),page=3,revision=4,at='2026-12-01T00:00:00Z';
+const jobId='10000000-0000-4000-8000-000000000001',actorId='20000000-0000-4000-8000-000000000001';
+const scope={jobId,companyId:'30000000-0000-4000-8000-000000000001',quoteId:'40000000-0000-4000-8000-000000000001'};
+const rect=(x:number,y:number,w:number,h:number):Point[]=>[{x,y},{x:x+w,y},{x:x+w,y:y+h},{x,y:y+h}];
+const face=(points:Point[],name='Roof')=>({points,name,pitch:22});
+const pdf=(ring:Point[]):XY[]=>ring.map(p=>[p.x*.8,640-p.y*.8]);
+const full=rect(100,200,800,200),addition=rect(600,200,300,200);
+const packet=(state:State)=>buildReviewTasks({state,jobId,revision,actorId});
+const job=(state:State)=>({id:jobId,revision,state});
+function fixture(){
+ const source={hash:sourceHash,name:'Mixed plan.pdf',bytes:1024};
+ const plan={hash:imageHash,page,width:1000,height:800,bytes:4096,renderFrame:{sourceHash,page,width:800,height:640,rotation:270}};
+ const scan:Scan={requestId:'scan',sourceHash,imageHash,model:'synthetic',at,ruleVersions:[],usage:null,
+  geometry:{faces:[face(full)],edges:[],notes:[],dimension:{points:[full[0],full[1]],metres:8,label:'8 m'}}};
+ const state:State={...initialState('Long shed',scopeText(['covering'],'Whole roof')),source,plan,
+  attempts:[{id:'attempt',started:at,state:'completed',scan,sourcePage:page}],calibration:{points:[full[0],full[1]],metres:8},
+  scanCalibration:{sourceHash,imageHash,page,status:'owner-confirmed',version:1,reason:'Known roof dimension'},
+  estimatingAgent:{version:1,sourceHash,mode:'native',stage:'review',page,extraction:'image',tried:[page],group:null,receipts:[],message:'Saved',revision,reviewPreparedAt:at}};
+ const footprint:PdfFootprintProposal={schemaVersion:1,reviewRequired:true,commercialAuthorized:false,sourceRotation:270,
+  scaleBar:{a:[560,32],b:[720,32],metres:160*100*.0254/72,denominator:100,refs:['bar']},scaleRestriction:null,pitchEvidence:[],
+  existingLabel:[50,100],proposedLabel:[540,100],full:{ring:pdf(full),refs:['a','b','c','d']},addition:{ring:pdf(addition),refs:['e','f','g','h']}};
+ function attach(){
+  state.pdfEvidence={document:{schemaVersion:1,sourceHash,page,width:800,height:640,paths:[],candidateCount:0,omitted:{},engine:'synthetic',truncated:false,footprintProposal:footprint}};
+ }
+ function view(bounds={x:0,y:0,width:1000,height:800}){
+  scan.geometry.dimension=null;
+  const observations=bindImageScaleObservations(source,plan,{views:[{id:'roof',kind:'roof',label:'Proposed roof',bounds,denominator:100,notToScale:false,
+   spans:[{kind:'scale-bar',label:'Scale bar',metres:footprint.scaleBar.metres,denominator:100,a:{x:700,y:760},b:{x:900,y:760}}]}]});
+  scan.scaleEvidence=buildImageScaleEvidence(source,plan,scan,observations)!;
+ }
+ return {state,scan,footprint,attach,view};
+}
+
+test('padded and loose view boxes cannot veto an intact 800 by 200 roof or a rotated shed',()=>{
+ const {state,scan,view}=fixture();
+ assert.equal(imageRoofReview(state).coverageIssue,null);
+ view();
+ assert.equal(imageRoofReview(state).coverageIssue,null);
+ assert.equal(imageRoofReview(state).canConfirmDetectedScale,true);
+ const eligible=eligibleMeasurementRoof(job(state),packet(state));
+ assert.ok(eligible);
+ assert.equal(buildMeasurementPlan(scope,job(state),eligible).rows.length,1);
+ assert.equal(prepareAgentRoofReview(state,actorId,at).source,'scan');
+ scan.geometry.faces=[face([{x:40,y:50},{x:50,y:40},{x:750,y:740},{x:740,y:750}])];
+ assert.equal(imageRoofReview(state).coverageIssue,null);
+});
+
+test('the independent rotated PDF outline outranks a narrowed view and a whole-roof model claim',()=>{
+ const {state,scan,footprint,attach,view}=fixture();
+ attach();
+ assert.equal(imageRoofReview(state).footprintCoverage,1);
+ assert.equal(imageRoofReview(state).coverageIssue,null);
+ scan.geometry.faces=[face(addition)];
+ scan.roofCoverage='whole-roof';
+ view({x:599,y:199,width:302,height:202});
+ const before=JSON.stringify(state),review=imageRoofReview(state);
+ assert.equal(review.footprintCoverage,.375);
+ assert.match(review.coverageIssue!,/37.5%.*uncovered/);
+ assert.deepEqual(review.scaleBar,{a:{x:700,y:760},b:{x:900,y:760},metres:footprint.scaleBar.metres,denominator:100});
+ assert.equal(JSON.stringify(state),before);
+ state.plan!.renderFrame!.rotation=0;
+ assert.equal(imageRoofReview(state).footprintCoverage,null);
+ assert.match(imageRoofReview(state).coverageIssue!,/render frame/);
+ assert.equal(imageRoofReview(state).canConfirmDetectedScale,false);
+ state.plan!.renderFrame!.rotation=270;
+ state.pdfEvidence!.document.page=4;
+ assert.equal(imageRoofReview(state).footprintCoverage,null);
+ state.pdfEvidence!.document.page=3;
+ state.pdfEvidence!.document.sourceHash='c'.repeat(64);
+ assert.equal(imageRoofReview(state).footprintCoverage,null);
+});
+
+test('slivers, equal-area displacement, oversized covers and omitted retained roof all stay held',()=>{
+ const {state,scan,attach}=fixture();
+ scan.geometry.faces=[face(rect(100,200,16,200)),face(rect(884,200,16,200))];
+ scan.roofCoverage='whole-roof';
+ assert.match(imageRoofReview(state).coverageIssue!,/uncovered/);
+ attach();
+ assert.ok(Math.abs(imageRoofReview(state).footprintCoverage!-.04)<1e-10);
+ assert.match(imageRoofReview(state).coverageIssue!,/4.0%/);
+ scan.geometry.faces=[face(rect(100,250,800,200))];
+ assert.equal(imageRoofReview(state).footprintCoverage,.75);
+ assert.match(imageRoofReview(state).coverageIssue!,/uncovered/);
+ scan.geometry.faces=[face(rect(50,200,900,200))];
+ assert.match(imageRoofReview(state).coverageIssue!,/beyond/);
+ scan.geometry.faces=[face(rect(100,200,500,200)),face(addition)];
+ assert.equal(imageRoofReview(state).coverageIssue,null);
+ scan.geometry.notes=['Existing roof areas were not included in the scan.'];
+ assert.match(imageRoofReview(state).coverageIssue!,/only part/);
+});
+
+test('partial or uncertain scans remain inspectable but no stale packet, direct or restored route can release them',async()=>{
+ for(const coverage of ['partial','uncertain'] as const){
+  const {state,scan}=fixture(),saved=prepareAgentRoofReview(state,actorId,at),oldPacket=packet(state);
+  const oldEligible=eligibleMeasurementRoof(job(state),oldPacket)!;
+  scan.roofCoverage=coverage;
+  const review=packet(state),finding=review.tasks.find(t=>t.id==='geometry:coverage')!;
+  assert.equal(clientBlocker,serverBlocker);
+  assert.equal(clientBlocker(finding),true);
+  assert.deepEqual(finding.actions.map(a=>a.kind),['inspect_plan']);
+  assert.equal(agentCandidateRoof(state)!.quantities[0].value,16);
+  assert.ok(agentGeometryFingerprint(state));
+  assert.throws(()=>prepareAgentRoofReview(state,actorId,at));
+  assert.throws(()=>restoredAgentRoof({...state,agentRoofReview:saved},actorId));
+  assert.deepEqual(availableRoofSources(state),[]);
+  assert.throws(()=>canonicalRoof(state,'scan'));
+  for(const p of [undefined,oldPacket,review])assert.equal(eligibleMeasurementRoof(job(state),p),null);
+  const plan=buildMeasurementPlan(scope,job(state),oldEligible);
+  assert.equal(plan.rows.length,0);
+  assert.ok(plan.held);
+  const result=await syncMeasurementPlan(plan,{read:async()=>[],insert:async()=>assert.fail('unexpected insert'),update:async()=>assert.fail('unexpected update')});
+  assert.equal(result.measuredTransferComplete,false);
+  const selection=resolveSelectedPlanSelection(state);
+  const context=nativeWorkspaceContext(job(state),review,[{id:'original',name:state.source!.name,kind:'pdf',status:'ready'}],[],selection);
+  assert.equal(context.planSelection?.page,page);
+  assert.equal(context.sources[0].name,'Mixed plan.pdf');
+  assert.equal(context.findings.some(f=>f.id==='geometry:coverage'),true);
+  const workspace=workspaceResult('trade',scope.quoteId,context,false);
+  assert.equal(workspace.completion,'editable-workspace');
+  assert.ok(workspace.takeoffHref?.endsWith('/takeoff'));
+ }
+});
+
+test('scale restrictions and contradictory page pitches independently hold prior owner-confirmed measurements',()=>{
+ const {state,attach,footprint,view}=fixture();attach();view();
+ const original=prepareAgentRoofReview(state,actorId,at);
+ assert.equal(imageRoofReview(state).canConfirmDetectedScale,true);
+ footprint.scaleRestriction='Do not scale except for building control.';
+ assert.equal(imageRoofReview(state).canConfirmDetectedScale,false);
+ assert.throws(()=>restoredAgentRoof({...state,agentRoofReview:original},actorId),/building control/);
+ assert.throws(()=>canonicalRoof(state,'scan'),/building control/);
+ assert.equal(eligibleMeasurementRoof(job(state)),null);
+ assert.ok(packet(state).tasks.filter(clientBlocker).some(t=>t.id==='calibration:restriction'));
+ footprint.scaleRestriction=null;
+ footprint.pitchEvidence=[{page:2,degrees:22,label:'Section'},{page:3,degrees:39,label:'Proposed'}];
+ assert.match(imageRoofReview(state).pitchIssue!,/page 2 \(22°\).*page 3 \(39°\)/);
+ assert.throws(()=>prepareAgentRoofReview(state,actorId,at),/pitch/);
+ assert.equal(eligibleMeasurementRoof(job(state)),null);
+ assert.ok(packet(state).tasks.filter(clientBlocker).some(t=>t.id==='geometry:pitch'));
+ assert.equal(agentCandidateRoof(state)!.quantities[0].value,16);
+});
+
+test('native-only restriction retains a manual review without inviting printed calibration or pricing',()=>{
+ const {state,attach,footprint}=fixture();attach();
+ state.estimatingAgent!.extraction='native';
+ state.plan=null;state.pdfNativePage=page;state.attempts=[];state.calibration=null;delete state.scanCalibration;
+ footprint.scaleRestriction='Do not scale except for building control.';
+ const review=packet(state);
+ assert.ok(review.tasks.some(t=>t.id==='calibration:restriction'&&serverBlocker(t)));
+ assert.ok(review.tasks.some(t=>t.id==='geometry:unavailable'&&serverBlocker(t)));
+ assert.ok(!review.tasks.some(t=>t.actions.some(a=>a.kind==='calibrate')));
+ const readiness=buildJobReadiness({packet:review,revision,agentCurrent:true,agentStage:'review',hasCandidate:false,hasPrice:false,scaleReady:false,provisional:true,primaryActive:true});
+ assert.equal(readiness.canPrepareEstimate,false);
+ assert.deepEqual(readiness.missingPreparation,[]);
+ state.pdfEvidence!.selection={ids:['area'],reference:'Retained native paths',denominator:100};
+ state.pdfEvidence!.document.paths=[{id:'area',operator:1,paint:'stroke',rgb:[0,0,0],ring:pdf(full),areaPoints2:102400,appearanceUnresolved:false}];
+ assert.throws(()=>canonicalRoof(state,'pdf'),/building control/);
+ footprint.scaleRestriction=null;
+ state.pdfEvidence!.document.paths[0].ring=pdf(addition);
+ assert.equal(nativeRoofReview(state,['area']).footprintCoverage,.375);
+ assert.throws(()=>canonicalRoof(state,'pdf'),/uncovered/);
+});

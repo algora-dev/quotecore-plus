@@ -460,7 +460,7 @@ function filterAngleValid(lines: V3Line[]): { valid: V3Line[]; rejected: V3Line[
 const MERGE_ENDPOINT_TOLERANCE = 12;
 const MERGE_COLLINEAR_TOLERANCE = 3; // degrees
 
-export function mergeCollinearSplitLines(
+function mergeCollinearSplitLines(
   lines: V3Line[],
   outlinePoints: V3Point[],
   classifications: Array<{ line_id: string; type: string; confidence: number; reason: string }>,

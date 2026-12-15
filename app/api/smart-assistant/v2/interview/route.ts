@@ -14,7 +14,13 @@ export async function POST(req:NextRequest){
   if(owner.company!==access.companyId||owner.user!==access.userId)throw new AssistantV2Error('forbidden','Interview access unavailable.',403);
   const {companyId,userId,...command}=input;
   trace=supportTrace(owner.company,host,typeof command.action==='string'?'interview-'+command.action:'invalid');trace.log('request','start');
-  const result=await executeAssistantInterview(owner,host,command,async()=>{const current=await freshAccess(client,access,'p3');if(!current.phases.p1||current.permissions.settings!=='edit')throw new AssistantV2Error('forbidden','Interview settings access changed.',403);});
+  const mayReviewQuantity=(a:typeof access)=>a.permissions.components!=='hidden'&&a.permissions.draft_quotes!=='hidden';
+  const quantity=mayReviewQuantity(access);
+  const result=await executeAssistantInterview(owner,host,command,async()=>{
+   const current=await freshAccess(client,access,'p3');
+   if(!current.phases.p1||current.permissions.settings!=='edit'||quantity&&!mayReviewQuantity(current))
+    throw new AssistantV2Error('forbidden','Interview settings access changed.',403);
+  },quantity);
   trace.log('complete','ok');const response=reply(result);if(trace.ref)response.headers.set('X-QC-Support-Ref',trace.ref);return response;
  }catch(e){trace?.log('execute','error',e);const response=e instanceof AssistantV2Error?failure(e):reply({error:e instanceof Error&&e.name==='ContractError'?e.message:'Interview unavailable or changed. Refresh saved progress before retrying.'},409);if(trace?.ref)response.headers.set('X-QC-Support-Ref',trace.ref);return response;}
 }

@@ -222,6 +222,7 @@ interface Props {
   workspaceSlug: string;
   quote: QuoteRow;
   planUrl: string;
+  initialPlanPath?: string;
   components: Component[];
   /** Named component libraries for the add-component selector (with an "All" option). */
   collections?: ComponentCollection[];
@@ -365,6 +366,7 @@ export function TakeoffWorkstation({
   workspaceSlug,
   quote,
   planUrl,
+  initialPlanPath,
   components,
   collections = [],
   hydrationData,
@@ -860,7 +862,7 @@ export function TakeoffWorkstation({
     let cancelled = false;
     async function ensurePage1() {
       try {
-        const result = await takeoffActions.initializeTakeoffPage(quote.id);
+        const result = await takeoffActions.initializeTakeoffPage(quote.id, initialPlanPath);
         if (!cancelled && result.ok && result.pageId) {
           onPage1ResolvedRef.current?.(result.pageId);
           setPages(prev => {
@@ -890,7 +892,7 @@ export function TakeoffWorkstation({
     ensurePage1();
     return () => { cancelled = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quote.id, initialPageId]);
+  }, [quote.id, initialPageId, initialPlanPath]);
 
   // ─── State-only Undo/Redo system ───────────────────────────────────────
   // Stores plain serializable data snapshots - no Fabric.js canvas JSON.

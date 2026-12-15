@@ -140,3 +140,34 @@
 .qc-intel-picker-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:9px;border:1px solid var(--qc-border-divider);background:var(--qc-bg-surface);transition:border-color .15s ease}
 .qc-intel-picker-row:hover{border-color:rgba(255,107,53,.45)}
 .qc-intel-picker-row.is-current{border-color:#ff6b35;background:#fff7ed}
+
+/* Results use the native v2 controls and a single reading order on mobile. */
+.qc-review-header,.qc-review-module>.qc-owner-head{align-items:center}
+.qc-review-header h2,.qc-review-header p,.qc-review-module h3,.qc-review-evidence p,.qc-review-findings h3{margin:0}
+.qc-review-header small{display:block;margin-top:4px}
+.qc-review-depth{gap:4px}
+.qc-review-modules{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.qc-review-module,.qc-review-unpriced{padding:16px;gap:10px}
+.qc-review-module .qc-button,.qc-review-header .qc-button,.qc-review-unpriced .qc-button{min-height:34px}
+.qc-review-evidence{display:grid;gap:8px;min-width:0;overflow-wrap:anywhere}
+.qc-review-evidence>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;border-top:1px solid var(--qc-border-divider);padding-top:8px;font-size:13px}
+.qc-review-evidence small{grid-column:1/-1}
+.qc-review-evidence span{font-variant-numeric:tabular-nums;text-align:right}
+.qc-review-findings ul{list-style:none;padding:0;margin:0}
+.qc-review-findings ol{padding-left:20px;list-style:decimal;font-size:13px}
+.qc-review-findings li:focus-visible,.qc-intel-hub-tab:focus-visible,.qc-intel-subtab:focus-visible{outline:2px solid var(--qc-color-orange-ink);outline-offset:2px}
+.qc-review-findings .qc-owner-line>div:first-child{flex-basis:55%}
+.qc-owner .qc-intel-hub-tabs{grid-template-columns:repeat(5,minmax(0,1fr))}
+.qc-owner .qc-owner-form,.qc-owner .qc-owner-form>*,.qc-review-findings .qc-owner-line>div>div{min-width:0}
+@media(max-width:767px){
+ .qc-review-modules{grid-template-columns:minmax(0,1fr)}
+ .qc-owner .qc-intel-hub-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .qc-intel-hub-tab:first-child{grid-column:1/-1}
+ .qc-review-depth{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+ .qc-review-depth .qc-button{padding-inline:6px}
+ .qc-review-header>div{width:100%}
+ .qc-review-module .qc-button,.qc-review-header .qc-button,.qc-review-unpriced .qc-button,.qc-review-findings summary,.qc-intel-subtab{min-height:44px}
+ .qc-review-findings .qc-owner-line>div:first-child{flex-basis:100%}
+ .qc-review-evidence>div{grid-template-columns:minmax(0,1fr)}
+ .qc-review-evidence span{text-align:left}
+}
