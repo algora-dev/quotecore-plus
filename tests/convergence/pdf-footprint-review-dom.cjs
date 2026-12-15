@@ -133,7 +133,8 @@ async function main(){
   input('Point 2 X',window.span.a.x);input('Point 2 Y',window.span.a.y);
   await wait(()=>document.body.textContent.includes('endpoints are on the printed bar'));
   assert.equal(button(/^Apply image scale/).disabled,true);
-  input('Point 1 X',100);input('Point 1 Y',150);input('Point 2 X',450);input('Point 2 Y',150);
+  input('Point 1 X',150);input('Point 1 Y',600);input('Point 2 X',450);input('Point 2 Y',600);
+  input('Independent dimension source','On-site eave measurement');
   const attestation=()=>[...document.querySelectorAll('label')].find(el=>el.textContent.includes('independently of the printed scale bar')).querySelector('input');
   await wait(()=>!attestation().disabled);
   assert.equal(button(/^Apply image scale/).disabled,true);
@@ -142,6 +143,8 @@ async function main(){
   button(/^Apply image scale/).click();
   await wait(()=>window.calls[2]?.action==='agent-image-calibrate'&&q(inspect));
   assert.equal(window.calls[2].fields.calibration.metres,5);
+  assert.equal(window.calls[2].fields.calibration.independentEvidence,'On-site eave measurement');
+  assert.equal(window.calls[2].fields.calibration.scanId,'retained-scan');
   window.render('manual');
   await wait(()=>q('[data-scale-kind="manual"]'));
   assert.match(document.body.textContent,/Your saved 4 m span/);

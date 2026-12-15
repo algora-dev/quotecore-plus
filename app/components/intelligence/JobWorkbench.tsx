@@ -9,7 +9,7 @@ const UnifiedRoofReview=dynamic(()=>import('./UnifiedRoofReview').then(m=>m.Unif
 const CalibrationEvidence=dynamic(()=>import('./CalibrationEvidence').then(m=>m.CalibrationEvidence),{loading});
 const ImageScaleEvidenceReview=dynamic(()=>import('./ImageScaleEvidence').then(m=>m.ImageScaleEvidenceReview),{loading});
 const PdfFootprintDrawing=dynamic(()=>import('./ImageScaleEvidence').then(m=>m.PdfFootprintDrawing),{loading});
-import {PdfFootprintReview,footprintOverlay,usesPrintedBar,type FootprintPage} from './PdfFootprintReview';
+import {PdfFootprintReview,footprintOverlay,type FootprintPage} from './PdfFootprintReview';
 import {JobReadiness} from './JobReadiness';
 import {QuoteEditReview} from './QuoteEditReview';
 import {JobScopeEditor} from './JobScopeEditor';
@@ -31,7 +31,7 @@ import {canRetryNativePdf} from '@/app/lib/intelligence/owner-pilot/agent-intake
 import {currentPageScan,imageScaleTargetId} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
 import {currentSourceHash,currentSourceKind} from '@/app/lib/intelligence/owner-pilot/job-sources';
 import {calibrationReadyForHandoff} from '@/app/lib/intelligence/owner-pilot/agent-calibration';
-import {imageRoofReview,imageScaleEvidenceForState,nativeRoofReview} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
+import {imageRoofReview,imageScaleEvidenceForState,independentRoofSpan,nativeRoofReview,usesPrintedBar} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
 import {requirementReview,type RequirementId} from '@/app/lib/intelligence/roofing/requirements';
 import {coveringProfileEvidence,measurementCompatible,type ProfileFamily} from '@/app/lib/intelligence/roofing/component-vocabulary';
 import {requestedRequirements,suggestJobName} from '@/app/lib/intelligence/roofing/intake-scope';
@@ -89,11 +89,12 @@ export function JobWorkbench(props:JobWorkbenchProps){
  const footprint:FootprintPage|undefined=kind==='pdf'&&p?.sourceHash===hash&&p?.page===(image?sourcePage:s.pdfNativePage??sourcePage)&&p?.footprintProposal
   ?{...p,footprintProposal:p.footprintProposal}:undefined;
  const imageReview=useMemo(()=>image?imageRoofReview(s):null,[s,image]);
- const roofReview=imageReview??(footprint?nativeRoofReview(s,s.pdfEvidence?.selection?.ids):null);
+ const roofReview=imageReview??(footprint?nativeRoofReview(s,nativePdf?.roofProposal?undefined:s.pdfEvidence?.selection?.ids):null);
  const coverageIssue=roofReview?.coverageIssue;
  const imageOverlay=footprint&&imageReview?.scaleBar&&s.plan?footprintOverlay(footprint,s.plan):null;
  const restricted=!!(footprint?.footprintProposal.scaleRestriction||roofReview?.scaleRestriction);
- const footprintOnly=!!footprint&&!candidate&&(!image||!currentPageScan(s));
+ const nativeGeometry=!!nativePdf&&(!!nativePdf.roofProposal?.faces.length||!!s.pdfEvidence?.selection?.ids.length||a?.group!=null);
+ const footprintOnly=!!footprint&&!candidate&&(image?!currentPageScan(s):!nativeGeometry);
  const drawingPdf=nativePdf??(!imageOverlay&&footprint?p:undefined);
  // Single job-scoped preview owner shared across Calibration and Measurements.
  const sharedPreview=useSharedPlanPreview(drawingPdf,props.openSource,!!drawingPdf&&!focus&&(stage==='calibration'||stage==='plan'));
@@ -113,8 +114,8 @@ export function JobWorkbench(props:JobWorkbenchProps){
  const selectedMode=mode==='agent'&&!agentAvailable?'native':mode,allowed=consent||processing?.mode==='agent'&&processing.consent===true;
  const primaryActive=!set||!!set.primaryId&&set.primaryId===set.activeId;
  const cal=s.pdfEvidence?.agentCalibration,scanCal=s.scanCalibration&&s.scanCalibration.sourceHash===s.source?.hash&&s.scanCalibration.imageHash===s.plan?.hash&&s.scanCalibration.page===s.plan?.page?s.scanCalibration:undefined;
- const scaleReady=!restricted&&!imageReview?.scaleIssue&&(image?!!s.calibration&&!!scanCal&&scanCal.status!=='provisional':nativePdf?calibrationReadyForHandoff(nativePdf,cal,ids)||!cal&&!!s.pdfEvidence?.selection:kind==='dxf'||kind==='ifc');
- const quantityHold=restricted||!!coverageIssue||!!roofReview?.pitchIssue||!!roofReview?.scaleIssue||footprintOnly;
+ const scaleReady=!roofReview?.scaleIssue&&(image?!!s.calibration&&!!scanCal&&scanCal.status!=='provisional':nativePdf?calibrationReadyForHandoff(nativePdf,cal,ids)||!cal&&!!s.pdfEvidence?.selection:kind==='dxf'||kind==='ifc');
+ const quantityHold=!!coverageIssue||!!roofReview?.pitchIssue||!!roofReview?.scaleIssue||footprintOnly;
  const provisional=image?scanCal?.status==='provisional':cal?.method==='provisional'||cal?.status==='provisional';
  const packet=props.review?.revision===revision?props.review:null;
  const preview=props.preview?.jobRevision===revision&&props.preview.sourceHash===hash?props.preview:undefined;
@@ -142,7 +143,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
   if(next==='quote')scroll(finalSection);
   else if(next)setStage(next);
   // An image review opens the saved evidence first. Manual tracing is optional.
-  if(action==='calibrate'&&(image&&s.source&&s.plan||footprint&&(restricted||footprintOnly))){setFocus('');if(stage==='calibration')scroll(stageSection);return;}
+  if(action==='calibrate'&&(image&&s.source&&s.plan||footprintOnly)){setFocus('');if(stage==='calibration')scroll(stageSection);return;}
   if(action==='edit_geometry'&&footprintOnly){chooseStage('plan');return;}
   if(['calibrate','choose_page','choose_group','choose_layer','edit_geometry','edit_scope'].includes(action)){setFocus(action as Focus);setFocusRequest(n=>n+1);return;}
   setFocus('');
@@ -244,7 +245,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
   {legacyPricing&&<div className="qc-owner-warning" role="alert">Check the current covering and labour rates before using this saved estimate. <QcButton size="sm" disabled={locked} onClick={()=>void command('agent-reprice')}>Refresh prices</QcButton></div>}
   {/* Top KPI Summary Strip */}
   {candidate&&<div className="qc-intel-kpi-strip" aria-label="Measured roof summary">
-   <div className="qc-intel-kpi"><strong>{planAreaM2!==null?`${fmt(planAreaM2)} m²`:'—'}</strong><span>{coverageIssue?'Partial plan area (before pitch)':restricted?'Scan area for review only':'Plan area (before pitch)'}</span></div>
+   <div className="qc-intel-kpi"><strong>{planAreaM2!==null?`${fmt(planAreaM2)} m²`:'—'}</strong><span>{coverageIssue?'Partial plan area (before pitch)':roofReview?.scaleIssue?'Area for review only':'Plan area (before pitch)'}</span></div>
    <div className="qc-intel-kpi"><strong>{roofReview?.pitchIssue?'Pitch unresolved':surfaceAreaM2!==null?`${fmt(surfaceAreaM2)} m²`:'Pending pitch'}</strong><span>{coverageIssue?'Partial surface (incl. pitch)':'Roof surface (incl. pitch)'}</span></div>
    <div className="qc-intel-kpi"><strong>{candidate.faces.length} faces · {candidate.edges.length} edges</strong><span>{pitchLabel??'Measured roof geometry'}</span></div>
    {quantityHold?<div className="qc-intel-kpi"><strong>Review required</strong><span>Whole-roof quantities held</span></div>:
@@ -318,7 +319,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
      {prepared?.held.map((held,i)=><p key={i}>{held.reason}</p>)}
      {!sheetAvailable&&sheetIssue&&<p>{sheetIssue}</p>}
     </div>},
-   drawings:{summary:files.length+' source'+(files.length===1?'':'s')+(nativePdf||s.plan?' · Page '+(nativePdf?.page??s.plan?.page):'')+' · '+(restricted?'Scale restricted':provisional?'Provisional scale':scaleReady?'Scale confirmed':'Scale to confirm'),action:'Check drawing and scale',
+   drawings:{summary:files.length+' source'+(files.length===1?'':'s')+(nativePdf||s.plan?' · Page '+(nativePdf?.page??s.plan?.page):'')+' · '+(scaleReady?'Scale confirmed':restricted?'Scale restricted':provisional?'Provisional scale':'Scale to confirm'),action:'Check drawing and scale',
     body:<div className="qc-review-evidence">{files.map(file=><div key={file.id}><strong>{file.name}</strong><span>{file.kind.toUpperCase()}</span>
      <small>{file.excluded?'Excluded':!set||file.id===set.primaryId?'Measurement source':'Supporting source'} · {file.status}</small></div>)}
      {nativePdf&&cal&&<p>Scale 1:{fmt(cal.denominator)} · {cal.reason}</p>}
@@ -339,7 +340,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
    </>}>
     {!imageOverlay&&<PdfFootprintDrawing page={footprint} preview={sharedPreview}/>}
    </PdfFootprintReview>}
-  {nativePdf&&!restricted&&!footprintOnly&&activeHubTab==='calibration'&&!focus&&<div><CalibrationEvidence key={`${hash}:${nativePdf.page}`} document={nativePdf} state={s} ids={ids} openSource={props.openSource} sharedPreview={sharedPreview} busy={locked} active onCorrect={()=>navigate('calibrate')}/></div>}
+  {nativePdf&&!footprintOnly&&activeHubTab==='calibration'&&!focus&&<div><CalibrationEvidence key={`${hash}:${nativePdf.page}`} document={nativePdf} state={s} ids={ids} openSource={props.openSource} sharedPreview={sharedPreview} busy={locked} active onCorrect={()=>navigate('calibrate')}/></div>}
   {activeHubTab==='calibration'&&!focus&&!nativePdf&&(image&&s.source&&s.plan?
    <ImageScaleEvidenceReview state={s} busy={locked} open={props.openPlan} command={command} footprint={imageOverlay}
     planAreaM2={candidate?.source==='scan'?planAreaM2:null} canApply={current&&a.extraction==='image'&&a.stage==='review'}
@@ -538,6 +539,8 @@ function ImageScaleEditor({state,busy,open,save}:{state:State;busy:boolean;open:
  const review=useMemo(()=>imageRoofReview(state),[state]);
  const restricted=!!review.scaleRestriction;
  const printedBar=restricted&&usesPrintedBar(points,review.scaleBar);
+ const [evidence,setEvidence]=useState(''),scan=currentPageScan(state);
+ const independentReady=!restricted||!!(scan&&evidence.trim()&&independentRoofSpan(state,points,review.scaleBar));
  useEffect(()=>{const controller=new AbortController();let url='';void(async()=>{try{const blob=await readRetainedPlanImage(await openRef.current(),plan,controller.signal);if(!controller.signal.aborted){url=URL.createObjectURL(blob);setImage(url);}}catch{if(!controller.signal.aborted)setError('Retained image preview unavailable. Reopen the source or enter the exact image endpoints below.');}})();return()=>{controller.abort();if(url)URL.revokeObjectURL(url);};},[source.hash,plan.hash,plan.page,plan.width,plan.height]);
  const distance=points.length===2?Math.hypot(points[1].x-points[0].x,points[1].y-points[0].y):0,valid=!printedBar&&points.length===2&&points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)&&p.x>=0&&p.y>=0&&p.x<=plan.width&&p.y<=plan.height)&&distance>=10&&Number(metres)>=.001&&Number(metres)<=10000;
  const edit=(index:number,axis:'x'|'y',value:string)=>{setConfirmed(false);setPoints(old=>{const next=old.length===2?old.map(p=>({...p})):[{x:NaN,y:NaN},{x:NaN,y:NaN}];next[index][axis]=value.trim()?Number(value):NaN;return next;});};
@@ -549,6 +552,8 @@ function ImageScaleEditor({state,busy,open,save}:{state:State;busy:boolean;open:
   <p>{points.length===2&&Number.isFinite(distance)?'Two endpoints selected.':'Choose two endpoints.'}{points.length===2&&Number.isFinite(distance)&&distance<10?' Choose a longer span for a reliable calibration.':''}</p><label>Real length (metres)<input className="qc-owner-input" type="number" min=".001" max="10000" step="any" value={metres} disabled={busy} onChange={e=>{setMetres(e.target.value);setConfirmed(false);}}/></label>
   <details><summary>Enter exact image coordinates</summary><p>Coordinates use the retained image's top-left origin. Width {plan.width} px; height {plan.height} px.</p><div className="qc-owner-grid">{[0,1].flatMap(i=>(['x','y'] as const).map(axis=><label key={`${i}:${axis}`}>Point {i+1} {axis.toUpperCase()}<input className="qc-owner-input" type="number" min="0" max={axis==='x'?plan.width:plan.height} step="any" disabled={busy} value={Number.isFinite(points[i]?.[axis])?points[i][axis]:''} onChange={e=>edit(i,axis,e.target.value)}/></label>))}</div></details>
   {printedBar&&<p role="alert" className="qc-owner-warning">These endpoints are on the printed bar. Choose a measured dimension on the roof itself.</p>}
-  <label className="qc-owner-check"><input type="checkbox" checked={confirmed} disabled={busy||!valid} onChange={e=>setConfirmed(e.target.checked)}/>{restricted?'I verified this real dimension independently of the printed scale bar.':'I checked these endpoints and the real dimension against this source image.'}</label><div className="qc-owner-actions"><QcButton disabled={busy} onClick={()=>{setPoints([]);setConfirmed(false);}}>Clear endpoints</QcButton><QcButton variant="primary" disabled={busy||!valid||!confirmed} onClick={()=>void save({sourceHash:source.hash,imageHash:plan.hash,page:plan.page,points,metres:Number(metres),confirmed:true})}>Apply image scale and recalculate</QcButton></div>
+  {restricted&&<label>Independent dimension source<input className="qc-owner-input" maxLength={500} value={evidence} disabled={busy} onChange={e=>{setEvidence(e.target.value);setConfirmed(false);}} placeholder="For example, on-site eave measurement"/></label>}
+  {restricted&&points.length===2&&!printedBar&&!independentRoofSpan(state,points,review.scaleBar)&&<p role="alert">Select both points on or next to the same roof outline.</p>}
+  <label className="qc-owner-check"><input type="checkbox" checked={confirmed} disabled={busy||!valid||!independentReady} onChange={e=>setConfirmed(e.target.checked)}/>{restricted?'I verified this real dimension independently of the printed scale bar.':'I checked these endpoints and the real dimension against this source image.'}</label><div className="qc-owner-actions"><QcButton disabled={busy} onClick={()=>{setPoints([]);setConfirmed(false);}}>Clear endpoints</QcButton><QcButton variant="primary" disabled={busy||!valid||!independentReady||!confirmed} onClick={()=>void save({sourceHash:source.hash,imageHash:plan.hash,page:plan.page,points,metres:Number(metres),confirmed:true,...(restricted?{scanId:scan?.requestId,independentEvidence:evidence.trim()}:{})})}>Apply image scale and recalculate</QcButton></div>
  </section>;
 }

@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {initialState,type Point,type State,type Scan} from '../../app/lib/intelligence/owner-pilot/core';
 import {bindImageScaleObservations,buildImageScaleEvidence,imageRoofReview,nativeRoofReview} from '../../app/lib/intelligence/owner-pilot/image-scale-evidence';
+import {ownerCalibration} from '../../app/lib/intelligence/owner-pilot/agent-calibration';
+import {confirmImageCalibration} from '../../app/lib/intelligence/owner-pilot/agent-intake';
+import {prepareImagePitchCorrection} from '../../app/lib/intelligence/owner-pilot/image-corrections';
 import {buildReviewTasks,isHardTransferBlocker as serverBlocker} from '../../app/lib/intelligence/owner-pilot/review-tasks';
 import {buildJobReadiness,isHardTransferBlocker as clientBlocker} from '../../app/lib/intelligence/owner-pilot/job-readiness';
 import {eligibleMeasurementRoof,buildMeasurementPlan,syncMeasurementPlan} from '../../app/lib/intelligence/owner-pilot/unassigned-measurements';
@@ -156,6 +159,55 @@ test('scale restrictions and contradictory page pitches independently hold prior
  assert.equal(agentCandidateRoof(state)!.quantities[0].value,16);
 });
 
+test('independent scale and explicit face pitches clear only the holds supported by current evidence',()=>{
+ const {state,scan,attach,footprint}=fixture();attach();
+ footprint.scaleRestriction='Do not scale except for building control.';
+ footprint.pitchEvidence=[{page:2,degrees:22,label:'Section'},{page:3,degrees:39,label:'Proposed'}];
+ const input={sourceHash,imageHash,page,scanId:scan.requestId,confirmed:true,points:[full[0],full[1]],metres:8,
+  independentEvidence:'On-site measurement between the two eave corners'};
+ const bar=imageRoofReview(state).scaleBar!;
+ assert.throws(()=>confirmImageCalibration(state,{...input,points:[bar.a,bar.b]}),/independent dimension source/);
+ assert.throws(()=>confirmImageCalibration(state,{...input,independentEvidence:''}),/independent dimension source/);
+ assert.throws(()=>confirmImageCalibration(state,{...input,scanId:'stale'}),/independent dimension source/);
+ assert.throws(()=>confirmImageCalibration(state,{...input,points:[{x:100,y:10},{x:500,y:10}]}),/independent dimension source/);
+ Object.assign(state,confirmImageCalibration(state,input));
+ assert.equal(imageRoofReview(state).scaleIssue,null);
+ assert.match(imageRoofReview(state).scaleRestriction!,/building control/);
+ assert.equal(imageRoofReview(state).canConfirmDetectedScale,false);
+ assert.match(imageRoofReview({...state,calibration:{...state.calibration!,metres:9}}).scaleIssue!,/building control/);
+ assert.ok(imageRoofReview(state).pitchIssue);
+ const pitch={sourceHash,imageHash,page,scanId:scan.requestId,confirmed:true,evidence:'Checked the roof face against the section'};
+ state.imagePitchCorrection=prepareImagePitchCorrection(state,{...pitch,faces:[]},actorId,at);
+ assert.ok(imageRoofReview(state).pitchIssue);
+ state.imagePitchCorrection=prepareImagePitchCorrection(state,{...pitch,faces:[{faceId:'scan-face-1',pitch:22}]},actorId,at);
+ const review=imageRoofReview(state);
+ assert.equal(review.pitchIssue,null);
+ assert.equal(review.pitchEvidence.length,2);
+ assert.ok(eligibleMeasurementRoof(job(state),packet(state)));
+ scan.roofCoverage='partial';
+ assert.match(imageRoofReview(state).coverageIssue!,/only part/);
+ assert.equal(eligibleMeasurementRoof(job(state),packet(state)),null);
+});
+
+test('native pitch notes stay held until all native faces are explicitly corrected',()=>{
+ const {state,attach,footprint}=fixture();attach();
+ state.estimatingAgent!.extraction='native';
+ state.pdfNativePage=page;
+ const evidence=state.pdfEvidence!;
+ const middle=rect(100,200,400,200),right=rect(500,200,400,200);
+ evidence.document.roofProposal={reviewRequired:true,outline:pdf(full),outlineRefs:['a','b'],lines:[],
+  faces:[pdf(middle),pdf(right)],fallEvidence:[]};
+ footprint.pitchEvidence=[{page:2,degrees:22,label:'Section'},{page:3,degrees:39,label:'Roof'}];
+ const correction={sourceHash,page,moves:[],directions:[{face:0,pitch:22,downhill:0}]};
+ evidence.proposalCorrection=correction;
+ assert.ok(nativeRoofReview(state).pitchIssue);
+ evidence.proposalCorrection={...correction,directions:[...correction.directions,{face:1,pitch:39,downhill:180}]};
+ const reviewed=nativeRoofReview(state);
+ assert.equal(reviewed.pitchIssue,null);
+ assert.equal(reviewed.coverageIssue,null);
+ assert.equal(reviewed.pitchEvidence.length,2);
+});
+
 test('native-only restriction retains a manual review without inviting printed calibration or pricing',()=>{
  const {state,attach,footprint}=fixture();attach();
  state.estimatingAgent!.extraction='native';
@@ -171,7 +223,15 @@ test('native-only restriction retains a manual review without inviting printed c
  state.pdfEvidence!.selection={ids:['area'],reference:'Retained native paths',denominator:100};
  state.pdfEvidence!.document.paths=[{id:'area',operator:1,paint:'stroke',rgb:[0,0,0],ring:pdf(full),areaPoints2:102400,appearanceUnresolved:false}];
  assert.throws(()=>canonicalRoof(state,'pdf'),/building control/);
- footprint.scaleRestriction=null;
+ const document=state.pdfEvidence!.document;
+ const independent={sourceHash,page,confirmed:true,method:'owner-points',points:pdf(full).slice(0,2),metres:8};
+ state.pdfEvidence!.agentCalibration=ownerCalibration(document,independent,undefined,['area']);
+ assert.ok(nativeRoofReview(state,['area']).scaleIssue);
+ state.pdfEvidence!.agentCalibration=ownerCalibration(document,{...independent,independentEvidence:'On-site eave measurement'},undefined,['area']);
+ assert.equal(nativeRoofReview(state,['area']).scaleIssue,null);
+ assert.ok(nativeRoofReview(state,[]).scaleIssue);
+ footprint.pitchEvidence=[{page:2,degrees:22,label:'Section'},{page:3,degrees:39,label:'Roof'}];
+ assert.ok(nativeRoofReview(state,['area']).pitchIssue);
  state.pdfEvidence!.document.paths[0].ring=pdf(addition);
  assert.equal(nativeRoofReview(state,['area']).footprintCoverage,.375);
  assert.throws(()=>canonicalRoof(state,'pdf'),/uncovered/);

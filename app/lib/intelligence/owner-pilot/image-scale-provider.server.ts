@@ -37,7 +37,7 @@ export async function analyzeImageScale(source:Source,plan:Plan,scan:Scan,dataUr
  const id=typeof response.id==='string'&&response.id.length<=200?response.id:null;
  const usage=response.usage&&Number.isSafeInteger(response.usage.input_tokens)&&Number.isSafeInteger(response.usage.output_tokens)
   ?{input:response.usage.input_tokens,output:response.usage.output_tokens}:null;
- if(!id||response.status!=='completed'||!/^gpt-6\.2-sol(?:-|$)/.test(response.model)||!response.output_text||response.output_text.length>30000)
+ if(!id||response.status!=='completed'||typeof response.model!=='string'||(response.model!==AGENT_MODEL&&!response.model.startsWith(AGENT_MODEL+'-'))||!response.output_text||response.output_text.length>30000)
   throw new AgentDecisionError('Visual scale analysis could not confirm a result','scale_unavailable',id,usage);
  try{
   const observations=bindImageScaleObservations(source,plan,JSON.parse(response.output_text));
@@ -55,7 +55,7 @@ export async function buildRetainedImageScaleEvidence(source:Source,plan:Plan,sc
   const {data,info}=await sharp(image,{limitInputPixels:16000000}).flatten({background:'#ffffff'}).greyscale().raw().toBuffer({resolveWithObject:true});
   if(info.width===plan.width&&info.height===plan.height&&info.channels===1){
    validation=validateImageScaleGraphics(source,plan,observations,data,{
-    sourceHash:document.sourceHash,page:document.page,width:document.width,height:document.height,rotation:document.coordinateFrame.rotation,
+    sourceHash:document.sourceHash,page:document.page,width:document.width,height:document.height,rotation:document.footprintProposal?.sourceRotation??document.coordinateFrame.rotation,
    });
   }
  }

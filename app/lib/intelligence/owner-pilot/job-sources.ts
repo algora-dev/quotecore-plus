@@ -22,7 +22,7 @@ export type JobSources={
  processing?:{status:'running'|'paused'|'review';mode:'native'|'agent';consent:boolean;startedAt:string;message:string;phase?:'inventory'|'prepare';inspectedIds?:string[]};
  primaryReason?:string;
 };
-export type ScanCalibration={sourceHash:string;imageHash:string;page:number;status:'provisional'|'verified'|'owner-confirmed';version:number;reason:string};
+export type ScanCalibration={sourceHash:string;imageHash:string;page:number;status:'provisional'|'verified'|'owner-confirmed';version:number;reason:string;independent?:{scanId:string;evidence:string;span:string}};
 export function sourceWorkspace(s:State):SourceWorkspace{
  return Object.fromEntries(workspaceKeys.filter(k=>s[k]!==undefined).map(k=>[k,s[k]])) as SourceWorkspace;
 }

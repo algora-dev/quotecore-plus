@@ -10,7 +10,7 @@ export type AgentCalibration={
  refs:string[];points?:[XY,XY];metres?:number;
  /** Optional only to read R6.6 saved jobs; every newly created value is bound. */
  status?:'verified'|'owner-confirmed'|'provisional';
- sourceFrame?:string;viewId?:string;version?:number;reason?:string;
+ sourceFrame?:string;viewId?:string;version?:number;reason?:string;independentEvidence?:string;
 };
 type Span=NonNullable<PdfPaths['calibrationProposal']>['dimensions'][number];
 const groups=(p:PdfPaths)=>planSuggestions(p).filter(x=>x.basis==='shared-edge'&&x.ids.length>1);
@@ -42,7 +42,7 @@ export function nextCalibration(p:PdfPaths,candidate:AgentCalibration,previous?:
  const current={...candidate,status,sourceFrame,viewId,version:1} as AgentCalibration;
  if(previous?.sourceHash===p.sourceHash&&previous.page===p.page){
   const priorVersion=Number.isSafeInteger(previous.version)&&previous.version!>=1?previous.version!:1;
-  const same=previous.denominator===current.denominator&&previous.method===current.method&&previous.sourceFrame===sourceFrame&&previous.viewId===viewId&&JSON.stringify(previous.refs)===JSON.stringify(current.refs)&&JSON.stringify(previous.points)===JSON.stringify(current.points)&&previous.metres===current.metres;
+  const same=previous.denominator===current.denominator&&previous.method===current.method&&previous.sourceFrame===sourceFrame&&previous.viewId===viewId&&JSON.stringify(previous.refs)===JSON.stringify(current.refs)&&JSON.stringify(previous.points)===JSON.stringify(current.points)&&previous.metres===current.metres&&previous.independentEvidence===current.independentEvidence;
   current.version=same?priorVersion:priorVersion+1;
  }
  return current;
@@ -82,8 +82,10 @@ export function ownerCalibration(p:PdfPaths,raw:unknown,previous?:AgentCalibrati
  if(r.method==='owner-scale')return nextCalibration(p,{...base,method:'owner-scale',denominator:valid(r.denominator,1,100000)},previous,selectedIds);
  if(r.method!=='owner-points'||!Array.isArray(r.points)||r.points.length!==2)throw Error('Select two known dimension endpoints');
  const points=r.points.map(v=>{if(!Array.isArray(v)||v.length!==2)throw Error('Invalid calibration point');return [valid(v[0],0,p.width),valid(v[1],0,p.height)] as XY;}) as [XY,XY];
+ const independentEvidence=typeof r.independentEvidence==='string'?r.independentEvidence.trim():'';
+ if(independentEvidence.length>500)throw Error('Independent dimension source must be 500 characters or fewer.');
  const distance=Math.hypot(points[0][0]-points[1][0],points[0][1]-points[1][1]);if(distance<8)throw Error('Select a longer known dimension');const metres=valid(r.metres,.001,10000);
- return nextCalibration(p,{...base,method:'owner-points',points,metres,denominator:valid(metres/distance*72/.0254,1,100000)},previous,selectedIds);
+ return nextCalibration(p,{...base,method:'owner-points',points,metres,...(independentEvidence?{independentEvidence}:{}),denominator:valid(metres/distance*72/.0254,1,100000)},previous,selectedIds);
 }
 export function effectiveAgentCalibration(p:PdfPaths,c?:AgentCalibration,selectedIds?:string[]){
  if(!c||c.sourceHash!==p.sourceHash||c.page!==p.page||!Number.isFinite(c.denominator)||c.denominator<1||c.denominator>100000)return null;

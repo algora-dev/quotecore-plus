@@ -3,43 +3,48 @@ import type {SupabaseClient} from '@supabase/supabase-js';
 import {ensure} from '../contracts/validation';
 import {buildMeasurementPlan,changeMeasurement,checkedMeasurement,eligibleMeasurementRoof,
  type MeasurementRow,type MeasurementScope,type MeasurementStore,type MeasurementJob} from './unassigned-measurements';
-import {currentAgent} from './estimating-agent';
 import type {ReviewTaskPacket} from './review-tasks';
 import {reviewedHandoffImportId,parseReviewedHandoffName} from '../roofing/reviewed-handoff';
 
+type StoredMeasurement=Pick<MeasurementRow,'id'|'company_id'|'quote_id'|'measurement_value'|'source_geometry_id'|'entry_inputs'>&{job_id:string};
+
 export function measurementStore(db:SupabaseClient,scope:MeasurementScope):MeasurementStore{
- const table=()=>db.from('quote_takeoff_measurements');
+ const table=()=>db.from('intelligence_unassigned_measurements');
+ const workspace={company_id:scope.companyId,quote_id:scope.quoteId,job_id:scope.jobId};
  return {
   async read(){
-   const {data,error}=await table().select('*').eq('company_id',scope.companyId).eq('quote_id',scope.quoteId)
-    .eq('entry_inputs->>origin','intelligence-draft-v1').order('id').limit(101);
+   const {data,error}=await table().select('id,company_id,quote_id,job_id,measurement_value,source_geometry_id,entry_inputs').match(workspace).order('id').limit(101);
    ensure(!error&&data&&data.length<=100,'Could not verify the saved unassigned measurements. Reopen Job Space.');
-   return (data as MeasurementRow[]).map(row=>checkedMeasurement(scope,row));
+   return (data as StoredMeasurement[]).map(({job_id,...row})=>{
+    ensure(job_id===scope.jobId,'Stored measurement belongs to another job.');
+    return checkedMeasurement(scope,{...row,component_library_id:null,quote_roof_area_id:null,page_id:null,unassigned:true,
+     measurement_type:row.entry_inputs?.evidence?.unit==='m'?'line':'point',measurement_unit:'meters',is_visible:false,canvas_points:null});
+   });
   },
   async insert(rows){
    if(!rows.length)return;
-   const {error}=await table().insert(rows.map(row=>checkedMeasurement(scope,row)));
+   const records=rows.map(raw=>{
+    const {id,company_id,quote_id,measurement_value,source_geometry_id,entry_inputs}=checkedMeasurement(scope,raw);
+    return {id,company_id,quote_id,job_id:scope.jobId,measurement_value,source_geometry_id,entry_inputs};
+   });
+   const {error}=await table().insert(records);
    ensure(!error,'Some unassigned measurements could not be saved.');
   },
   async update(before,after){
    const next=checkedMeasurement(scope,after);
    const {data,error}=await table().update({
     measurement_value:next.measurement_value,entry_inputs:next.entry_inputs,
-    source_geometry_id:next.source_geometry_id,measurement_type:next.measurement_type,updated_at:new Date().toISOString(),
-   }).eq('id',before.id).eq('company_id',scope.companyId).eq('quote_id',scope.quoteId)
-    .eq('source_geometry_id',before.source_geometry_id).eq('measurement_value',before.measurement_value)
-    .eq('entry_inputs->>version',String(before.entry_inputs.version)).eq('unassigned',true)
-    .is('component_library_id',null).select('id').maybeSingle();
+    source_geometry_id:next.source_geometry_id,updated_at:new Date().toISOString(),
+   }).match(workspace).eq('id',before.id).eq('source_geometry_id',before.source_geometry_id).eq('measurement_value',before.measurement_value)
+    .eq('entry_inputs->>version',String(before.entry_inputs.version)).select('id').maybeSingle();
    ensure(!error&&data?.id===before.id,'Another tab changed this measurement. Reload Job Space to see the saved value.');
   },
  };
 }
 
 export function draftMeasurementPlan(scope:MeasurementScope,job:MeasurementJob,packet?:ReviewTaskPacket,priced?:ReadonlySet<string>){
- const s=job.state,agent=currentAgent(s),receipt=s.roofCostReview;
- const reviewed=receipt&&!receipt.revokedAt&&receipt.jobRevision+1===job.revision?receipt.selections:undefined;
- const productLines=reviewed??(agent?.revision===job.revision?agent.prepared?.estimate?.lines:undefined)??[];
- return buildMeasurementPlan(scope,job,eligibleMeasurementRoof(job,packet),priced??new Set(productLines.map(row=>row.requirement)));
+ // A suggestion or approval receipt alone does not create a component on the native quote.
+ return buildMeasurementPlan(scope,job,eligibleMeasurementRoof(job,packet),priced);
 }
 
 export type DraftMeasurementView={

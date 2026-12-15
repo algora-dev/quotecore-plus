@@ -2,7 +2,7 @@
  * No network, permissions, rates or approval are inferred here. */
 import {parseCalibration,type State,type Calibration,type Plan} from './core';
 import {currentPageAttempt,currentPageScan} from './page-image-binding';
-import {imageScaleEvidenceForState} from './image-scale-evidence';
+import {imageRoofReview,imageScaleEvidenceForState,independentRoofSpan,independentScaleKey} from './image-scale-evidence';
 import {currentSourceHash,currentSourceKind,type ScanCalibration} from './job-sources';
 import {currentAgent,autoCalibration,effectiveAgentCalibration,selectedAgentIds,type EstimatingAgent} from './estimating-agent';
 import {suggestedScanPage} from '../structured-geometry/scan-routing';
@@ -74,6 +74,14 @@ export function confirmImageCalibration(s:State,raw:unknown){
  const r=raw as Record<string,unknown>;
  if(r.confirmed!==true||r.sourceHash!==s.source.hash||r.imageHash!==s.plan.hash||r.page!==s.plan.page)throw Error('Confirm the current image and calibration endpoints');
  const calibration=parseCalibration(r,s.plan),scanCalibration:ScanCalibration={sourceHash:s.source.hash,imageHash:s.plan.hash,page:s.plan.page,status:'owner-confirmed',version:(s.scanCalibration?.version??0)+1,reason:'Owner confirmed a known real-world span on the retained original image.'};
+ const doc=s.pdfEvidence?.document;
+ if(doc?.sourceHash===s.source.hash&&doc.page===s.plan.page&&doc.footprintProposal?.scaleRestriction){
+  const scan=currentPageScan(s),evidence=typeof r.independentEvidence==='string'?r.independentEvidence.trim():'';
+  if(!scan||r.scanId!==scan.requestId||!evidence||evidence.length>500||
+     !independentRoofSpan(s,calibration.points,imageRoofReview(s).scaleBar))
+   throw Error('Select two points on the current roof view and identify the independent dimension source.');
+  scanCalibration.independent={scanId:scan.requestId,evidence,span:independentScaleKey(calibration)};
+ }
  return {calibration,scanCalibration};
 }
 

@@ -27,18 +27,6 @@ export function footprintOverlay(page: FootprintPage, plan?: Plan) {
 }
 export type FootprintOverlay = NonNullable<ReturnType<typeof footprintOverlay>>;
 
-/** A sub-span of the printed bar is still the same source of evidence. */
-export function usesPrintedBar(points: Point[], bar?: {a: Point; b: Point} | null) {
-  if (!bar || points.length !== 2) return false;
-  const {a, b} = bar;
-  const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
-  const tolerance = Math.max(3, length * 0.04);
-  return points.every(point => {
-    const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / (length * length)));
-    return Math.hypot(point.x - a.x - dx * t, point.y - a.y - dy * t) <= tolerance;
-  });
-}
-
 /** This comparison is never a candidate roof, transferable quantity or sum
  * with an earlier image trace. Its only conversion is the printed PDF bar. */
 export function PdfFootprintReview({page, actions, children}: {

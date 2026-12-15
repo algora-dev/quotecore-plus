@@ -15,7 +15,7 @@ import {cadAssessment} from './source-engine-adapters';
 import {requestScanAssistCandidate,verifiedScanAssistImage} from './scanassist-provider.server';
 import {recoverScanAssistCandidate,ScanAssistResponseError} from './scanassist-provider-core';
 import {analyzeImageScale,buildRetainedImageScaleEvidence,IMAGE_SCALE_PROMPT_VERSION} from './image-scale-provider.server';
-import {imageRoofReview,imageScaleEvidenceForState} from './image-scale-evidence';
+import {imageRoofReview,nativeIndependentRoofSpan,imageScaleEvidenceForState} from './image-scale-evidence';
 import {imageScaleTargetId} from './page-image-binding';
 import {requestPageTriageCandidate,verifiedPageTriageImage} from './page-triage-provider.server';
 import {validatePageTriageContext,type PageTriageContext} from './pdf-page-selection';
@@ -484,24 +484,28 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
  if(action==='native-workspace-measurements'){
   if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','quoteId','revision','operation','measurementId','version','value','fingerprint'].includes(k)))throw Error('Invalid Job Space measurement request.');
   const scope={jobId:row.id,companyId:a.company,quoteId:uuid(body.quoteId)};
+  const reading=body.operation==='read';
   const {client,access}=await requestIntelligenceNativeAccess('p1');
   const check=async()=>{
    const fresh=await freshIntelligenceNativeAccess(client,access,'p1');
-   if(fresh.userId!==a.user||fresh.companyId!==scope.companyId||fresh.permissions.draft_quotes!=='edit'||fresh.permissions.components!=='edit')throw Error('Native measurement edit access unavailable.');
+   const canRead=fresh.permissions.draft_quotes!=='hidden'&&fresh.permissions.components!=='hidden';
+   const canEdit=fresh.permissions.draft_quotes==='edit'&&fresh.permissions.components==='edit';
+   if(fresh.userId!==a.user||fresh.companyId!==scope.companyId||!(reading?canRead:canEdit))throw Error('Native measurement access unavailable.');
    const linked=await a.db.from('intelligence_native_workspaces').select('quote_id')
     .eq('company_id',scope.companyId).eq('user_id',a.user).eq('job_id',row.id).eq('quote_id',scope.quoteId).maybeSingle();
    if(linked.error||linked.data?.quote_id!==scope.quoteId)throw Error('This Job Space is no longer linked to this job.');
    current(await get(a,row.id),row.revision);
+   return canEdit;
   };
-  await check();
+  const canEdit=await check();
   const packet=await reviewPacket(a,row);
-  if(body.operation!=='read'){
+  if(!reading){
    current(row,body.revision);
    idle(row);
-   await editDraftMeasurement(a.db,scope,a.user,row,packet,body,check);
+   await editDraftMeasurement(a.db,scope,a.user,row,packet,body,async()=>{await check();});
   }
   const {view}=await readDraftView(a.db,scope,a.user,row,packet);
-  return {measurements:view};
+  return {measurements:{...view,editable:view.editable&&canEdit}};
  }
  const completionRetry=action==='roof-cost-complete'&&isCurrentReviewedCompletion(row,a.user,{revision:body.revision,source:body.source,fingerprint:body.fingerprint,approved:body.approved});
  if(!completionRetry)current(row,body.revision);
@@ -878,9 +882,13 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    return {job:await persist(row,{...invalidateAgentReview(s),structured:{...m,reconstruction,note:undefined,reviewedAt:undefined}},{...prior,stage:'cad',prepared:undefined,componentOptions:undefined,conversation:undefined,message:'Plane evidence saved. Recalculating with the native reconstruction engine.'})};
   }
   if(action==='agent-calibrate'){
-   if(s.pdfEvidence?.document.footprintProposal?.scaleRestriction)throw Error('This drawing restricts use of its printed scale. Its independent footprint is available as conditional review evidence.');
    const p=s.pdfEvidence;if(!p||p.document.sourceHash!==sourceHash||p.document.page!==prior.page)throw Error('Current extracted drawing required');
-   const agentCalibration=ownerCalibration(p.document,body.calibration,p.agentCalibration,selectedAgentIds(s,prior));
+   const ids=selectedAgentIds(s,prior);
+   const agentCalibration=ownerCalibration(p.document,body.calibration,p.agentCalibration,ids);
+   if(p.document.footprintProposal?.scaleRestriction&&
+      (prior.extraction==='image'||!(p.document.roofProposal?.faces.length||ids?.length)||!agentCalibration.independentEvidence||
+       !nativeIndependentRoofSpan(p.document,agentCalibration.points)))
+    throw Error('Use an independently verified dimension on the current measured roof view. The printed scale is for comparison only.');
    let next={...invalidateAgentReview(s),pdfEvidence:{...p,agentCalibration},reviewedAt:null};
    if(prior.extraction==='image'){const cal=suggestedImageCalibration({...next,calibration:null,scanCalibration:undefined});next={...next,calibration:cal.calibration,scanCalibration:cal.binding};}
    return {job:await persist(row,next,{...prior,stage:prior.extraction==='image'?(next.calibration?'cost':'review'):'assess',prepared:undefined,componentOptions:undefined,conversation:undefined,message:'Owner calibration saved; recalculating affected candidate quantities.'})};

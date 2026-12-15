@@ -105,7 +105,7 @@ export function parseScanAssistResponse(ctx:ScanAssistContext,raw:unknown,record
  const fail=(message:string,category:string):never=>{throw new ScanAssistResponseError(message,category,id,usage,retainedOutput);};
  if(raw.status!=='completed')fail('Image interpretation did not complete; retained evidence is unchanged',raw.status==='incomplete'?'scan_incomplete':'scan_provider_failure');
  if(!id||record.previousRequestIds?.includes(id))fail('Distinct image interpretation receipt required','scan_duplicate_receipt');
- if(raw.model!==undefined&&(typeof raw.model!=='string'||!/^gpt-6\.2-sol(?:-|$)/.test(raw.model)))fail('Image interpretation used an unexpected model','scan_model_mismatch');
+ if(raw.model!==undefined&&(typeof raw.model!=='string'||(raw.model!==AGENT_MODEL&&!raw.model.startsWith(AGENT_MODEL+'-'))))fail('Image interpretation used an unexpected model','scan_model_mismatch');
  if(!Array.isArray(raw.output)||raw.output.length>12||raw.output.some(v=>!object(v)))fail('Invalid image interpretation output','scan_invalid_response');
  const output=raw.output as Record<string,unknown>[];
  if(output.some(item=>item.type!=='message'&&item.type!=='reasoning'))fail('Image interpretation returned an unsupported action','scan_unexpected_action');

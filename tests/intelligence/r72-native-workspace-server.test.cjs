@@ -10,14 +10,14 @@ const preview={company,user:userId,jobId,jobRevision:3,fingerprint:'f'.repeat(64
 const plan={id:importId,sourceName:'Bound fixture candidate',lines:[{source_index:0,source_excerpt:'Measured roof',status:'candidate',line_data:{entries:[{value:100}]}}]};
 function reset(extra={}){state={link:null,quote:null,session:null,lines:[],measurements:[],components:[],created:0,staged:0,selected:0,confirmed:0,rules:[],readbackVisible:true,checks:0,...extra};}
 const ok=data=>({data,error:null});
-function builder(table){let filters=[],many=false;const q={};for(const method of ['select','order','limit','gt'])q[method]=()=>q;q.eq=(k,v)=>{filters.push([k,v]);return q;};q.is=q.eq;q.in=(key,values)=>{many=[key,values];return q;};
+function builder(table){let filters=[],many=false;const q={};for(const method of ['select','order','limit','gt'])q[method]=()=>q;q.eq=(k,v)=>{filters.push([k,v]);return q;};q.is=q.eq;q.match=conditions=>{for(const [key,value] of Object.entries(conditions))q.eq(key,value);return q;};q.in=(key,values)=>{many=[key,values];return q;};
  const matches=r=>r&&filters.every(([k,v])=>k.startsWith('entry_inputs->>')?String(r.entry_inputs[k.split('->>')[1]])===v:r[k]===v)&&(!many||many[1].includes(r[many[0]]));
  if(table==='quote_files'&&state.planFiles){
   q.insert=row=>{const file={...row,id:lineId};state.planFiles.push(file);q.single=async()=>ok(file);return q;};
   q.then=(resolve,reject)=>Promise.resolve(ok(state.planFiles.filter(matches))).then(resolve,reject);
   return q;
  }
- if(table==='quote_takeoff_measurements'){
+ if(table==='intelligence_unassigned_measurements'){
   let patch=null;
   q.insert=async rows=>{
    if(state.rejectInsert||state.measurements.some(r=>rows.some(next=>next.id===r.id)))return {data:null,error:{message:'write failed'}};
@@ -30,7 +30,7 @@ function builder(table){let filters=[],many=false;const q={};for(const method of
   q.then=(resolve,reject)=>Promise.resolve(ok(structuredClone(state.measurements.filter(matches)))).then(resolve,reject);
   return q;
  }
- const read=()=>{let data;if(table==='quote_components')data=state.components.filter(matches);else if(table==='intelligence_native_workspaces')data=matches(state.link)?state.link:null;else if(table==='quotes')data=state.readbackVisible&&matches(state.quote)?state.quote:null;else if(table==='intelligence_owner_rules')data=state.rules;else if(table==='customer_quote_templates')data=[];else if(table==='companies')data={default_currency:'NZD',default_tax_rate:15};else if(table==='quote_measurement_imports')data=matches(state.session)?state.session:null;else if(table==='quote_measurement_import_lines')data=state.lines.filter(matches);else throw Error('Unexpected table '+table);return ok(data);};
+ const read=()=>{let data;if(table==='quote_components')data=state.components.filter(matches);else if(table==='intelligence_native_workspaces')data=many?(matches(state.link)?[state.link]:[]):matches(state.link)?state.link:null;else if(table==='quotes')data=state.readbackVisible&&matches(state.quote)?state.quote:null;else if(table==='intelligence_owner_rules')data=state.rules;else if(table==='customer_quote_templates')data=[];else if(table==='companies')data={default_currency:'NZD',default_tax_rate:15};else if(table==='quote_measurement_imports')data=matches(state.session)?state.session:null;else if(table==='quote_measurement_import_lines')data=state.lines.filter(matches);else throw Error('Unexpected table '+table);return ok(data);};
  q.single=q.maybeSingle=async()=>read();q.then=(resolve,reject)=>Promise.resolve(read()).then(resolve,reject);return q;}
 const db={from:builder,rpc:async(name,args)=>{const p=args.p;if(name==='qc_ensure_intelligence_native_workspace'){assert.equal(p.existing_only,true);assert.ok(state.link);state.link.context=p.context;state.link.context_revision=p.job_revision;return ok(state.link.quote_id);}if(name==='qc_select_intelligence_reviewed_handoff'){assert.equal(p.approved,true);assert.deepEqual(p.lines,state.lines);if(state.selectionRace){const status=state.selectionRace;state.selectionRace=null;state.lines=state.lines.map(l=>({...l,status,component_id:status==='imported'?l.id:null}));return {data:null,error:{message:'concurrent selection'}};}if(state.lines.some(l=>!['candidate','selected'].includes(l.status)))return {data:null,error:{message:'edited'}};state.selected++;state.lines=state.lines.map(l=>({...l,status:'selected'}));return ok(null);}throw Error('Unexpected RPC '+name);}};
 Module._load=function(name,parent,main){
@@ -59,7 +59,7 @@ Module._load=function(name,parent,main){
  if(owner&&name==='../roofing/reviewed-handoff.server')return {stageReviewedHandoff:async(a,p,q,check)=>{await check();assert.equal(q,quoteId);state.staged++;state.session={id:importId,quote_id:quoteId,company_id:company,user_id:userId,source_kind:'text',source_name:plan.sourceName,library_id:collection,default_basis:'actual',extracted_count:plan.lines.length};state.lines=plan.lines.map((l,i)=>({...l,id:i===0?lineId:'80000000-0000-4000-8000-000000000002',import_id:importId,company_id:company,user_id:userId,component_id:null}));},confirmReviewedHandoff:async(a,p,q,i,lib,rules,check)=>{await check();assert.equal(p.fingerprint,preview.fingerprint);assert.equal(q,quoteId);assert.equal(i,importId);assert.deepEqual(rules,state.rules);state.confirmed++;if(state.confirmationUnavailable)throw state.confirmationUnavailable;state.lines=state.lines.map(l=>({...l,status:'imported',component_id:l.id}));if(state.confirmationRace){const error=state.confirmationRace;state.confirmationRace=null;throw error;}return {ok:true,quoteId,imported:state.lines.length,total:state.lines.length,failures:[]};}};
  return originalLoad.call(this,name,parent,main);
 };
-const {openNativeWorkspace,completeNativeQuotation,nativeWorkspaceRuleSnapshot,mintNativeWorkspacePlanImageUpload,commitNativeWorkspacePlanImageUpload}=require('../../app/lib/intelligence/owner-pilot/native-workspace.server.ts');
+const {openNativeWorkspace,readLinkedWorkspaces,completeNativeQuotation,nativeWorkspaceRuleSnapshot,mintNativeWorkspacePlanImageUpload,commitNativeWorkspacePlanImageUpload}=require('../../app/lib/intelligence/owner-pilot/native-workspace.server.ts');
 const {initialState}=require('../../app/lib/intelligence/owner-pilot/core.ts');
 const {scopeText}=require('../../app/lib/intelligence/roofing/intake-scope.ts');
 const {draftMeasurementPlan,editDraftMeasurement,readDraftView,transferredMeasurements}=require('../../app/lib/intelligence/owner-pilot/unassigned-measurements.server.ts');
@@ -298,8 +298,8 @@ test('private quantities survive reopen and retry with no products or commercial
  assert.equal(view.editable,true);assert.equal(view.rows.length,2);
  for(const row of state.measurements){
   const e=row.entry_inputs.evidence;
-  assert.equal(row.component_library_id,null);assert.equal(row.quote_roof_area_id,null);
-  assert.equal(row.unassigned,true);assert.equal(row.is_visible,false);
+  assert.equal(row.job_id,source.id);assert.equal(row.quote_id,first.quoteId);
+  assert.ok(!('canvas_points' in row));
   assert.equal(row.measurement_value,50);assert.equal(e.unit,'m2');assert.equal(e.sourceHash,hash);
   assert.ok(e.groups[0].featureIds.length);assert.equal(e.sourceName,'retained.dxf');
  }
@@ -312,13 +312,29 @@ test('private quantities survive reopen and retry with no products or commercial
  assert.deepEqual([state.staged,state.selected,state.confirmed],[0,0,0]);
 });
 
+test('unapproved product matches save and reopen as unassigned quantities',async()=>{
+ reset();
+ const source=sourceJob();
+ source.state.estimatingAgent.prepared={estimate:{lines:[{requirement:'covering'},{requirement:'underlay'}]}};
+ assert.equal(source.state.roofCostReview,undefined);
+ const opened=await openNativeWorkspace(access,source,draftOptions());
+ assert.equal(opened.unassignedCount,2);
+ assert.equal(state.components.length,0);
+ const reopened=await openNativeWorkspace(access,source,draftOptions());
+ assert.equal(reopened.unassignedCount,2);
+ assert.equal((await reopen(source)).view.rows.length,2);
+ const linked=await readLinkedWorkspaces(db,company,userId,access.workspaceSlug,[source.id],new Map([[source.id,source]]));
+ assert.equal(linked[source.id].unassignedCount,2);
+ assert.equal(state.measurements.length,2);
+});
+
 test('failure, partial prior data and concurrent reopen converge on one row per requirement',async()=>{
  reset({rejectInsert:true});const source=sourceJob();
  const failed=await openNativeWorkspace(access,source,draftOptions());
  assert.equal(failed.missingMeasurementCount,2);assert.equal(failed.measuredTransferComplete,false);
  assert.equal((await reopen(source)).view.rows.length,0);
  const planned=draftMeasurementPlan(scope,source,heldProduct);
- state.measurements.push(planned.rows[0]);state.rejectInsert=false;
+ state.measurements.push({...planned.rows[0],job_id:source.id});state.rejectInsert=false;
  const retry=await Promise.all([openNativeWorkspace(access,source,draftOptions()),openNativeWorkspace(access,source,draftOptions())]);
  assert.ok(retry.every(result=>result.reused&&result.measuredTransferComplete&&result.unassignedCount===2));
  assert.equal(new Set(state.measurements.map(row=>row.id)).size,2);assert.equal(state.measurements.length,2);assert.equal(state.created,1);
@@ -334,7 +350,8 @@ test('commercial holds allow draft quantities while provisional scale, stale geo
  assert.equal(eligibleMeasurementRoof(source,heldProduct),null);
  source.state.estimatingAgent.page=null;
  source.state.estimatingAgent.prepared={estimate:{lines:[{requirement:'covering'}]}};
- assert.deepEqual(draftMeasurementPlan(scope,source,heldProduct).rows.map(row=>row.entry_inputs.evidence.requirement),['underlay']);
+ assert.deepEqual(draftMeasurementPlan(scope,source,heldProduct).rows.map(row=>row.entry_inputs.evidence.requirement),['covering','underlay']);
+ assert.deepEqual(draftMeasurementPlan(scope,source,heldProduct,new Set(['covering'])).rows.map(row=>row.entry_inputs.evidence.requirement),['underlay']);
  const blank={id:jobId,revision:4,state:initialState('Unprocessed upload',source.state.scope)};
  assert.deepEqual(draftMeasurementPlan(scope,blank,heldProduct).rows,[]);
 });

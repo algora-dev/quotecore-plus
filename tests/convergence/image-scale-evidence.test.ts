@@ -117,6 +117,12 @@ test('a model reading alone, plain ruler, missing labels or a mismatched render 
  assert.equal(validateImageScaleGraphics(source,plan,read(),pixels,{...frame,page:1}),null);
  assert.equal(validateImageScaleGraphics(source,plan,read(),pixels,{...frame,width:719}),null);
  assert.equal(validateImageScaleGraphics(source,plan,read(),pixels,{...frame,rotation:90}),null);
+ const rotated={...plan,renderFrame:{...frame,rotation:270}};
+ const observations=bindImageScaleObservations(source,rotated,{views:f.views})!;
+ const rotatedValidation=validateImageScaleGraphics(source,rotated,observations,pixels,rotated.renderFrame);
+ assert.ok(rotatedValidation);
+ assert.equal(buildImageScaleEvidence(source,rotated,scan,observations,rotatedValidation)?.status,'verified');
+ assert.equal(validateImageScaleGraphics(source,rotated,observations,pixels,frame),null);
  assert.equal(validateImageScaleGraphics(source,plan,read(),pixels.subarray(1),frame),null);
  const validation=f.check();
  assert.equal(buildImageScaleEvidence(source,plan,scan,read(),JSON.parse(JSON.stringify(validation)))?.status,'provisional');
@@ -127,9 +133,9 @@ test('a model reading alone, plain ruler, missing labels or a mismatched render 
  pixels.fill(255);pixels.fill(0,300050,300248);
  assert.equal(f.result()?.status,'provisional');assert.equal(f.result()?.views[0].spans[0].graphicMatched,false);
  const g=sheet();
- g.plan.renderFrame.rotation=90;
- assert.equal(g.result()?.status,'provisional');assert.equal(g.result()?.views[0].spans[0].expectedPixels,null);
- g.plan.renderFrame.rotation=0;g.plan.renderFrame.height=560;
+ g.plan.renderFrame={...g.frame,rotation:90};
+ assert.equal(g.result()?.status,'provisional');assert.ok(g.result()?.views[0].spans[0].expectedPixels);
+ g.plan.renderFrame={...g.frame,height:560};
  assert.equal(g.result()?.status,'provisional');assert.equal(g.result()?.views[0].spans[0].observedDenominator,null);
 });
 

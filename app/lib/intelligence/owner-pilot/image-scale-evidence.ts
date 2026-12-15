@@ -3,6 +3,9 @@
 import {choice,ensure,finite,hash,id,integer,list,record,text,unique} from '../contracts/validation';
 import type {Calibration,Plan,Point,Scan,Source,State} from './core';
 import {currentPageScan} from './page-image-binding';
+import {applyImagePitchCorrection} from './image-corrections';
+import {calibrationReadyForHandoff} from './agent-calibration';
+import {parseProposalCorrection,applyProposalCorrection} from '../structured-geometry/roof-proposal-correction';
 import type {PdfPaths,XY} from '../structured-geometry/pdf-evidence';
 import type {PdfFootprintProposal} from '../structured-geometry/pdf-footprint';
 import {signedArea,validateRing} from '../../takeoff/offcuts/core/math';
@@ -111,7 +114,7 @@ export function bindImageScaleObservations(source:Source,plan:Plan,raw:unknown):
  * Unsupported frames can still carry a provisional dimension in image pixels. */
 function physicalFrame(source:Source,plan:Plan){
  const f=plan.renderFrame;
- if(source.kind==='image'||!f||f.sourceHash!==source.hash||f.page!==plan.page||f.rotation!==0||
+ if(source.kind==='image'||!f||f.sourceHash!==source.hash||f.page!==plan.page||![0,90,180,270].includes(f.rotation)||
     !Number.isFinite(f.width)||!Number.isFinite(f.height)||f.width<1||f.height<1||f.width>20000||f.height>20000||
     Math.abs(plan.width*f.height-plan.height*f.width)>Math.max(f.width,f.height))return null;
  return f;
@@ -121,18 +124,21 @@ function physicalFrame(source:Source,plan:Plan){
  * hatch cannot qualify on length alone. Unsupported bar designs stay pending.
  * Digits are still visual readings. This check only detects nearby label ink. */
 function checkerboard(pixels:Uint8Array,plan:Plan,span:Observation){
- const x0=Math.round(Math.min(span.a.x,span.b.x)),x1=Math.round(Math.max(span.a.x,span.b.x));
- const length=x1-x0,cy=Math.round((span.a.y+span.b.y)/2);
- if(length<50||length>4096||Math.abs(span.a.y-span.b.y)>2||x0<4||x1+4>=plan.width)return false;
- const pixel=(x:number,y:number)=>pixels[y*plan.width+x];
+ const vertical=Math.abs(span.a.y-span.b.y)>Math.abs(span.a.x-span.b.x);
+ const [a,b]=vertical?[{x:span.a.y,y:span.a.x},{x:span.b.y,y:span.b.x}]:[span.a,span.b];
+ const [width,height]=vertical?[plan.height,plan.width]:[plan.width,plan.height];
+ const x0=Math.round(Math.min(a.x,b.x)),x1=Math.round(Math.max(a.x,b.x));
+ const length=x1-x0,cy=Math.round((a.y+b.y)/2);
+ if(length<50||length>4096||Math.abs(a.y-b.y)>2||x0<4||x1+4>=width)return false;
+ const pixel=vertical?(x:number,y:number)=>pixels[x*plan.width+y]:(x:number,y:number)=>pixels[y*plan.width+x];
  const labelInk=(x:number,y:number,direction:number)=>{
   const r=Math.min(12,Math.max(3,Math.round(length*.02)));
   let gap=false,ink=0,rows=0;
   for(let j=1;j<=Math.min(40,Math.max(10,length*.08));j++){
    const row=y+j*direction;
-   if(row<0||row>=plan.height)break;
+   if(row<0||row>=height)break;
    let dark=0;
-   for(let i=Math.max(0,x-r);i<=Math.min(plan.width-1,x+r);i++)if(pixel(i,row)<200)dark++;
+   for(let i=Math.max(0,x-r);i<=Math.min(width-1,x+r);i++)if(pixel(i,row)<200)dark++;
    if(!dark)gap=true;
    else if(gap){ink+=dark;rows++;}
    if(ink>=4&&rows>=2)return true;
@@ -142,7 +148,7 @@ function checkerboard(pixels:Uint8Array,plan:Plan,span:Observation){
  const range=Math.min(8,Math.max(2,Math.ceil(length*.018)));
  for(let offset=-4;offset<=4;offset++)for(let gap=1;gap<=range;gap++){
   const top=cy+offset-gap,bottom=cy+offset+gap;
-  if(top<0||bottom>=plan.height)continue;
+  if(top<0||bottom>=height)continue;
   if([x0-4,x1+4].some(x=>pixel(x,top)<200||pixel(x,bottom)<200))continue;
   let previous=0,changes=0,matched=0,first=-1,last=-1;
   for(let x=x0;x<=x1;x++){
@@ -164,7 +170,7 @@ function checkerboard(pixels:Uint8Array,plan:Plan,span:Observation){
 export function validateImageScaleGraphics(source:Source,plan:Plan,observations:ImageScaleObservations,pixels:Uint8Array,pdfFrame:PdfFrame):ImageScaleValidation|null{
  const f=physicalFrame(source,plan);
  if(!f||!pdfFrame||f.sourceHash!==pdfFrame.sourceHash||f.page!==pdfFrame.page||f.width!==pdfFrame.width||
-    f.height!==pdfFrame.height||pdfFrame.rotation!==0||!(pixels instanceof Uint8Array)||pixels.length!==plan.width*plan.height||
+    f.height!==pdfFrame.height||f.rotation!==pdfFrame.rotation||!(pixels instanceof Uint8Array)||pixels.length!==plan.width*plan.height||
     !sameBinding(binding(source,plan),observations))return null;
  const checked=bindImageScaleObservations(source,plan,{views:observations.views});
  const matches=new Set<string>();
@@ -312,6 +318,53 @@ export function currentRoofFootprint(s:State,page:number|undefined){
  if(!d?.footprintProposal||!s.source||s.source.kind==='image'||d.sourceHash!==s.source.hash||d.page!==page)return null;
  return {sourceHash:d.sourceHash,page:d.page,width:d.width,height:d.height,proposal:d.footprintProposal};
 }
+/** A sub-span of the printed bar is still the same source of evidence. */
+export function usesPrintedBar(points: Point[], bar?: {a: Point; b: Point} | null) {
+  if (!bar || points.length !== 2) return false;
+  const {a, b} = bar;
+  const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
+  const tolerance = Math.max(3, length * 0.04);
+  const along=points.map(p=>((p.x-a.x)*dx+(p.y-a.y)*dy)/(length*length));
+  const near=points.map(p=>Math.abs((p.x-a.x)*dy-(p.y-a.y)*dx)/length<=tolerance);
+  return along.some((t,i)=>near[i]&&t>=-tolerance/length&&t<=1+tolerance/length)||
+    near.every(Boolean)&&Math.min(...along)<=1&&Math.max(...along)>=0;
+}
+
+export function independentScaleKey(calibration:Calibration){
+ return JSON.stringify([calibration.metres,...calibration.points.flatMap(({x,y})=>[x,y])]);
+}
+
+/** The two points must be associated with the same roof, including the margin
+ * where its dimension lines may sit. Other views on the sheet are separate. */
+export function independentRoofSpan(s:State,points:Point[],bar:ImageRoofReview['scaleBar']){
+ const plan=s.plan,bound=currentRoofFootprint(s,plan?.page);
+ if(!plan||!bar||!bound||points.length!==2||usesPrintedBar(points,bar))return false;
+ const ring=bound.proposal.full.ring.map(([x,y])=>({x:x*plan.width/bound.width,y:(bound.height-y)*plan.height/bound.height}));
+ return nearRoofOutline(points,ring);
+}
+
+function nearRoofOutline(points:Point[],ring:Point[]){
+ const left=Math.min(...ring.map(p=>p.x)),right=Math.max(...ring.map(p=>p.x));
+ const top=Math.min(...ring.map(p=>p.y)),bottom=Math.max(...ring.map(p=>p.y));
+ const margin=Math.max(right-left,bottom-top)*.15;
+ return points.every(p=>p.x>=left-margin&&p.x<=right+margin&&p.y>=top-margin&&p.y<=bottom+margin);
+}
+
+export function nativeIndependentRoofSpan(document:PdfPaths,points?:XY[]){
+ const proposal=document.footprintProposal;
+ if(!proposal||!points||points.length!==2)return false;
+ const point=([x,y]:XY)=>({x,y});
+ const endpoints=points.map(point),bar={a:point(proposal.scaleBar.a),b:point(proposal.scaleBar.b)};
+ return !usesPrintedBar(endpoints,bar)&&nearRoofOutline(endpoints,proposal.full.ring.map(point));
+}
+
+function hasConfirmedFacePitches(s:State,plan:Plan,scan:Scan){
+ if(!s.source||!s.imagePitchCorrection||!Array.isArray(s.imagePitchCorrection.faces)||
+    s.imagePitchCorrection.faces.length!==scan.geometry.faces.length||typeof s.imagePitchCorrection.evidence!=='string'||
+    !s.imagePitchCorrection.evidence.trim())return false;
+ try{applyImagePitchCorrection(s.source,plan,scan,s.imagePitchCorrection);return true;}catch{return false;}
+}
+
 function sourceReview(proposal?:PdfFootprintProposal):RoofReview{
  const scaleRestriction=proposal?.scaleRestriction??null,pitchEvidence=proposal?.pitchEvidence??[];
  const conflicts=new Set(pitchEvidence.map(p=>p.degrees)).size>1;
@@ -405,9 +458,17 @@ export function imageRoofReview(s:State):ImageRoofReview{
    review.coverageIssue='The proposed PDF outline could not be matched to this image. Check the original page and render frame.';
   }
  }
- if(scan)review.coverageIssue=scanCoverageIssue(scan,evidence,review);
+ if(scan&&plan){
+  review.coverageIssue=scanCoverageIssue(scan,evidence,review);
+  const calibration=s.scanCalibration,confirmation=calibration?.independent;
+  if(review.scaleIssue&&calibration?.status==='owner-confirmed'&&calibration.sourceHash===bound?.sourceHash&&
+     calibration.imageHash===plan.hash&&calibration.page===plan.page&&confirmation?.scanId===scan.requestId&&typeof confirmation.evidence==='string'&&confirmation.evidence.trim()&&
+     s.calibration&&confirmation.span===independentScaleKey(s.calibration)&&independentRoofSpan(s,s.calibration.points,review.scaleBar))
+   review.scaleIssue=null;
+  if(review.pitchIssue&&hasConfirmedFacePitches(s,plan,scan))review.pitchIssue=null;
+ }
  review.canConfirmDetectedScale=!!(evidence?.origin==='view-observations'&&evidence.calibration&&
-  (evidence.status==='verified'||evidence.status==='provisional')&&!review.scaleIssue&&(!bound||review.scaleBar));
+  (evidence.status==='verified'||evidence.status==='provisional')&&!review.scaleRestriction&&(!bound||review.scaleBar));
  return review;
 }
 
@@ -419,8 +480,18 @@ export function nativeRoofReview(s:State,selectionIds?:readonly string[]):RoofRe
  const d:PdfPaths=s.pdfEvidence!.document;
  try{
   const paths=[...d.paths,...(d.topology?.cells??[])];
-  const selected=selectionIds?.map(id=>paths.find(p=>p.id===id)!.ring)??d.roofProposal?.faces;
-  if(selected?.length)Object.assign(review,compareFootprint(bound.proposal,selected.map(r=>r.map(([x,y])=>({x,y}))),0));
+  const correction=d.roofProposal&&s.pdfEvidence?.proposalCorrection
+   ?parseProposalCorrection(d,s.pdfEvidence.proposalCorrection):undefined;
+  const selected=d.roofProposal?(correction?applyProposalCorrection(d,correction).proposal.faces:d.roofProposal.faces)
+   :selectionIds?.map(id=>paths.find(p=>p.id===id)!.ring);
+  if(selected?.length){
+   Object.assign(review,compareFootprint(bound.proposal,selected.map(r=>r.map(([x,y])=>({x,y}))),0));
+   const calibration=s.pdfEvidence?.agentCalibration;
+   if(review.scaleIssue&&calibration?.method==='owner-points'&&calibration.independentEvidence?.trim()&&
+      calibrationReadyForHandoff(d,calibration,selectionIds?[...selectionIds]:undefined)&&nativeIndependentRoofSpan(d,calibration.points))
+    review.scaleIssue=null;
+   if(review.pitchIssue&&correction&&d.roofProposal&&correction.directions.length===d.roofProposal.faces.length)review.pitchIssue=null;
+  }
  }catch{
   review.coverageIssue='The selected PDF faces could not be compared with the proposed roof outline.';
  }

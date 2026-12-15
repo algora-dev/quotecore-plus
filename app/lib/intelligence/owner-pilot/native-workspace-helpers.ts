@@ -86,7 +86,7 @@ export function resolveSelectedPlanSelection(state:State):PlanSelectionBasis|und
  const readyImage=(state.plan?.page===page?{hash:state.plan.hash,width:state.plan.width,height:state.plan.height,renderFrame:state.plan.renderFrame}:undefined)
   ??[...(state.pageImages??[])].reverse().find(img=>img.sourceHash===source.hash&&img.page===page&&img.status==='ready'&&img.plan)?.plan;
  if(doc&&doc.page===page){
-  const rotation:0|90|180|270=0;
+  const rotation=doc.footprintProposal?.sourceRotation??0;
   const basis:PlanCoordinateBasis={
    origin:'bottom-left',
    units:'pdf-pt',
