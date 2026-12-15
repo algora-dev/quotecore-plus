@@ -10,6 +10,8 @@ import {readDrawingPitchObservations, suggestedDrawingPitch, type DrawingPitchOb
 import {DrawingEvidenceDetail} from './DrawingEvidenceDetail';
 import {useRetainedDrawingImage} from './native-plan-preview';
 import {useRoofSvgViewport} from './useRoofSvgViewport';
+import {roofFaceColor} from '@/app/lib/intelligence/structured-geometry/roof-review-display';
+import {faceLabelPoint} from '@/app/lib/intelligence/structured-geometry/roof-proposal-consistency';
 
 type Props = {
   state: State;
@@ -43,6 +45,13 @@ function PitchFields({state, busy, open, save}: Props) {
     const initial = face.pitch ?? (state.imagePitchCorrection ? undefined : suggestions[index].preferred?.degrees);
     return edits[index] ?? (initial === undefined ? '' : String(initial));
   });
+  const mapPitches: FaceMapPitch[] = values.map((value, index) => {
+    const degrees = Number(value);
+    if (!value.trim() || !Number.isFinite(degrees) || degrees < 0 || degrees > 75) {
+      return {degrees: null, status: 'needs-checking'};
+    }
+    return {degrees, status: effective.geometry.faces[index].pitch === degrees ? 'saved' : 'pending'};
+  });
   const choices = background ? [...new Set(readings.map(item => item.degrees))] : [];
   const valid = values.every(value => value.trim() ? Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 75 : !confirmAll);
   const faces = values.flatMap((value, index) => value.trim() && (confirmAll || Number(value) !== scan.geometry.faces[index].pitch)
@@ -66,6 +75,7 @@ function PitchFields({state, busy, open, save}: Props) {
     {coverageIssue && <p>Pitch changes apply to the faces shown in the scan.</p>}
     {preview === 'loading' && <p role="status">Loading the saved drawing…</p>}
     {preview === 'failed' && <p role="status">Drawing preview unavailable. <QcButton size="sm" onClick={retry}>Retry preview</QcButton></p>}
+    {!!background && <FaceMap plan={plan} background={background} faces={scan.geometry.faces} pitches={mapPitches}/>}
     {!!background && !!readings.length && <div className="qc-owner-grid" aria-label="Drawing pitch evidence">
       {readings.map((item, index) => <div key={index}>
         <strong>{item.kind === 'elevation' ? '≈' : ''}{item.degrees}° · {item.view}</strong>
@@ -83,7 +93,6 @@ function PitchFields({state, busy, open, save}: Props) {
       setManual(old => [...old.slice(-2), {...item, view:`Owner-marked elevation ${old.length + 1}`}]);
       setMeasuring(false);
     }}/>}
-    {!!background && <FaceMap plan={plan} background={background} faces={scan.geometry.faces}/>}
     <div className="qc-owner-grid">{scan.geometry.faces.map((face, index) => <div key={index}>
       <label>Face {index + 1} · {face.name} · pitch (°)
         <input className="qc-owner-input" type="number" min="0" max="75" step="any"
@@ -154,23 +163,63 @@ function MarkSlope({plan,background,busy,onAdd}: {plan: Plan; background: string
   </div>;
 }
 
-function FaceMap({plan, background, faces}: {plan: Plan; background: string; faces: {name:string;points:Point[]}[]}) {
+type FaceMapPitch = {
+  degrees: number | null;
+  status: 'needs-checking' | 'pending' | 'saved';
+};
+
+function FaceMap({plan, background, faces, pitches}: {
+  plan: Plan;
+  background: string;
+  faces: {name: string; points: Point[]}[];
+  pitches: FaceMapPitch[];
+}) {
   const points = faces.flatMap(face => face.points);
   const left = Math.min(...points.map(point => point.x)), top = Math.min(...points.map(point => point.y));
   const width = Math.max(...points.map(point => point.x)) - left, height = Math.max(...points.map(point => point.y)) - top;
   const pad = Math.max(width, height) * 0.07;
-  return <svg role="img" aria-label="Roof plan with numbered faces" viewBox={`${left - pad} ${top - pad} ${width + pad * 2} ${height + pad * 2}`}
-    style={{width:'100%',height:210}}>
-    <image href={background} width={plan.width} height={plan.height} preserveAspectRatio="none"/>
-    {faces.map((face, index) => {
-      const x = face.points.reduce((sum, point) => sum + point.x, 0) / face.points.length;
-      const y = face.points.reduce((sum, point) => sum + point.y, 0) / face.points.length;
-      return <g key={index}><title>Face {index + 1} · {face.name}</title>
-        <polygon points={face.points.map(point => `${point.x},${point.y}`).join(' ')} fill="#047857" fillOpacity={0.25}
-          stroke="#047857" strokeWidth={1.5} vectorEffect="non-scaling-stroke"/>
-        <text x={x} y={y} textAnchor="middle" dominantBaseline="middle" fontSize={Math.max(width, height) / 20}
-          fill="#111827" stroke="white" strokeWidth={3} paintOrder="stroke" vectorEffect="non-scaling-stroke">{index + 1}</text>
-      </g>;
-    })}
-  </svg>;
+  const angles = [...new Set(pitches.flatMap(pitch => pitch.degrees === null ? [] : [pitch.degrees]))].sort((a, b) => a - b);
+  const colors = new Map(angles.map((degrees, index) => [degrees, roofFaceColor(`pitch-${index + 1}`)]));
+  const uncheckedColor = '#94a3b8';
+  const legend = angles.map(degrees => ({label: `${degrees}°`, color: colors.get(degrees)!, unchecked: false}));
+  if (pitches.some(pitch => pitch.status === 'needs-checking')) {
+    legend.push({label: 'Needs checking', color: uncheckedColor, unchecked: true});
+  }
+  const pending = pitches.some(pitch => pitch.status === 'pending');
+
+  return <figure className="grid gap-2" aria-label="Roof pitch map">
+    <ul className="qc-owner-actions" aria-label="Pitch legend">
+      {legend.map(({label, color, unchecked}) => <li key={label} className="inline-flex items-center gap-1.5 text-sm">
+        <span aria-hidden="true" className="inline-block size-3 rounded-sm border border-slate-500"
+          style={{backgroundColor: color, borderStyle: unchecked ? 'dashed' : 'solid'}}/>
+        {label}
+      </li>)}
+    </ul>
+    {pending && <small>Dashed pitch outlines are pending confirmation.</small>}
+    <svg role="img" aria-label="Top-down roof plan by pitch" viewBox={`${left - pad} ${top - pad} ${width + pad * 2} ${height + pad * 2}`}
+      style={{width: '100%', height: 'clamp(220px, 48vw, 380px)'}}>
+      <image href={background} width={plan.width} height={plan.height} preserveAspectRatio="none"/>
+      {faces.map((face, index) => {
+        const pitch = pitches[index];
+        const color = pitch.degrees === null ? uncheckedColor : colors.get(pitch.degrees);
+        return <polygon key={index} data-pitch-face={index + 1} data-pitch-status={pitch.status}
+          points={face.points.map(point => `${point.x},${point.y}`).join(' ')}
+          fill={color} fillOpacity={pitch.degrees === null ? 0.24 : 0.52} stroke="#475569" strokeWidth={1.5}
+          strokeDasharray={pitch.status === 'saved' ? undefined : '5 3'} vectorEffect="non-scaling-stroke"/>;
+      })}
+      {faces.map((face, index) => {
+        const {degrees, status} = pitches[index];
+        const [x, y] = faceLabelPoint(face.points.map(point => [point.x, point.y]));
+        const pitchLabel = degrees === null ? '?' : `${degrees}°`;
+        const caption = status === 'needs-checking' ? 'needs checking' : status === 'pending' ? `${pitchLabel} pending confirmation` : `${pitchLabel} saved`;
+        return <g key={index}>
+          <title>Face {index + 1} · {face.name} · {caption}</title>
+          <text x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize={Math.max(width, height) / 23}
+            fontWeight={700} fill="#111827" stroke="white" strokeWidth={3} paintOrder="stroke" vectorEffect="non-scaling-stroke">
+            {index + 1} · {pitchLabel}
+          </text>
+        </g>;
+      })}
+    </svg>
+  </figure>;
 }

@@ -32,8 +32,18 @@ window.render=(mode='provisional')=>{
   const observations=bindImageScaleObservations(source,plan,{views:[{...roof,notToScale:mode==='conflict'},floor]});
   const validation=mode==='verified'?validateImageScaleGraphics(source,plan,observations,new Uint8Array(window.pixels),plan.renderFrame):null;
   const proof=buildImageScaleEvidence(source,plan,scan,observations,validation);
-  const saved = mode==='legacy'||mode==='offline'?scan:{...scan,scaleEvidence:proof,
-    ...(mode==='pitch'?{drawingPitches:[{view:'Front elevation',kind:'elevation',a:{x:71,y:70},b:{x:171,y:177},degrees:47,faceMatches:[{faceNumber:1,reason:'The front gable lines up with the plan ridge.'}]}]}:{})};
+  const saved = mode==='legacy'||mode==='offline'?scan:{...scan,scaleEvidence:proof};
+  if (mode==='pitch') {
+    saved.geometry = {...geometry,faces:[
+      geometry.faces[0],
+      {name:'Side roof',points:[{x:540,y:70},{x:720,y:70},{x:720,y:280},{x:540,y:280}],pitch:null},
+      {name:'Rear roof',points:[{x:720,y:70},{x:870,y:70},{x:870,y:280},{x:720,y:280}],pitch:null},
+    ]};
+    saved.drawingPitches = [
+      {view:'Front elevation',kind:'elevation',a:{x:71,y:70},b:{x:171,y:177},degrees:47,faceMatches:[{faceNumber:1,reason:'The front gable lines up with the plan ridge.'}]},
+      {view:'Side elevation',kind:'elevation',a:{x:550,y:100},b:{x:650,y:154},degrees:28.4,faceMatches:[{faceNumber:2,reason:'The section crosses the side roof.'}]},
+    ];
+  }
   const state={...initialState('Synthetic job','Roof covering'),source,plan,
     attempts:[{id:'scan',state:'completed',sourcePage:mode==='stale'?2:3,scan:saved}],
     estimatingAgent:{version:1,revision:1,sourceHash:source.hash,extraction:'image',page:3,stage:'review',mode:'agent',group:null,receipts:[]}};
@@ -193,14 +203,25 @@ async function main() {
     button(/^Review pitches$/).click();
     const pitchChoice = () => query('select[aria-label="Choose a drawing pitch for face 1"]');
     await wait(pitchChoice);
-    assert.ok(query('svg[aria-label="Roof plan with numbered faces"]'));
+    const map = query('svg[aria-label="Top-down roof plan by pitch"]');
+    const legend = query('[aria-label="Pitch legend"]');
+    assert.deepEqual([...legend.querySelectorAll('li')].map(item => item.textContent.trim()),['28.4°','47°','Needs checking']);
+    assert.deepEqual([...map.querySelectorAll('text')].map(item => item.textContent.trim()),['1 · 47°','2 · 28.4°','3 · ?']);
+    assert.deepEqual([...map.querySelectorAll('polygon')].map(item => item.dataset.pitchStatus),['pending','pending','needs-checking']);
+    assert.equal(new Set([...map.querySelectorAll('polygon')].map(item => item.getAttribute('fill'))).size,3);
+    assert.match(map.closest('figure').textContent,/pending confirmation/);
     assert.ok(query('svg[aria-label="Front elevation pitch evidence on page 3"]'));
     assert.equal(pitchChoice().value,'47');
     assert.match(document.body.textContent,/front gable lines up with the plan ridge/);
     assert.equal(window.calls.length,3);
+    const sideChoice = query('select[aria-label="Choose a drawing pitch for face 2"]');
+    sideChoice.value = '';
+    sideChoice.dispatchEvent(new window.Event('change',{bubbles:true}));
     pitchChoice().value = '';
     pitchChoice().dispatchEvent(new window.Event('change',{bubbles:true}));
     await wait(() => button(/^Confirm pitches/).disabled);
+    assert.deepEqual([...map.querySelectorAll('polygon')].map(item => item.dataset.pitchStatus),['needs-checking','needs-checking','needs-checking']);
+    assert.equal(window.calls.length,3);
     pitchChoice().value = '47';
     pitchChoice().dispatchEvent(new window.Event('change',{bubbles:true}));
     await wait(() => button(/^Confirm pitches/)?.disabled === false);
