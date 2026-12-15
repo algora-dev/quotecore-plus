@@ -492,6 +492,40 @@ test('whole-job preparation leaves a failed image route when inventory recovers,
  }
 });
 
+test('held vector roof uses one consented image request without repeating inventory or projecting the saved page scale',async()=>{
+ reset();
+ h.document={...h.document,roofProposal:undefined,topology:{...h.document.topology,held:true,cells:[]}};
+ const file=await upload('pdf',sourceBytes);
+ await command('job-start',{mode:'native',consent:false});
+ await finishJob();
+ assert.equal(h.job.state.estimatingAgent.stage,'image');
+ const page=h.job.state.pdfEvidence.document.page;
+ await command('agent-calibrate',{calibration:{sourceHash:file.hash,page,method:'owner-scale',denominator:50,confirmed:true}});
+ assert.match(h.job.state.estimatingAgent.message,/Dimension saved.*could not establish the roof/);
+ const requests=h.workerRequests.length;
+ await assert.rejects(command('agent-saved-roof-fallback',{consent:false}),/authorize one AI/);
+ ai();
+ imageProvider(false);
+ await command('agent-saved-roof-fallback',{consent:true});
+ const {renderRequest}=await command('agent-next');
+ assert.equal(renderRequest.page,page);
+ const image=png(),imageHash=hash(image);
+ const minted=await command('agent-plan-mint',{page,hash:imageHash,size:image.length,
+  renderFrame:{sourceHash:file.hash,page,width:1000,height:800,rotation:0}});
+ h.storage.set(minted.upload.bucket+'/'+minted.upload.path,image);
+ await command('agent-plan-register',{page,hash:imageHash});
+ await command('agent-next');
+ assert.equal(h.job.state.estimatingAgent.mode,'native');
+ assert.equal(h.job.state.estimatingAgent.stage,'review');
+ assert.equal(h.job.state.pdfEvidence.agentCalibration.denominator,50);
+ assert.equal(h.job.state.calibration,null);
+ assert.equal(h.claims,1);
+ assert.equal(h.providerCalls,1);
+ assert.equal(h.workerRequests.length,requests);
+ await assert.rejects(command('agent-saved-roof-fallback',{consent:true}),/authorize one AI/);
+ assert.equal(h.claims,1);
+});
+
 test('a recovered PDF worker failure leaves an advisory after image fallback, while real calibration still blocks final review',async()=>{
  reset();ai();imageProvider();const file=await upload('pdf',sourceBytes);h.dossierError.add(file.hash);
  await command('job-start',{mode:'agent',consent:true});await command('job-next');h.dossierError.clear();

@@ -5,7 +5,7 @@ import {resolve} from 'node:path';
 import {initialState,measure,type State,type Scan} from '../../app/lib/intelligence/owner-pilot/core';
 import {parsePdfPaths} from '../../app/lib/intelligence/structured-geometry/pdf-evidence';
 import {ownerCalibration} from '../../app/lib/intelligence/owner-pilot/agent-calibration';
-import {beginAgent,suggestedImageCalibration,confirmImageCalibration} from '../../app/lib/intelligence/owner-pilot/agent-intake';
+import {beginAgent,canUseSavedRoofImageFallback,heldNativeRoofPage,suggestedImageCalibration,confirmImageCalibration} from '../../app/lib/intelligence/owner-pilot/agent-intake';
 import {ensureJobSources,jobReasoningCalls} from '../../app/lib/intelligence/owner-pilot/job-sources';
 import {startJobPreparation,finishJobInventory,jobStep} from '../../app/lib/intelligence/owner-pilot/job-orchestration';
 
@@ -51,6 +51,20 @@ test('a retained PDF cannot provisionally measure its roof from an out-of-view l
  scan.geometry.dimension={points:[{x:20,y:20},{x:120,y:20}],metres:5,label:'Roof span'};
  assert.equal(suggestedImageCalibration(s).calibration?.metres,5);
 });
+test('a held native sheet keeps its saved dimension without applying it to a different image roof view',()=>{
+ const s=scale(state(),50);
+ assert.ok(p.topology);
+ s.pdfEvidence!.document={...p,roofProposal:undefined,topology:{...p.topology,held:true,cells:[]}};
+ s.estimatingAgent={...s.estimatingAgent!,stage:'review',extraction:'native'};
+ assert.equal(heldNativeRoofPage(s),1);
+ assert.equal(canUseSavedRoofImageFallback(s),true);
+ assert.equal(suggestedImageCalibration(s).calibration,null);
+ assert.equal(s.pdfEvidence!.agentCalibration!.denominator,50);
+ const scan:Scan={requestId:'saved-roof',model:'test',at:'2026-12-01T00:00:00Z',sourceHash:s.source!.hash,imageHash:s.plan!.hash,ruleVersions:[],geometry,usage:null};
+ s.attempts=[{id:'saved-attempt',started:scan.at,state:'completed',scan,sourceHash:s.source!.hash,imageHash:s.plan!.hash,sourcePage:1}];
+ assert.equal(canUseSavedRoofImageFallback(s),false);
+});
+
 test('owner image calibration binds source, retained image and page, and revises the current projection',()=>{
  const s=state(),input={sourceHash:s.source!.hash,imageHash:s.plan!.hash,page:1,confirmed:true,points:[{x:20,y:20},{x:120,y:20}],metres:10};
  const result=confirmImageCalibration(s,input);assert.equal(result.scanCalibration.status,'owner-confirmed');assert.equal(result.scanCalibration.version,1);

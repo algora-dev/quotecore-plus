@@ -1,6 +1,6 @@
 import {activeJobSource,captureActiveSource,currentSourceHash,currentSourceKind,ensureJobSources,markSourceContext,jobReasoningCalls,jobSourceSummaries,jobReferenceEvidence,recommendedJobSource,selectJobSource,sourceHasRunningOperation,sourceStorageSegment,type JobSource} from './job-sources';
 import {startJobPreparation,finishJobSource,finishJobInventory,jobStep} from './job-orchestration';
-import {beginAgent,canRetryNativePdf,recoverNativePdf,suggestedImageCalibration,confirmImageCalibration,imagePage,parseRenderFrame} from './agent-intake';
+import {canUseSavedRoofImageFallback,heldNativeRoofPage,beginAgent,canRetryNativePdf,recoverNativePdf,suggestedImageCalibration,confirmImageCalibration,imagePage,parseRenderFrame} from './agent-intake';
 import {agentCandidateRoof} from '../roofing/agent-candidate';
 import {agentScopeCandidateRoof,prepareAgentScopeDecisions} from './agent-scope';
 import {updateMeasurementGroups} from '../roofing/measurement-entries';
@@ -862,6 +862,20 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    }
    return {job:await persist(claimed,next,{...nextAgent,running:undefined,receipts:[...prior.receipts,receipt],message})};
   }
+  if(action==='agent-saved-roof-fallback'){
+   const page=heldNativeRoofPage(s);
+   if(!prior||!page||!canUseSavedRoofImageFallback(s)||body.consent!==true||
+      Object.keys(body).some(key=>!['action','id','revision','consent'].includes(key)))
+    throw Error('Choose the current held roof page and authorize one AI fallback request.');
+   if(!agentProviderReady())throw Error('The dedicated AI connection is unavailable.');
+   const allowance=await budget(a);
+   if(allowance.used>=allowance.cap||jobReasoningCalls(s)>=AGENT_MAX_CALLS)throw Error('The AI request allowance is exhausted.');
+   return {job:await persist(row,invalidateAgentReview(s),{
+    ...prior,mode:'agent',extraction:'image',page,stage:'image',savedRoofFallback:true,
+    prepared:undefined,componentOptions:undefined,conversation:undefined,
+    message:'Preparing the saved roof page. The image scan will check the full outline and scale for the roof view.',
+   })};
+  }
   if(action==='agent-image-calibrate'){
    const binding=confirmImageCalibration(s,body.calibration);
    return {job:await persist(row,{...invalidateAgentReview(s),...binding},{...prior,extraction:'image',page:s.plan!.page,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,message:'Known span confirmed. Recalculating every affected measurement and native price.'})};
@@ -891,7 +905,11 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
     throw Error('Use an independently verified dimension on the current measured roof view. The printed scale is for comparison only.');
    let next={...invalidateAgentReview(s),pdfEvidence:{...p,agentCalibration},reviewedAt:null};
    if(prior.extraction==='image'){const cal=suggestedImageCalibration({...next,calibration:null,scanCalibration:undefined});next={...next,calibration:cal.calibration,scanCalibration:cal.binding};}
-   return {job:await persist(row,next,{...prior,stage:prior.extraction==='image'?(next.calibration?'cost':'review'):'assess',prepared:undefined,componentOptions:undefined,conversation:undefined,message:'Owner calibration saved; recalculating affected candidate quantities.'})};
+   const heldPage=prior.extraction!=='image'&&heldNativeRoofPage(next);
+   return {job:await persist(row,next,{...prior,stage:heldPage?'review':prior.extraction==='image'?(next.calibration?'cost':'review'):'assess',
+    prepared:undefined,componentOptions:undefined,conversation:undefined,message:heldPage?
+     'Dimension saved. Native linework could not establish the roof on this page. Use the saved drawing’s AI fallback or trace the roof in Digital Takeoff.':
+     'Owner calibration saved; recalculating affected candidate quantities.'})};
   }
   if(action==='agent-correct'){
    const p=s.pdfEvidence;if(!p||p.document.sourceHash!==sourceHash||p.document.page!==prior.page||!p.agentCalibration)throw Error('Current calibrated roof proposal required');
@@ -1047,7 +1065,14 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
     result={...attempt,state:'completed',scan,receipt:answer.receipt};
    }catch(error){trace?.log('execute','error',error);result={...attempt,state:'failed',message:'Image interpretation failed or did not pass native geometry validation. The request may have incurred usage; no automatic repeat.',...(error instanceof ScanAssistResponseError&&error.receiptId?{receipt:{requestId:error.receiptId,model:AGENT_MODEL,usage:error.usage,rawOutput:error.rawOutput}}:{})};}
    const next={...claimed.state,attempts:claimed.state.attempts.map(x=>x.id===attempt.id?result:x)},cal=suggestedImageCalibration(next);
-   return {job:await persist(claimed,{...next,calibration:cal.calibration,scanCalibration:cal.binding},{...prior,extraction:'image',page:s.plan.page,stage:result.state==='completed'&&cal.calibration?'cost':'review',message:result.state==='completed'?(cal.calibration?'Image candidate retained. Native engines are calculating conditional quantities.':'Roof shape retained. Add one known span in review to finish its measurements.'):'Image interpretation needs review. Existing native evidence is retained.'})};
+   const approvedFallback=prior.savedRoofFallback===true;
+   const stage=result.state==='completed'&&cal.calibration&&!approvedFallback?'cost':'review';
+   const message=result.state!=='completed'?'Image interpretation needs review. Existing native evidence is retained.':
+    approvedFallback?(cal.calibration?'Roof shape and scale evidence retained. Review both on the saved page.':'Roof shape retained. Check scale evidence for the roof view before applying measurements.'):
+    cal.calibration?'Image candidate retained. Native engines are calculating conditional quantities.':'Roof shape retained. Add one known span in review to finish its measurements.';
+   return {job:await persist(claimed,{...next,calibration:cal.calibration,scanCalibration:cal.binding},{
+    ...prior,...(approvedFallback?{mode:'native' as const,savedRoofFallback:undefined}:{}),extraction:'image',page:s.plan.page,stage,message,
+   })};
   }
   if(prior.stage==='cad'){
    const m=s.structured;if(!m)throw Error('Current CAD source required');

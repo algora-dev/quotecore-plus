@@ -27,7 +27,7 @@ const RoofSkeletonReview=dynamic(()=>import('./RoofSkeletonReview').then(m=>m.Ro
 import {PlanarReconstruction} from './GeometryInspection';
 import {readRetainedPlanImage,useSharedPlanPreview} from './native-plan-preview';
 import {currentAgent,candidateGroups} from '@/app/lib/intelligence/owner-pilot/estimating-agent';
-import {canRetryNativePdf} from '@/app/lib/intelligence/owner-pilot/agent-intake';
+import {canUseSavedRoofImageFallback,heldNativeRoofPage,canRetryNativePdf} from '@/app/lib/intelligence/owner-pilot/agent-intake';
 import {currentPageScan,imageScaleTargetId} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
 import {currentSourceHash,currentSourceKind} from '@/app/lib/intelligence/owner-pilot/job-sources';
 import {calibrationReadyForHandoff} from '@/app/lib/intelligence/owner-pilot/agent-calibration';
@@ -199,6 +199,15 @@ export function JobWorkbench(props:JobWorkbenchProps){
    if(await command('agent-image-scale-evidence',scaleRequest))chooseStage('calibration');
   }}>Find scale evidence</QcButton>
  </section>;
+ const heldPage=current?heldNativeRoofPage(s):null;
+ const savedRoofFallback=heldPage&&!candidate&&<section className="qc-intel-spec-banner" aria-label="Saved drawing roof recovery">
+  <div><strong>Roof outline needs review on page {heldPage}</strong>
+   <p>{s.pdfEvidence?.agentCalibration?.method==='owner-points'?'Your dimension is saved. ':''}The native scan could not separate the roof outline from the dense linework.</p>
+   {!agentAvailable&&<p>{live?'The workspace AI request allowance is exhausted.':'The AI connection is unavailable.'}</p>}
+  </div>
+  {canUseSavedRoofImageFallback(s)&&<QcButton variant="primary" disabled={locked||!agentAvailable}
+   onClick={()=>void command('agent-saved-roof-fallback',{consent:true},true)}>Scan saved roof with AI (1 request)</QcButton>}
+ </section>;
  const linked=props.linkedWorkspace;
  const drawingTools=props.openTakeoff?<QcButton disabled={locked||!registered} onClick={()=>props.openTakeoff!(jobName.trim()||suggestedName)}>Trace roof in Digital Takeoff</QcButton>:
   linked?.takeoffHref?<a href={linked.takeoffHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Trace roof in Digital Takeoff</a>:null;
@@ -271,6 +280,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
   {reviewDetectedScale&&!footprint&&activeHubTab!=='calibration'&&<div className="qc-owner-actions">
    <QcButton variant="primary" disabled={locked} onClick={()=>chooseStage('calibration')}>{imageReview?.canConfirmDetectedScale?'Review and use detected scale':'Inspect detected scale'}</QcButton>
   </div>}
+  {savedRoofFallback}
   <JobReadiness readiness={readiness} packet={packet} workspaceSlug={props.workspaceSlug} refresh={props.refresh} openMeasurements={()=>chooseStage('plan')} expanded={depth==='Detailed'} busy={locked} onOverview={()=>chooseStage('overview')} onReview={reviewAction} onReviewBatch={props.onReviewBatch} saveForLater={registered?props.saveForLater:undefined} openWorkspace={registered&&props.openWorkspace?()=>props.openWorkspace!(jobName.trim()||suggestedName):undefined}/>
 
   {(error||props.actionError||props.busyMessage||props.nativeDestination)&&<div ref={feedbackSection} tabIndex={-1} className="qc-owner-action-feedback">{(error||props.actionError)&&<p role="alert" className="qc-owner-warning">{error||props.actionError}</p>}{props.busyMessage&&<p role="status" aria-live="polite" className="qc-owner-progress">{props.busyMessage}</p>}{props.nativeDestination&&<p role="status">Your Job Space is ready. <a href={props.nativeDestination.href} className="underline font-semibold">{props.nativeDestination.label} →</a></p>}</div>}
@@ -278,7 +288,8 @@ export function JobWorkbench(props:JobWorkbenchProps){
   {(!candidate&&!footprint||processing?.status==='running'||processing?.status==='paused')&&<details className="qc-owner-preparation" open={showPreparation} onToggle={e=>setShowPreparation(e.currentTarget.open)}><summary>{candidate?'Preparation settings':'Prepare this job'}</summary><section className="qc-owner-card" aria-busy={disabled||undefined}>
    <div className="qc-owner-head"><div><h2>Prepare this job</h2></div><QcButton disabled={locked} onClick={props.advanced}>Advanced tools</QcButton></div>
    {!processing||processing.status!=='running'?<><div className="qc-owner-actions"><label className="qc-owner-check"><input type="radio" name="job-preparation-mode" checked={selectedMode==='native'} disabled={locked} onChange={()=>setMode('native')}/>Native tools (fast, no AI calls)</label><label className="qc-owner-check"><input type="radio" name="job-preparation-mode" checked={selectedMode==='agent'} disabled={locked||!agentAvailable} onChange={()=>setMode('agent')}/>Native tools + AI fallback</label></div>
-    {selectedMode==='agent'&&!processing?.consent&&<label className="qc-owner-check"><input type="checkbox" checked={allowed} disabled={locked} onChange={e=>setConsent(e.target.checked)}/>Allow AI image scan if drawings lack vector roof lines.</label>}
+    {!agentAvailable&&<p>{live?'The workspace AI request allowance is exhausted.':'The AI connection is unavailable.'}</p>}
+    {selectedMode==='agent'&&!processing?.consent&&<label className="qc-owner-check"><input type="checkbox" checked={allowed} disabled={locked} onChange={e=>setConsent(e.target.checked)}/>Allow an AI scan if native tools can’t measure the roof.</label>}
     <div className="qc-owner-actions">{needsResume?<QcButton variant="primary" disabled={locked||selectedMode==='agent'&&!allowed} onClick={()=>resumeMode!==selectedMode?props.prepare(selectedMode,selectedMode==='agent'&&allowed):props.resume()}>Resume preparation</QcButton>:<QcButton variant="primary" disabled={locked||!files.some(f=>f.status==='ready'&&!f.excluded)||selectedMode==='agent'&&!allowed} onClick={()=>props.prepare(selectedMode,selectedMode==='agent'&&allowed)}>{candidate?'Re-prepare drawings':'Prepare job'}</QcButton>}</div>
    </>:<div className="qc-owner-actions"><p role="status">{processing.message||'Preparing drawings…'}</p>{(props.advancing??busy)?<QcButton disabled={pending||!props.pause&&busy} onClick={()=>props.pause?props.pause():void command('job-pause')}>Pause</QcButton>:<><QcButton variant="primary" disabled={locked} onClick={props.resume}>Resume preparation</QcButton><QcButton disabled={disabled} onClick={()=>void command('job-pause')}>Pause</QcButton></>}</div>}
    {(a?.running||s.attempts.some(attempt=>attempt.state==='running'))&&<QcButton disabled={disabled} onClick={()=>void command(a?.running?'agent-recover':'recover')}>Recover interrupted step</QcButton>}

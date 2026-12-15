@@ -344,7 +344,7 @@ export function IntelligenceDashboard({
                         }}
                       />
                       <span>
-                        Also allow AI image scan fallback if the PDF has no vector roof lines
+                        Allow an AI scan if native tools can’t measure the roof
                       </span>
                     </label>
                   </div>

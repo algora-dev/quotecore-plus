@@ -29,6 +29,24 @@ export function recoverNativePdf(s:State,revision:number,mode:'native'|'agent'='
   message:supported?'Reading the saved PDF with native measurement tools.':'The selected page is outside the supported drawing inventory. Check the saved PDF and choose the roof plan.'};
 }
 
+/** Dense linework can be inspected but cannot establish a roof or a view-local
+ * scale. Retry its retained page directly instead of repeating PDF inventory. */
+export function heldNativeRoofPage(s:State){
+ const document=s.pdfEvidence?.document;
+ return document&&currentSourceKind(s)==='pdf'&&document.sourceHash===currentSourceHash(s)&&
+  document.topology?.held&&!document.roofProposal?.faces.length&&!document.topology.cells.length&&!s.pdfEvidence?.selection
+  ?document.page:null;
+}
+
+export function canUseSavedRoofImageFallback(s:State){
+ const agent=currentAgent(s),page=heldNativeRoofPage(s);
+ return !!(page&&agent&&!agent.running&&['review','image','held','calibration'].includes(agent.stage)&&
+  s.jobSources?.processing?.status!=='running'&&
+  (!s.jobSources||s.jobSources.activeId===s.jobSources.primaryId)&&
+  !s.attempts.some(attempt=>attempt.state==='running'||attempt.sourceHash===agent.sourceHash&&attempt.sourcePage===page)&&
+  !currentPageScan(s));
+}
+
 export function beginAgent(s:State,revision:number,mode:'native'|'agent',page?:number):EstimatingAgent{
  const sourceHash=currentSourceHash(s),kind=currentSourceKind(s),prior=currentAgent(s);
  if(!sourceHash||!kind||kind==='reference')throw Error('Choose a retained drawing source');
@@ -56,7 +74,9 @@ export function suggestedImageCalibration(s:State):{calibration:Calibration|null
   return bind(viewEvidence.calibration,'provisional','The roof view was measured with its highlighted scale evidence. Confirm the evidence before using the estimate.');
  }
  const p=s.pdfEvidence?.document,a=currentAgent(s);
- if(s.source.kind!=='image'&&p?.sourceHash===s.source.hash&&p.page===plan.page&&p.coordinateFrame&&plan.renderFrame?.sourceHash===p.sourceHash&&plan.renderFrame.page===p.page&&plan.renderFrame.width===p.width&&plan.renderFrame.height===p.height&&plan.renderFrame.rotation===0&&Math.abs(plan.width/plan.height-p.width/p.height)<.003){
+ // A page-level calibration made without usable roof geometry can refer to
+ // a floor plan or detail on the same sheet. Let view-local evidence lead.
+ if(!heldNativeRoofPage(s)&&s.source.kind!=='image'&&p?.sourceHash===s.source.hash&&p.page===plan.page&&p.coordinateFrame&&plan.renderFrame?.sourceHash===p.sourceHash&&plan.renderFrame.page===p.page&&plan.renderFrame.width===p.width&&plan.renderFrame.height===p.height&&plan.renderFrame.rotation===0&&Math.abs(plan.width/plan.height-p.width/p.height)<.003){
   const cal=s.pdfEvidence?.agentCalibration??autoCalibration(p,s.dossier,a?selectedAgentIds(s,a):undefined)??undefined;
   const effective=effectiveAgentCalibration(p,cal,a?selectedAgentIds(s,a):undefined),factor=effective??100*.0254/72;
   const span=Math.min(p.width*.5,10000/factor),pixels=span/p.width*plan.width;
