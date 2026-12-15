@@ -6,6 +6,7 @@ export type DrawingPitchObservation = {
   a: Point;
   b: Point;
   degrees: number;
+  faceMatches?: {faceNumber: number; reason: string}[];
 };
 
 const point = {
@@ -20,13 +21,22 @@ export const drawingPitchObservationSchema = {
   items: {
     type: 'object',
     additionalProperties: false,
-    required: ['view', 'kind', 'a', 'b', 'printedDegrees'],
+    required: ['view', 'kind', 'a', 'b', 'printedDegrees', 'faceMatches'],
     properties: {
       view: {type: 'string'},
       kind: {type: 'string', enum: ['elevation', 'printed']},
       a: point,
       b: point,
       printedDegrees: {type: ['number', 'null']},
+      faceMatches: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['faceNumber', 'reason'],
+          properties: {faceNumber: {type: 'integer'}, reason: {type: 'string'}},
+        },
+      },
     },
   },
 };
@@ -39,7 +49,7 @@ function insideFrame(value: unknown, plan: Pick<Plan, 'width' | 'height'>): valu
 
 /** Derive rise/run in the undistorted retained frame. A PDF's stated scale
  * cancels from the ratio. The endpoints still require visual review. */
-export function readDrawingPitchObservations(raw: unknown, plan: Pick<Plan, 'width' | 'height' | 'renderFrame'>): DrawingPitchObservation[] {
+export function readDrawingPitchObservations(raw: unknown, plan: Pick<Plan, 'width' | 'height' | 'renderFrame'>, faceCount = 0): DrawingPitchObservation[] {
   if (!Array.isArray(raw) || raw.length > 12) return [];
   const xUnit = plan.renderFrame ? plan.renderFrame.width / plan.width : 1;
   const yUnit = plan.renderFrame ? plan.renderFrame.height / plan.height : 1;
@@ -58,7 +68,30 @@ export function readDrawingPitchObservations(raw: unknown, plan: Pick<Plan, 'wid
     const key = JSON.stringify([kind, ...[[a.x, a.y], [b.x, b.y]].sort()]);
     if (seen.has(key)) continue;
     seen.add(key);
-    observations.push({view: view.trim(), kind, a: {x: a.x, y: a.y}, b: {x: b.x, y: b.y}, degrees: Math.round(angle * 10) / 10});
+    const matches = new Map<number, string>();
+    if (Array.isArray(value.faceMatches) && value.faceMatches.length <= 24) {
+      for (const match of value.faceMatches) {
+        if (!match || typeof match !== 'object') continue;
+        const {faceNumber, reason} = match;
+        if (!Number.isInteger(faceNumber) || faceNumber < 1 || faceNumber > faceCount ||
+            typeof reason !== 'string' || !reason.trim() || reason.length > 220) continue;
+        matches.set(faceNumber, reason.trim());
+      }
+    }
+    const faceMatches = Array.from(matches, ([faceNumber, reason]) => ({faceNumber, reason}));
+    observations.push({
+      view: view.trim(), kind, a: {x: a.x, y: a.y}, b: {x: b.x, y: b.y}, degrees: Math.round(angle * 10) / 10,
+      ...(faceMatches.length ? {faceMatches} : {}),
+    });
   }
   return observations;
+}
+
+export function suggestedDrawingPitch(observations: readonly DrawingPitchObservation[], faceNumber: number) {
+  const readings = observations.filter(item => item.faceMatches?.some(match => match.faceNumber === faceNumber));
+  const angles = readings.map(item => item.degrees);
+  // Measured endpoints can differ slightly between elevations of the same roof.
+  const conflicts = readings.length > 1 && Math.max(...angles) - Math.min(...angles) > 1;
+  const preferred = conflicts ? undefined : readings.find(item => item.kind === 'printed') ?? readings[0];
+  return {preferred, conflicts};
 }

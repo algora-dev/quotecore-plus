@@ -90,6 +90,7 @@ test('server adapter verifies both retained byte hashes before one mocked reques
 
 test('takes pitch readings from the drawing, without supplying pitches to native quantities', async () => {
  const {applyImagePitchCorrection, prepareImagePitchCorrection} = await import('../../app/lib/intelligence/owner-pilot/image-corrections');
+ const {suggestedDrawingPitch} = await import('../../app/lib/intelligence/owner-pilot/drawing-pitch-evidence');
  const {initialState,measure} = await import('../../app/lib/intelligence/owner-pilot/core');
  const context = {...ctx, plan:{...ctx.plan,width:2384,height:1684}};
  // Vector endpoints from the front elevation and elevation B of the verified PDF.
@@ -98,14 +99,24 @@ test('takes pitch readings from the drawing, without supplying pitches to native
  const side = elevation('Elevation B',{x:1208.78,y:172.96},{x:1305.08,y:119.5});
  const output = [{type:'message',content:[{type:'output_text',text:JSON.stringify({
   ...geometry,faces:[{...geometry.faces[0],pitch:40},{name:'Side roof',pitch:34,points:[{x:110,y:10},{x:210,y:10},{x:210,y:110},{x:110,y:110}]}],
-  drawingPitches:[front,side,{...front,a:front.b,b:front.a},
+  drawingPitches:[
+   {...front,faceMatches:[{faceNumber:1,reason:'Front gable ridge and eave align with the first plan face.'},{faceNumber:3,reason:'Outside the scanned face list.'}]},
+   {...side,faceMatches:[{faceNumber:2,reason:'Section B crosses the second face from eave to ridge.'}]},
+   {...front,a:front.b,b:front.a},
    elevation('Outside frame',{x:-1,y:30},{x:90,y:70}),
    elevation('Vertical',{x:20,y:100},{x:20,y:200}),
    elevation('Too short',{x:10,y:40},{x:12,y:42}),
    {view:'Printed pitch',kind:'printed',a:{x:10,y:10},b:{x:40,y:20},printedDegrees:32}],
  })}]}];
  const {scan} = parseScanAssistResponse(context,response({output}),record);
- assert.deepEqual(scan.drawingPitches?.map(item=>item.degrees),[38.6,29,32]);
+ const readings=scan.drawingPitches!;
+ assert.deepEqual(readings.map(item=>item.degrees),[38.6,29,32]);
+ assert.deepEqual(readings[0].faceMatches?.map(match=>match.faceNumber),[1]);
+ assert.equal(suggestedDrawingPitch(readings,1).preferred?.degrees,38.6);
+ assert.equal(suggestedDrawingPitch(readings,2).preferred?.degrees,29);
+ assert.equal(suggestedDrawingPitch(readings,3).preferred,undefined);
+ const conflict={...readings[2],faceMatches:[{faceNumber:1,reason:'Different single-angle note aimed at this face.'}]};
+ assert.deepEqual(suggestedDrawingPitch([...readings,conflict],1),{preferred:undefined,conflicts:true});
  assert.equal(applyImagePitchCorrection(context.source,context.plan,scan).geometry.faces[0].pitch,null);
  const job = {...initialState('Drawing pitch review','Roof covering'),source:context.source,plan:context.plan,attempts:[{
   id:'scan-1',started:record.at,state:'completed' as const,sourceHash:context.source.hash,imageHash:context.plan.hash,sourcePage:context.plan.page,scan,

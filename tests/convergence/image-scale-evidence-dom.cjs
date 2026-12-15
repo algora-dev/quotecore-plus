@@ -33,7 +33,7 @@ window.render=(mode='provisional')=>{
   const validation=mode==='verified'?validateImageScaleGraphics(source,plan,observations,new Uint8Array(window.pixels),plan.renderFrame):null;
   const proof=buildImageScaleEvidence(source,plan,scan,observations,validation);
   const saved = mode==='legacy'||mode==='offline'?scan:{...scan,scaleEvidence:proof,
-    ...(mode==='pitch'?{drawingPitches:[{view:'Front elevation',kind:'elevation',a:{x:71,y:70},b:{x:171,y:177},degrees:47}]}:{})};
+    ...(mode==='pitch'?{drawingPitches:[{view:'Front elevation',kind:'elevation',a:{x:71,y:70},b:{x:171,y:177},degrees:47,faceMatches:[{faceNumber:1,reason:'The front gable lines up with the plan ridge.'}]}]}:{})};
   const state={...initialState('Synthetic job','Roof covering'),source,plan,
     attempts:[{id:'scan',state:'completed',sourcePage:mode==='stale'?2:3,scan:saved}],
     estimatingAgent:{version:1,revision:1,sourceHash:source.hash,extraction:'image',page:3,stage:'review',mode:'agent',group:null,receipts:[]}};
@@ -195,8 +195,12 @@ async function main() {
     await wait(pitchChoice);
     assert.ok(query('svg[aria-label="Roof plan with numbered faces"]'));
     assert.ok(query('svg[aria-label="Front elevation pitch evidence on page 3"]'));
-    assert.ok(button(/^Confirm pitches/).disabled);
+    assert.equal(pitchChoice().value,'47');
+    assert.match(document.body.textContent,/front gable lines up with the plan ridge/);
     assert.equal(window.calls.length,3);
+    pitchChoice().value = '';
+    pitchChoice().dispatchEvent(new window.Event('change',{bubbles:true}));
+    await wait(() => button(/^Confirm pitches/).disabled);
     pitchChoice().value = '47';
     pitchChoice().dispatchEvent(new window.Event('change',{bubbles:true}));
     await wait(() => button(/^Confirm pitches/)?.disabled === false);

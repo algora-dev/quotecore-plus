@@ -6,7 +6,7 @@ import type {Plan, Point, State} from '@/app/lib/intelligence/owner-pilot/core';
 import {currentPageScan} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
 import {applyImagePitchCorrection} from '@/app/lib/intelligence/owner-pilot/image-corrections';
 import {imageRoofReview} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
-import {readDrawingPitchObservations, type DrawingPitchObservation} from '@/app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
+import {readDrawingPitchObservations, suggestedDrawingPitch, type DrawingPitchObservation} from '@/app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
 import {DrawingEvidenceDetail} from './DrawingEvidenceDetail';
 import {useRetainedDrawingImage} from './native-plan-preview';
 import {useRoofSvgViewport} from './useRoofSvgViewport';
@@ -29,7 +29,7 @@ export function ImagePitchEditor(props: Props) {
 function PitchFields({state, busy, open, save}: Props) {
   const source = state.source!, plan = state.plan!, scan = currentPageScan(state)!;
   const effective = applyImagePitchCorrection(source, plan, scan, state.imagePitchCorrection);
-  const [values, setValues] = useState(effective.geometry.faces.map(face => face.pitch === null ? '' : String(face.pitch)));
+  const [edits, setEdits] = useState<Record<number, string>>({});
   const [manual, setManual] = useState<DrawingPitchObservation[]>([]);
   const [measuring, setMeasuring] = useState(false);
   const [evidence, setEvidence] = useState('');
@@ -38,21 +38,31 @@ function PitchFields({state, busy, open, save}: Props) {
   const readings = [...(scan.drawingPitches ?? []), ...manual];
   const {preview, retry} = useRetainedDrawingImage(open, plan);
   const background = typeof preview === 'object' ? preview.url : '';
+  const suggestions = scan.geometry.faces.map((_, index) => suggestedDrawingPitch(background ? readings : [], index + 1));
+  const values = effective.geometry.faces.map((face, index) => {
+    const initial = face.pitch ?? (state.imagePitchCorrection ? undefined : suggestions[index].preferred?.degrees);
+    return edits[index] ?? (initial === undefined ? '' : String(initial));
+  });
   const choices = background ? [...new Set(readings.map(item => item.degrees))] : [];
   const valid = values.every(value => value.trim() ? Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 75 : !confirmAll);
   const faces = values.flatMap((value, index) => value.trim() && (confirmAll || Number(value) !== scan.geometry.faces[index].pitch)
     ? [{faceId:`scan-face-${index + 1}`,pitch:Number(value)}] : []);
-  const cited = background ? readings.filter(item => faces.some(face => face.pitch === item.degrees)) : [];
+  const cited = background ? faces.flatMap(face => {
+    const faceNumber = Number(face.faceId.slice('scan-face-'.length));
+    const matching = readings.filter(item => item.degrees === face.pitch);
+    const linked = matching.find(item => item.faceMatches?.some(match => match.faceNumber === faceNumber));
+    return linked ?? matching[0] ?? [];
+  }) : [];
   const citedDegrees = new Set(cited.map(item => item.degrees));
   const needsReference = faces.some(face => !citedDegrees.has(face.pitch)) || !faces.length;
   const citations = [...new Set(cited.map(item => `Page ${plan.page}, ${item.view}: ${item.kind === 'elevation' ? 'approx. ' : ''}${item.degrees}° (image endpoints ${Math.round(item.a.x)},${Math.round(item.a.y)} to ${Math.round(item.b.x)},${Math.round(item.b.y)})`))];
   const reference = [evidence.trim(), ...citations.filter(citation => !evidence.includes(citation))].filter(Boolean).join('; ');
-  const change = (index: number, value: string) => setValues(old => old.map((prior, i) => i === index ? value : prior));
+  const change = (index: number, value: string) => setEdits(old => ({...old, [index]: value}));
 
   return <section className="qc-owner-card" aria-label="Review roof pitches">
     <h3>Review roof pitches</h3>
     {pitchIssue && <p className="qc-owner-warning">{pitchIssue}</p>}
-    <p>Check the marked slopes against the drawing and assign a pitch to each matching roof face. Confirmed pitches update sloped areas and other pitch-dependent quantities.</p>
+    <p>Check the suggested face assignments against the marked drawing. Edit any pitch before confirming it for slope-dependent quantities.</p>
     {coverageIssue && <p>Pitch changes apply to the faces shown in the scan.</p>}
     {preview === 'loading' && <p role="status">Loading the saved drawing…</p>}
     {preview === 'failed' && <p role="status">Drawing preview unavailable. <QcButton size="sm" onClick={retry}>Retry preview</QcButton></p>}
@@ -61,6 +71,9 @@ function PitchFields({state, busy, open, save}: Props) {
         <strong>{item.kind === 'elevation' ? '≈' : ''}{item.degrees}° · {item.view}</strong>
         <DrawingEvidenceDetail plan={plan} background={background} a={item.a} b={item.b}
           label={`${item.view} pitch evidence on page ${plan.page}`} box={item.kind === 'printed'}/>
+        {!!item.faceMatches?.length && <ul>{item.faceMatches.map(match => <li key={match.faceNumber}>
+          <strong>Face {match.faceNumber}</strong> · {match.reason}
+        </li>)}</ul>}
       </div>)}
     </div>}
     <div className="qc-owner-actions">
@@ -77,6 +90,8 @@ function PitchFields({state, busy, open, save}: Props) {
           disabled={busy} value={values[index]} placeholder={face.pitch === null ? 'Unknown' : String(face.pitch)}
           onChange={event => change(index, event.target.value)}/>
       </label>
+      {suggestions[index].conflicts ? <p className="qc-owner-warning">Drawing readings differ for this face. Check the evidence and choose a pitch.</p> :
+        suggestions[index].preferred && <p>Suggested from {suggestions[index].preferred.view}</p>}
       {!!choices.length && <select className="qc-owner-input" aria-label={`Choose a drawing pitch for face ${index + 1}`}
         disabled={busy} value={choices.some(value => String(value) === values[index]) ? values[index] : ''}
         onChange={event => change(index, event.target.value)}>
@@ -92,7 +107,7 @@ function PitchFields({state, busy, open, save}: Props) {
     </label>}
     {reference.length > 1000 && <p role="alert">Shorten the pitch reference before saving.</p>}
     <div className="qc-owner-actions">
-      {state.imagePitchCorrection && <QcButton disabled={busy} onClick={() => setValues(scan.geometry.faces.map(face => face.pitch === null ? '' : String(face.pitch)))}>
+      {state.imagePitchCorrection && <QcButton disabled={busy} onClick={() => setEdits(Object.fromEntries(scan.geometry.faces.map((face, index) => [index, face.pitch === null ? '' : String(face.pitch)])))}>
         Restore original pitch entries
       </QcButton>}
       <QcButton variant="primary" disabled={busy || !valid || (!faces.length && !state.imagePitchCorrection?.faces.length) ||

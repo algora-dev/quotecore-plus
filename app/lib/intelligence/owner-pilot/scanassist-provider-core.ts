@@ -7,7 +7,7 @@ import {bindImageScaleObservations,imageScaleObservationSchema,type ImageScaleOb
 import {drawingPitchObservationSchema,readDrawingPitchObservations} from './drawing-pitch-evidence';
 
 const LEGACY_SCANASSIST_PROMPT_VERSION='quotecore-scanassist-native-contract-v2';
-export const SCANASSIST_PROMPT_VERSION='quotecore-scanassist-native-contract-v6';
+export const SCANASSIST_PROMPT_VERSION='quotecore-scanassist-native-contract-v7';
 export const SCANASSIST_MAX_OUTPUT_TOKENS=12000;
 export type ScanAssistContext={source:Source;plan:Plan;scope:string;rules:AgentRule[]};
 export type ScanAssistRecord={at:string;ruleVersions:string[];previousRequestIds?:string[]};
@@ -24,7 +24,7 @@ Establish the roof-cover outline and then trace physical ridge, hip, valley and 
 Use the original image pixel coordinates with a top-left origin. Return non-overlapping face polygons as unclosed rings and each edge once with exactly two endpoints. Split any change in edge direction into separate edges. Do not calculate any quantity. A dimension is a clearly labelled real-world span, converted to metres, with its actual visible dimension endpoints. On a mixed-scale sheet, only suggest a dimension or scale bar for the traced roof view. Omit ambiguous dimensions. A dimension suggestion is not confirmation of scale. Note unknown openings, pitch, scope, penetrations, drainage, roof levels and specifications. Missing evidence is not evidence of absence. Return no chain-of-thought, private document quotations or invented certainty.`;
 
 const SCAN_SCALE_EVIDENCE='In scaleEvidence, list separate drawing views, including the roof and any differently scaled supporting views. Use tight bounds around each actual drawing. Record printed ratios and marked scale bars or dimension lines with their original visible endpoints and metric lengths. A shared scale bar outside a view may support it only when its printed ratio matches the view label. Record the ratio printed at the scale bar in the span denominator, or null if none is printed. Never apply a supporting view scale to the roof. Record explicit not-to-scale markings. Return an empty views array when evidence is unreadable.';
-const DRAWING_PITCH_EVIDENCE='In drawingPitches, return up to six observations from this image only. For kind printed, mark opposite pixel corners of the exact single-angle annotation and include its printedDegrees. Skip generic specification ranges, tile minimums and details that are not linked to this roof. For kind elevation, mark the original pixel endpoints of a straight eave-to-ridge slope in an orthographic elevation or section that shows the true rise and horizontal run of this job’s roof. Set printedDegrees null. Skip oblique views, perspective, foreshortened hips, adjoining properties, schematic details, and lines that only look like roof slopes. Use the drawing view label. Do not assign a suggested pitch to a roof face. Return [] if the evidence is ambiguous.';
+const DRAWING_PITCH_EVIDENCE='In drawingPitches, return up to six observations from this image only. For kind printed, mark opposite pixel corners of the exact single-angle annotation and include its printedDegrees. Skip generic specification ranges, tile minimums and details that are not linked to this roof. For kind elevation, mark the original pixel endpoints of a straight eave-to-ridge slope in an orthographic elevation or section that shows the true rise and horizontal run of this job’s roof. Set printedDegrees null. Skip oblique views, perspective, foreshortened hips, adjoining properties, schematic details, and lines that only look like roof slopes. Use the drawing view label. For each reading, propose faceMatches using the one-based positions in your final faces array. Register the elevation or section to the roof plan using view direction, section cuts, matching ridge and eave positions, gable orientation, and visible roof offsets. Match each plane only where the drawing supports the same slope, including corroborated opposite faces. Do not infer identical pitch from adjacency, mirrored appearance alone, or a nearby slope. Give a short concrete reason for each linked face. Use an empty faceMatches array when the reading is usable but cannot be linked to a specific face. Keep conflicting evidence as separate readings. Return no drawingPitches when pitch evidence itself is ambiguous.';
 const roofCoverage=['whole-roof','partial','uncertain'] as const;
 const scanAssistSchema={...geometrySchema,required:[...geometrySchema.required,'scaleEvidence','roofCoverage','drawingPitches'],
  properties:{...geometrySchema.properties,scaleEvidence:imageScaleObservationSchema,drawingPitches:drawingPitchObservationSchema,roofCoverage:{type:'string',enum:[...roofCoverage]}}};
@@ -92,7 +92,10 @@ export function recoverScanAssistCandidate(ctx:ScanAssistContext,attempt:Attempt
   const geometry=parseGeometry(repaired,ctx.plan.width,ctx.plan.height);
   // Old failed receipts did not retain rule versions. Keep that provenance
   // empty and require a fresh scale confirmation in the saved-job review.
-  return bindScan(ctx,geometry,receipt,attempt.started,[],LEGACY_SCANASSIST_PROMPT_VERSION);
+  const result=bindScan(ctx,geometry,receipt,attempt.started,[],LEGACY_SCANASSIST_PROMPT_VERSION);
+  const drawingPitches=object(raw)?readDrawingPitchObservations(raw.drawingPitches,ctx.plan,geometry.faces.length):[];
+  if(drawingPitches.length)result.scan.drawingPitches=drawingPitches;
+  return result;
  }catch{return null;}
 }
 
@@ -127,7 +130,7 @@ export function parseScanAssistResponse(ctx:ScanAssistContext,raw:unknown,record
  if(object(parsed)){
   const coverage=roofCoverage.find(value=>value===parsed.roofCoverage);
   if(coverage)result.scan.roofCoverage=coverage;
-  const drawingPitches=readDrawingPitchObservations(parsed.drawingPitches,ctx.plan);
+  const drawingPitches=readDrawingPitchObservations(parsed.drawingPitches,ctx.plan,result.scan.geometry.faces.length);
   if(drawingPitches.length)result.scan.drawingPitches=drawingPitches;
  }
  if(ctx.source.kind!=='image'&&object(parsed)&&'scaleEvidence' in parsed){
