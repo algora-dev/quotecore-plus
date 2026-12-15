@@ -228,7 +228,7 @@ export function prepareReviewScopeAction(state:State,revision:number,packet:Revi
  ensure(packet.actorId===actor&&packet.revision===revision,'current scope review actor and revision');
  const {task,action:chosen}=validateReviewTaskAction(packet,raw);
  const ignore=chosen.kind==='ignore_scope',restore=chosen.kind==='restore_scope';
- ensure(task.requirement&&((ignore&&task.id===`quantity:${task.requirement}`&&task.status==='held'&&task.priority==='blocker')||(restore&&task.id===`scope:excluded:${task.requirement}`&&task.status==='resolved')),'current omission or excluded scope item');
+ ensure(task.requirement&&((ignore&&task.id===`quantity:${task.requirement}`&&((task.status==='held'&&task.priority==='blocker')||(task.status==='needs-review'&&task.priority==='review')))||(restore&&task.id===`scope:excluded:${task.requirement}`&&task.status==='resolved')),'current omission or excluded scope item');
  const roof=agentScopeCandidateRoof(state);ensure(roof&&task.sourceHash===roof.sourceHash,'current omission source');
  const row=requirementReview(roof,state.roofScopeHistory).find(r=>r.id===task.requirement);
  ensure(row&&(ignore&&row.applicability!=='excluded'&&(row.quantity?.value===null||row.quantity?.value===undefined||row.quantity.value<=0)||restore&&row.applicability==='excluded'),'current omitted quantity or scope exclusion');

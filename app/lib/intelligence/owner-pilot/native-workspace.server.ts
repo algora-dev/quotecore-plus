@@ -1,6 +1,7 @@
 import 'server-only';
 import {createHash} from 'node:crypto';
 import sharp from 'sharp';
+import {randomNonce,signHmacToken,verifyHmacToken} from '../../security/hmacToken';
 import type {SupabaseClient} from '@supabase/supabase-js';
 import type {Database,Json} from '../../supabase/database.types';
 import {createAdminClient} from '../../supabase/admin';
@@ -72,7 +73,7 @@ function createQuoteFileRetentionPorts(admin:SupabaseClient,companyId:string):Qu
  const typedAdmin=admin as unknown as SupabaseClient<Database>;
  return {
   async uploadObject(storagePath,bytes,contentType){
-   const {error}=await admin.storage.from(BUCKETS.QUOTE_DOCUMENTS).upload(storagePath,bytes,{contentType,upsert:true});
+   const {error}=await admin.storage.from(BUCKETS.QUOTE_DOCUMENTS).upload(storagePath,bytes,{contentType,upsert:false});
    return {error:error?.message??null};
   },
   async finaliseUpload(input){
@@ -385,14 +386,32 @@ export async function retryNativeWorkspaceDrawings(
  return {quoteId,drawingRetention};
 }
 
-/** Mint a signed QUOTE-DOCUMENTS upload URL for the rendered selected PDF page PNG. */
+type PlanUploadReceipt={
+ purpose:'intelligence-plan-v1';
+ companyId:string;
+ userId:string;
+ quoteId:string;
+ jobId:string;
+ revision:number;
+ sourceHash:string;
+ page:number;
+ size:number;
+ hash:string;
+ path:string;
+ exp:number;
+ nonce:string;
+};
+
+/** Mint a signed QUOTE-DOCUMENTS upload URL + HMAC receipt for the rendered selected PDF page PNG. */
 export async function mintNativeWorkspacePlanImageUpload(
  access:Access,
  job:WorkspaceJob,
- input:{quoteId:string;page:number;size:number},
-):Promise<{alreadyVerified:true;drawingRetention:DrawingRetentionStatus}|{alreadyVerified:false;bucket:string;storagePath:string;token:string}>{
+ input:{quoteId:string;page:number;size:number;hash:string},
+):Promise<{alreadyVerified:true;drawingRetention:DrawingRetentionStatus}|{alreadyVerified:false;bucket:string;storagePath:string;token:string;receipt:string}>{
  authorizeWorkspace(access);
- ensure(isUuid(input.quoteId)&&Number.isInteger(input.page)&&input.page>=1&&input.page<=500&&Number.isSafeInteger(input.size)&&input.size>=1&&input.size<=MAX_PNG,'Valid rendered plan page upload required');
+ ensure(isUuid(input.quoteId)&&Number.isInteger(input.page)&&input.page>=1&&input.page<=500&&Number.isSafeInteger(input.size)&&input.size>=1&&input.size<=MAX_PNG&&/^[a-f0-9]{64}$/.test(input.hash),'Valid rendered plan page upload required');
+ const planSelection=resolveSelectedPlanSelection(job.state);
+ ensure(planSelection&&planSelection.sourceKind==='pdf'&&planSelection.page===input.page,'The selected roof plan page changed. Reload the job and retry.');
  const admin=createAdminClient() as unknown as SupabaseClient,user=await createSupabaseServerClient() as unknown as SupabaseClient;
  const link=await user.from('intelligence_native_workspaces').select('quote_id').eq('job_id',job.id).eq('company_id',access.companyId).eq('user_id',access.userId).maybeSingle();
  ensure(!link.error&&link.data?.quote_id===input.quoteId,'Linked Job Space does not match this job.');
@@ -407,46 +426,78 @@ export async function mintNativeWorkspacePlanImageUpload(
   claimedSize:input.size,
  });
  if(!mint.ok)throw Error(mint.message);
- return {alreadyVerified:false,bucket:mint.bucket,storagePath:mint.storagePath,token:mint.token};
+ const receipt=signHmacToken<PlanUploadReceipt>({
+  purpose:'intelligence-plan-v1',
+  companyId:access.companyId,
+  userId:access.userId,
+  quoteId:input.quoteId,
+  jobId:job.id,
+  revision:job.revision,
+  sourceHash:planSelection.sourceHash,
+  page:input.page,
+  size:input.size,
+  hash:input.hash,
+  path:mint.storagePath,
+  exp:Date.now()+15*60*1000,
+  nonce:randomNonce(),
+ },'SUPABASE_SERVICE_ROLE_KEY');
+ return {alreadyVerified:false,bucket:mint.bucket,storagePath:mint.storagePath,token:mint.token,receipt};
 }
 
-/** Verify an uploaded rendered plan page PNG, run finaliseUpload + thumbnail + metadata
- * insert + readback verification, and return the complete DrawingRetentionStatus. */
+/** Verify an uploaded rendered plan page PNG against its HMAC upload receipt, run finaliseUpload
+ * + thumbnail + metadata insert + readback verification, and return DrawingRetentionStatus. */
 export async function commitNativeWorkspacePlanImageUpload(
  access:Access,
  job:WorkspaceJob,
- input:{quoteId:string;storagePath:string;page:number;hash:string;fileName:string},
+ input:{quoteId:string;receipt:string;page:number;hash:string;fileName:string},
 ):Promise<{quoteId:string;drawingRetention:DrawingRetentionStatus}>{
  authorizeWorkspace(access);
- ensure(isUuid(input.quoteId)&&Number.isInteger(input.page)&&input.page>=1&&input.page<=500&&/^[a-f0-9]{64}$/.test(input.hash),'Valid rendered plan commit required');
- ensure(input.storagePath.startsWith(`${access.companyId}/${input.quoteId}/`)&&!input.storagePath.includes('..')&&!input.storagePath.includes('//'),'Plan upload path must stay inside the linked quote folder.');
+ ensure(isUuid(input.quoteId)&&Number.isInteger(input.page)&&input.page>=1&&input.page<=500&&/^[a-f0-9]{64}$/.test(input.hash)&&typeof input.receipt==='string'&&input.receipt.length>0,'Valid rendered plan commit required');
+ const planSelection=resolveSelectedPlanSelection(job.state);
+ ensure(planSelection&&planSelection.sourceKind==='pdf'&&planSelection.page===input.page,'The selected roof plan page changed. Reload the job and retry.');
+ const receipt=verifyHmacToken<PlanUploadReceipt>(input.receipt,'SUPABASE_SERVICE_ROLE_KEY');
+ ensure(
+  receipt?.purpose==='intelligence-plan-v1'&&
+  receipt.companyId===access.companyId&&
+  receipt.userId===access.userId&&
+  receipt.quoteId===input.quoteId&&
+  receipt.jobId===job.id&&
+  receipt.revision===job.revision&&
+  receipt.sourceHash===planSelection.sourceHash&&
+  receipt.page===input.page&&
+  receipt.hash===input.hash&&
+  receipt.path.startsWith(`${access.companyId}/${input.quoteId}/`)&&
+  !receipt.path.includes('..')&&
+  !receipt.path.includes('//'),
+  'This plan upload receipt is invalid or expired. Retry drawing copy.',
+ );
  const admin=createAdminClient() as unknown as SupabaseClient,user=await createSupabaseServerClient() as unknown as SupabaseClient;
  const link=await user.from('intelligence_native_workspaces').select('quote_id').eq('job_id',job.id).eq('company_id',access.companyId).eq('user_id',access.userId).maybeSingle();
  ensure(!link.error&&link.data?.quote_id===input.quoteId,'Linked Job Space does not match this job.');
 
  const ports=createQuoteFileRetentionPorts(admin,access.companyId);
- const downloaded=await admin.storage.from(BUCKETS.QUOTE_DOCUMENTS).download(input.storagePath);
- if(downloaded.error||!downloaded.data||downloaded.data.size<1||downloaded.data.size>MAX_PNG){
-  await ports.removeStorageObject(input.storagePath);
+ const downloaded=await admin.storage.from(BUCKETS.QUOTE_DOCUMENTS).download(receipt.path);
+ if(downloaded.error||!downloaded.data||downloaded.data.size!==receipt.size||receipt.size>MAX_PNG){
+  await ports.removeStorageObject(receipt.path);
   throw Error('Uploaded plan page image could not be read from storage. Retry opening Digital Takeoff.');
  }
  const fileBytes=Buffer.from(await downloaded.data.arrayBuffer());
  const actualHash=createHash('sha256').update(fileBytes).digest('hex');
- if(actualHash!==input.hash){
-  await ports.removeStorageObject(input.storagePath);
+ if(actualHash!==receipt.hash){
+  await ports.removeStorageObject(receipt.path);
   throw Error('Uploaded plan page image checksum mismatch. Retry opening Digital Takeoff.');
  }
  const meta=await sharp(fileBytes,{limitInputPixels:16000000}).metadata();
  if(meta.format!=='png'||!meta.width||!meta.height||meta.width<200||meta.height<200||meta.width*meta.height>16000000||(meta.pages??1)!==1){
-  await ports.removeStorageObject(input.storagePath);
+  await ports.removeStorageObject(receipt.path);
   throw Error('Rendered plan image format or dimensions are unsupported.');
  }
- const planSelection=resolveSelectedPlanSelection(job.state);
- if(planSelection?.coordinateBasis&&planSelection.coordinateBasis.width>0&&planSelection.coordinateBasis.height>0){
-  const expectedRatio=planSelection.coordinateBasis.width/planSelection.coordinateBasis.height;
+ if(planSelection.coordinateBasis&&planSelection.coordinateBasis.width>0&&planSelection.coordinateBasis.height>0){
+  const {width,height,rotation}=planSelection.coordinateBasis;
+  const expectedRatio=rotation===90||rotation===270?height/width:width/height;
   const actualRatio=meta.width/meta.height;
   if(Math.abs(actualRatio/expectedRatio-1)>0.02){
-   await ports.removeStorageObject(input.storagePath);
+   await ports.removeStorageObject(receipt.path);
    throw Error('Rendered plan image aspect ratio does not match the selected PDF page frame.');
   }
  }
@@ -454,12 +505,12 @@ export async function commitNativeWorkspacePlanImageUpload(
   companyId:access.companyId,
   userId:access.userId,
   quoteId:input.quoteId,
-  storagePath:input.storagePath,
+  storagePath:receipt.path,
   fileName:input.fileName.slice(0,250),
   bytes:fileBytes,
   width:meta.width,
   height:meta.height,
-  planSelection:planSelection?{...planSelection,page:input.page,imageHash:actualHash,coordinateBasis:planSelection.coordinateBasis?{...planSelection.coordinateBasis,renderWidth:meta.width,renderHeight:meta.height}:undefined}:undefined,
+  planSelection:{...planSelection,page:input.page,imageHash:actualHash,coordinateBasis:planSelection.coordinateBasis?{...planSelection.coordinateBasis,renderWidth:meta.width,renderHeight:meta.height}:undefined},
  },ports);
  if(committed.status!=='verified'){
   throw Error(committed.error??'Rendered plan image could not be verified on the Job Space.');

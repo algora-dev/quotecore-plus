@@ -1,5 +1,6 @@
 'use client';
-import {EstimatingAgent} from './EstimatingAgent';
+import dynamic from 'next/dynamic';
+const EstimatingAgent=dynamic(()=>import('./EstimatingAgent').then(m=>m.EstimatingAgent));
 import {JobWorkbench} from './JobWorkbench';
 import {nativeDraftCommand} from '@/app/lib/intelligence/owner-pilot/native-draft-command';
 import {renderJobPdfPage,buildJobPdfContactSheet} from './job-pdf-render';
@@ -28,29 +29,31 @@ import {scans as currentScans} from '@/app/lib/intelligence/owner-pilot/core';
 import type {trialOffcuts} from '@/app/lib/intelligence/owner-pilot/offcuts';
 import type {MemoryRecord} from '@/app/lib/intelligence/contracts/memory';
 import './owner-intelligence.css';
-import {StructuredGeometry} from './StructuredGeometry';
+const StructuredGeometry=dynamic(()=>import('./StructuredGeometry').then(m=>m.StructuredGeometry));
 import {DocumentEvidence,RevisionComparison} from './RoofEvidence';
 import type {trialPdfOffcuts} from '@/app/lib/intelligence/structured-geometry/offcuts';
 import type {compareRevisions} from '@/app/lib/intelligence/structured-geometry/roof-recognition';
-import {BusinessIntelligenceProfile,type BipResult} from './BusinessIntelligenceProfile';
+import type {BipResult} from './BusinessIntelligenceProfile';
+const BusinessIntelligenceProfile=dynamic(()=>import('./BusinessIntelligenceProfile').then(m=>m.BusinessIntelligenceProfile));
 import {CompanyRoofDefaults} from './CompanyRoofDefaults';
 import type {defaultsStatus,previewDefaults} from '@/app/lib/intelligence/owner-pilot/company-defaults';
-import {PlanMeasurementReview} from './PlanMeasurementReview';
+const PlanMeasurementReview=dynamic(()=>import('./PlanMeasurementReview').then(m=>m.PlanMeasurementReview));
 import {ImageScanMeasurementReview} from './ImageScanMeasurementReview';
 import {scanIntakeImage} from './scan-intake-image';
-import {DrawingSetPage,DossierRoof3D} from './DossierRoof3D';
+const DrawingSetPage=dynamic(()=>import('./DossierRoof3D').then(m=>m.DrawingSetPage));
+const DossierRoof3D=dynamic(()=>import('./DossierRoof3D').then(m=>m.DossierRoof3D));
 import {DataExport} from './DataExport';
-import {RoofRequirementsReview} from './RoofRequirementsReview';
+const RoofRequirementsReview=dynamic(()=>import('./RoofRequirementsReview').then(m=>m.RoofRequirementsReview));
 import type {methodStatus,proposeMethod} from '@/app/lib/intelligence/roofing/company-methods';
 import type {HandoffOptions,HandoffResult} from './RoofCostReview';
 import type {CostPreview,costOptions,prepareCandidateCosts,prepareProposalCosts} from '@/app/lib/intelligence/roofing/native-cost-review';
 import type {CanonicalRoof} from '@/app/lib/intelligence/roofing/canonical-review';
 import type {RequirementRow} from '@/app/lib/intelligence/roofing/requirements';
-import {PdfGeometryEvidence} from './PdfGeometryEvidence';
-import {RoofSkeletonReview} from './RoofSkeletonReview';
+const PdfGeometryEvidence=dynamic(()=>import('./PdfGeometryEvidence').then(m=>m.PdfGeometryEvidence));
+const RoofSkeletonReview=dynamic(()=>import('./RoofSkeletonReview').then(m=>m.RoofSkeletonReview));
 import {renderNativePlanPreview} from './native-plan-preview';
 type Row={id:string;revision:number;state:State;updated_at:string;summary?:OwnerJobSummary};type Report=ReturnType<typeof report>;type Rule={record:MemoryRecord;revokedAt:string|null};
-type Result=BipResult&{deletedJobId?:string;quoteId?:string;alreadyVerified?:boolean;drawingRetention?:DrawingRetentionStatus;linkedWorkspace?:LinkedWorkspaceSummary|null;linkedWorkspaces?:Record<string,LinkedWorkspaceSummary>;nativeWorkspace?:NativeWorkspaceResult;jobReview?:ReviewTaskPacket;reviewReprice?:boolean;candidate?:CanonicalRoof|null;reviewAction?:{kind:string;sourceId?:string};renderRequest?:{sourceHash:string;page:number|null;needsPage:boolean};upload?:{bucket:string;path:string;token:string};registered?:boolean;fileId?:string;agentReviewPreview?:CostPreview;businessPreferences?:BusinessPreferencesView;agentLive?:boolean;agentModel?:string;agentEnabled?:boolean;workerStatus?:string;handoffOptions?:HandoffOptions;handoff?:HandoffResult;handoffEnabled?:boolean;costReviewEnabled?:boolean;methodStatus?:ReturnType<typeof methodStatus>;methodProposal?:ReturnType<typeof proposeMethod>;options?:ReturnType<typeof costOptions>;preview?:CostPreview;prepared?:ReturnType<typeof prepareCandidateCosts>;proposalPrepared?:ReturnType<typeof prepareProposalCosts>;vocabularyAvailable?:boolean;proposalCostEnabled?:boolean;defaults?:ReturnType<typeof defaultsStatus>;defaultsProposal?:ReturnType<typeof previewDefaults>;roof?:CanonicalRoof;requirements?:RequirementRow[];requirementsVersion?:number;reviewRevision?:number;pdfOffcuts?:ReturnType<typeof trialPdfOffcuts>;revisionComparison?:ReturnType<typeof compareRevisions>;geometryEnabled?:boolean;scanRoutingEnabled?:boolean;ifcEnabled?:boolean;job?:Row;jobs?:Row[];rules?:Rule[];live?:boolean;model?:string|null;report?:Report;url?:string;bucket?:string;path?:string;token?:string;error?:string;offcuts?:ReturnType<typeof trialOffcuts>;budget?:{used:number;cap:number};matches?:{label:string;items:{name:string;library:string;type:string}[]}[]};
+type Result=BipResult&{deletedJobId?:string;quoteId?:string;alreadyVerified?:boolean;drawingRetention?:DrawingRetentionStatus;linkedWorkspace?:LinkedWorkspaceSummary|null;linkedWorkspaces?:Record<string,LinkedWorkspaceSummary>;nativeWorkspace?:NativeWorkspaceResult;jobReview?:ReviewTaskPacket;reviewReprice?:boolean;candidate?:CanonicalRoof|null;reviewAction?:{kind:string;sourceId?:string};renderRequest?:{sourceHash:string;page:number|null;needsPage:boolean};upload?:{bucket:string;path:string;token:string;receipt?:string};registered?:boolean;fileId?:string;agentReviewPreview?:CostPreview;businessPreferences?:BusinessPreferencesView;agentLive?:boolean;agentModel?:string;agentEnabled?:boolean;workerStatus?:string;handoffOptions?:HandoffOptions;handoff?:HandoffResult;handoffEnabled?:boolean;costReviewEnabled?:boolean;methodStatus?:ReturnType<typeof methodStatus>;methodProposal?:ReturnType<typeof proposeMethod>;options?:ReturnType<typeof costOptions>;preview?:CostPreview;prepared?:ReturnType<typeof prepareCandidateCosts>;proposalPrepared?:ReturnType<typeof prepareProposalCosts>;vocabularyAvailable?:boolean;proposalCostEnabled?:boolean;defaults?:ReturnType<typeof defaultsStatus>;defaultsProposal?:ReturnType<typeof previewDefaults>;roof?:CanonicalRoof;requirements?:RequirementRow[];requirementsVersion?:number;reviewRevision?:number;pdfOffcuts?:ReturnType<typeof trialPdfOffcuts>;revisionComparison?:ReturnType<typeof compareRevisions>;geometryEnabled?:boolean;scanRoutingEnabled?:boolean;ifcEnabled?:boolean;job?:Row;jobs?:Row[];rules?:Rule[];live?:boolean;model?:string|null;report?:Report;url?:string;bucket?:string;path?:string;token?:string;error?:string;offcuts?:ReturnType<typeof trialOffcuts>;budget?:{used:number;cap:number};matches?:{label:string;items:{name:string;library:string;type:string}[]}[]};
 async function request(body:Record<string,unknown>):Promise<Result>{const response=await fetch('/api/intelligence-owner',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});const r=await response.json().catch(()=>null) as Result|null;const ref=response.headers.get('X-QC-Support-Ref');if(!response.ok||!r||r.error)throw Error((r?.error??'Request unavailable. Refresh and check saved progress.')+(ref?` (Support: ${ref})`:''));return r;}
 const hash=async(f:File)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await f.arrayBuffer())),n=>n.toString(16).padStart(2,'0')).join('');
 const completed=(s:State)=>currentScans(s);
@@ -74,14 +77,23 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
  const [agentEnabled,setAgentEnabled]=useState(false),[agentAdvanced,setAgentAdvanced]=useState(false),[workerStatus,setWorkerStatus]=useState<string>();const agentRef=useRef(false);
  const [geometryEnabled,setGeometryEnabled]=useState(false),[ifcEnabled,setIfcEnabled]=useState(false),[scanRoutingEnabled,setScanRoutingEnabled]=useState(false);
  const stopPreparation=useRef(false),advancingRef=useRef(false);const [advancing,setAdvancing]=useState(false);
- const lock=useRef(false),pageRef=useRef(0),createId=useRef(''),routingRef=useRef(false),previewRequested=useRef('');const picker=usePdfPagePicker({suggestRoofPages:true,onSelectedPage:p=>{pageRef.current=p;}});
+ const lock=useRef(false),pageRef=useRef(0),createId=useRef(''),routingRef=useRef(false),previewRequested=useRef(''),listRevision=useRef(0);const picker=usePdfPagePicker({suggestRoofPages:true,onSelectedPage:p=>{pageRef.current=p;}});
  const [pending,setPending]=useState<{kind:'pdf'|'png'|'image';name:string;size:number;hash:string;page:number;fileId?:string;sourceHash?:string;renderFrame?:NonNullable<State['plan']>['renderFrame']}|null>(null);
  const storageKey=(id:string)=>`qc-owner-upload:${id}`;
  function storePending(id:string,p:typeof pending){setPending(p);try{if(p)sessionStorage.setItem(storageKey(id),JSON.stringify(p));else sessionStorage.removeItem(storageKey(id));}catch{}}
  function run(label:string,fn:()=>Promise<void>){if(lock.current)return;lock.current=true;setBusy(label);setError('');void fn().catch(e=>setError(e instanceof Error?e.message:'Operation unavailable.')).finally(()=>{lock.current=false;setBusy('');});}
- async function list(){const r=await request({action:'list'});setJobs(r.jobs??[]);setLinkedWorkspaces(r.linkedWorkspaces??{});agentRef.current=!!r.agentEnabled;setAgentEnabled(agentRef.current);setLive(!!r.live);setAgentLive(!!r.agentLive);setNativeHandoffEnabled(!!r.handoffEnabled);setModel(r.model??null);setBudget(r.budget);routingRef.current=!!r.scanRoutingEnabled;setScanRoutingEnabled(routingRef.current);}
- async function load(id:string,init=false){const r=await request({action:'get',id});if(!r.job)throw Error('Job unavailable');setRow(r.job);setLinkedWorkspace(r.linkedWorkspace??null);setJobReview(r.jobReview??null);setCandidate(r.candidate??null);agentRef.current=!!r.agentEnabled;setAgentEnabled(agentRef.current);setGeometryEnabled(!!r.geometryEnabled);routingRef.current=!!r.scanRoutingEnabled;setScanRoutingEnabled(routingRef.current);setIfcEnabled(!!r.ifcEnabled);setResult(r.report??null);setOffcuts(undefined);setLive(!!r.live);setAgentLive(!!r.agentLive);setNativeHandoffEnabled(!!r.handoffEnabled);setModel(r.model??null);setBudget(r.budget);if(init){setAgentAdvanced(false);setWorkerStatus(undefined);setTolerance(String(r.job.state.policy.limitPercent));setReason(r.job.state.policy.reason??'');setWaste(String(r.job.state.waste));setNote(r.job.state.reviewNote);setCalPoints(r.job.state.calibration?.points??[]);setMetres(r.job.state.calibration?String(r.job.state.calibration.metres):'');setSelection(0);setMatches(undefined);setOffcuts(undefined);setDirections({});setOffcutConfirm(false);setConsent(false);setPreview('');setNewJob(false);try{const p=JSON.parse(sessionStorage.getItem(storageKey(id))??'null');if(p&&['pdf','png','image'].includes(p.kind)&&!(p.kind==='png'?r.job.state.plan:r.job.state.source))setPending(p);else storePending(id,null);}catch{storePending(id,null);}}if(r.job.state.plan&&!r.job.state.jobSources){const p=await request({action:'open',id,kind:'png'});setPreview(p.url??'');}return r.job;}
- useEffect(()=>{run('Loading Intelligence…',async()=>{await list();if(startTeach)setRules((await request({action:'rules'})).rules??[]);else if(!startNew&&startJobId)await load(startJobId,true);});},[]);
+ async function list(background=false){const requestId=++listRevision.current;const r=await request({action:'list'});if(requestId!==listRevision.current)return;setJobs(r.jobs??[]);setLinkedWorkspaces(r.linkedWorkspaces??{});if(background)return;agentRef.current=!!r.agentEnabled;setAgentEnabled(agentRef.current);setLive(!!r.live);setAgentLive(!!r.agentLive);setNativeHandoffEnabled(!!r.handoffEnabled);setModel(r.model??null);setBudget(r.budget);routingRef.current=!!r.scanRoutingEnabled;setScanRoutingEnabled(routingRef.current);}
+ async function load(id:string,init=false){const r=await request({action:'get',id});if(!r.job)throw Error('Job unavailable');setRow(r.job);setLinkedWorkspace(r.linkedWorkspace??null);setJobReview(r.jobReview??null);setCandidate(r.candidate??null);agentRef.current=!!r.agentEnabled;setAgentEnabled(agentRef.current);setGeometryEnabled(!!r.geometryEnabled);routingRef.current=!!r.scanRoutingEnabled;setScanRoutingEnabled(routingRef.current);setIfcEnabled(!!r.ifcEnabled);setResult(r.report??null);setOffcuts(undefined);setLive(!!r.live);setAgentLive(!!r.agentLive);setNativeHandoffEnabled(!!r.handoffEnabled);setModel(r.model??null);setBudget(r.budget);if(init){setAgentAdvanced(false);setWorkerStatus(undefined);setTolerance(String(r.job.state.policy.limitPercent));setReason(r.job.state.policy.reason??'');setWaste(String(r.job.state.waste));setNote(r.job.state.reviewNote);setCalPoints(r.job.state.calibration?.points??[]);setMetres(r.job.state.calibration?String(r.job.state.calibration.metres):'');setSelection(0);setMatches(undefined);setOffcuts(undefined);setDirections({});setOffcutConfirm(false);setConsent(false);setPreview('');setNewJob(false);try{const p=JSON.parse(sessionStorage.getItem(storageKey(id))??'null');if(p&&['pdf','png','image'].includes(p.kind)&&!(p.kind==='png'?r.job.state.plan:r.job.state.source))setPending(p);else storePending(id,null);}catch{storePending(id,null);}}if(r.job.state.plan&&!r.job.state.jobSources&&(!r.agentEnabled||!legacyAgentWorkbench(r.job.state))){const p=await request({action:'open',id,kind:'png'});setPreview(p.url??'');}return r.job;}
+ useEffect(()=>{run('Loading Intelligence…',async()=>{
+  if(!startTeach&&!startNew&&startJobId){
+   const opened=load(startJobId,true);
+   void list(true).catch(()=>{/* Dashboard refreshes when returning to job list. */});
+   await opened;
+   return;
+  }
+  await list();
+  if(startTeach)setRules((await request({action:'rules'})).rules??[]);
+ });},[]);
  // A current final preview is a read-only native calculation. Prepare it once
  // when the job is ready so the owner can confirm directly from the overview;
  // no model request, commercial approval or draft creation happens here.
@@ -96,6 +108,7 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
    if(latestRow.current?.id===row.id&&latestRow.current.revision===row.revision)setAgentReviewPreview(out.agentReviewPreview);
   });
  },[row?.id,row?.revision,jobReview?.fingerprint,candidate,agentReviewPreview,agentEnabled,busy]);
+ const retainsMeasurements=(action:string)=>['agent-reprice','agent-select-component','agent-material-settings','agent-material-clear'].includes(action);
  async function mutate(r:Row,action:string,more:Record<string,unknown>={}){
   let latest=revisionFor(r,latestRow.current,action);let out:Result;
   try{out=await request({...more,action,id:latest.id,revision:latest.revision});}catch(error){
@@ -106,7 +119,7 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
    if(action==='pdf-paths'&&latest.state.pdfEvidence)throw Error('Current extraction is already saved; review it.');
    out=await request({...more,action,id:latest.id,revision:latest.revision});
   }
-  if(!out.job||out.job.id!==latest.id||out.job.revision<latest.revision)throw Error('Job update not confirmed');setRow(out.job);setJobReview(null);setCandidate(null);return out.job;
+  if(!out.job||out.job.id!==latest.id||out.job.revision<latest.revision)throw Error('Job update not confirmed');setRow(out.job);setJobReview(null);if(!retainsMeasurements(action))setCandidate(null);return out.job;
  }
  async function upload(r:Row,kind:'pdf'|'png'|'image',f:File,page=0,allowRouting=scanRoutingEnabled){const max=kind==='pdf'?50*1048576:12*1048576;if(!f.size||f.size>max)throw Error('File too large or empty');if(kind==='pdf'&&!/\.pdf$/i.test(f.name))throw Error('Choose a PDF');const p={kind,name:f.name,size:f.size,hash:await hash(f),page};storePending(r.id,p);const u=await request({action:kind==='image'?'image-mint':'mint',id:r.id,revision:r.revision,kind,size:f.size});if(!u.bucket||!u.path||!u.token)throw Error('Upload unavailable');const {error}=await createClient().storage.from(u.bucket).uploadToSignedUrl(u.path,u.token,f,{contentType:kind==='pdf'?'application/pdf':'image/png'});if(error){throw await clientSupportError('client-upload','Upload not confirmed. Try registering the saved file, or select the same file again.');}await register(r,p,allowRouting);}
  async function register(r:Row,p:NonNullable<typeof pending>,allowRouting=scanRoutingEnabled){const registered=await mutate(r,p.kind==='image'?'image-register':'register',p);storePending(r.id,null);if(agentRef.current&&p.kind==='pdf'){setBusy('Inspecting original drawing — no AI request…');await inspectAgent(registered);return;}const prior=registered.state.scanRouting;const inspect=allowRouting&&!registered.state.pdfEvidence&&registered.state.source?.kind!=='image'&&(p.kind==='pdf'||p.kind==='png'&&(!prior||prior.status==='choose-page'||prior.page!==null&&prior.page!==p.page));if(inspect){setBusy('Inspecting original PDF vectors — no AI request…');try{await mutate(registered,'scan-route',p.kind==='png'?{page:p.page}:{});}finally{await load(r.id);}}else await load(r.id);}
@@ -230,12 +243,12 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
   const fileName=`${baseName}-page-${targetPage}.png`;
   const pngFile=new File([blob],fileName,{type:'image/png'});
   const fileHash=await hash(pngFile);
-  const minted=await request({action:'native-workspace-plan-mint',id:current.id,revision:current.revision,quoteId,page:targetPage,size:pngFile.size});
+  const minted=await request({action:'native-workspace-plan-mint',id:current.id,revision:current.revision,quoteId,page:targetPage,size:pngFile.size,hash:fileHash});
   if(minted.alreadyVerified)return minted.drawingRetention??retention;
-  if(!minted.upload)throw Error('Could not prepare plan image upload for Digital Takeoff. Retry drawing copy.');
+  if(!minted.upload||!minted.upload.receipt)throw Error('Could not prepare plan image upload for Digital Takeoff. Retry drawing copy.');
   const {error:upErr}=await createClient().storage.from(minted.upload.bucket).uploadToSignedUrl(minted.upload.path,minted.upload.token,pngFile,{contentType:'image/png'});
   if(upErr)throw await clientSupportError('client-upload','Could not upload rendered roof plan page to Job Space. Retry drawing copy.');
-  const committed=await request({action:'native-workspace-plan-commit',id:current.id,revision:current.revision,quoteId,storagePath:minted.upload.path,page:targetPage,hash:fileHash,fileName});
+  const committed=await request({action:'native-workspace-plan-commit',id:current.id,revision:current.revision,quoteId,receipt:minted.upload.receipt,page:targetPage,hash:fileHash,fileName});
   if(committed.linkedWorkspace)setLinkedWorkspace(committed.linkedWorkspace);
   return committed.drawingRetention??retention;
  }
@@ -269,7 +282,8 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
    if(retention?.planImage.status==='needs-render'){
     throw Error('The selected roof plan page image is still required for Digital Takeoff. Use Retry drawing copy to try again.');
    }
-   window.location.assign(`${href}/takeoff`);
+   const planParam=retention?.planImage.fileId?`?planFile=${encodeURIComponent(retention.planImage.fileId)}`:'';
+   window.location.assign(`${href}/takeoff${planParam}`);
   });
  }
  function retryWorkspaceDrawings(){
@@ -391,12 +405,12 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
   onIntakeModeChange={setIntakeMode}
   intakeConsent={intakeConsent}
   onIntakeConsentChange={setIntakeConsent}
-  onSubmitNewJob={()=>run('Uploading and preparing your roof estimate…',async()=>{
+  onSubmitNewJob={(saveOnly=false)=>run(saveOnly?'Saving your drawings for later…':'Uploading and preparing your roof estimate…',async()=>{
    const files=draftFiles;if(!files.length&&!advancedIntake)throw Error('Choose the job drawings first.');
    const jobScope=scopeText(scopeGroups,scope);if(!createId.current)createId.current=crypto.randomUUID();
    const made=await request({action:'create',id:createId.current,title:title.trim()||(files[0]?intakeName(files[0].name):'Roof estimate'),scope:jobScope});if(!made.job)throw Error('Job not created');
    let current=await load(made.job.id,true);createId.current='';
-   if(agentRef.current){current=await uploadJobFiles(current,files);if(files.length){const mode=intakeMode==='agent'&&agentLive&&intakeConsent?'agent':'native';current=await mutate(current,'job-start',{mode,consent:mode==='agent'});await advancePreparedJob(current,true);}}
+   if(agentRef.current){current=await uploadJobFiles(current,files);if(files.length&&!saveOnly){const mode=intakeMode==='agent'&&agentLive&&intakeConsent?'agent':'native';current=await mutate(current,'job-start',{mode,consent:mode==='agent'});await advancePreparedJob(current,true);}else if(saveOnly){await load(current.id);}}
    else if(files[0]){const f=files[0],pdf=/\.pdf$/i.test(f.name);await upload(current,pdf?'pdf':'image',pdf?f:await scanIntakeImage(f),pdf?0:1,routingRef.current);}
    setDraftFiles([]);setTitle('');setScope('');setScopeGroups(defaultRoofScope);setAdvancedIntake(false);setIntakeConsent(false);setIntakeMode('native');
   })}
@@ -406,7 +420,7 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
    await list();
   })}
   onDeleteJob={target=>run('Permanently deleting job…',async()=>{
-   await request({action:'job-delete',id:target.id,confirmed:true});
+   await request({action:'job-delete',id:target.id,revision:target.revision,confirmed:true});
    await list();
   })}
   onRefresh={()=>run('Refreshing jobs…',()=>list())}

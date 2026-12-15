@@ -4,19 +4,20 @@ compound paths, clipping, Form XObjects and transparency are not interpreted.
 """
 import hashlib, math, sys, json
 from pathlib import Path
-from pypdf import PdfReader
 from shapely.geometry import Polygon, LineString
 from shapely.errors import GEOSException
 from linework import polygonize_segments, MAX_SEGMENTS
 from roof_skeleton import MAX_RAW, reduce_strokes, proposal, fall_evidence
 from pdf_calibration import calibration
+from pdf_reader import strict_reader
 
 MAX_OPS=100000; MAX_POINTS=12000; MAX_CANDIDATES=100
 
 def extract_pdf(path,page_number,topology=False):
     path=Path(path)
     if not 0<path.stat().st_size<=20*1024*1024:raise ValueError('PDF exceeds native path pilot size limit')
-    reader=PdfReader(path,strict=True)
+    data=path.read_bytes()
+    reader=strict_reader(data)
     if reader.is_encrypted or not 1<=page_number<=len(reader.pages):raise ValueError('PDF page unavailable or encrypted')
     page=reader.pages[page_number-1]
     if page.rotation!=0 or float(page.user_unit)!=1 or list(page.mediabox)!=list(page.cropbox) or float(page.cropbox.left)!=0 or float(page.cropbox.bottom)!=0:raise ValueError('Rotated, cropped or nonstandard-unit PDF requires a qualified coordinate adapter')
@@ -134,7 +135,7 @@ def extract_pdf(path,page_number,topology=False):
     for p in candidates:
         if len(selected)>=MAX_CANDIDATES or n+len(p['ring'])>MAX_POINTS:break
         selected.append(p);n+=len(p['ring'])
-    result={'schemaVersion':1,'sourceHash':hashlib.sha256(path.read_bytes()).hexdigest(),'page':page_number,'width':w,'height':h,'coordinateFrame':{'units':'pdf-points','origin':'bottom-left','rotation':0,'userUnit':1,'crop':'media-box'},'paths':selected,'candidateCount':len(candidates),'omitted':counts,'engine':'pypdf top-level straight paint paths','truncated':len(selected)!=len(candidates)}
+    result={'schemaVersion':1,'sourceHash':hashlib.sha256(data).hexdigest(),'page':page_number,'width':w,'height':h,'coordinateFrame':{'units':'pdf-points','origin':'bottom-left','rotation':0,'userUnit':1,'crop':'media-box'},'paths':selected,'candidateCount':len(candidates),'omitted':counts,'engine':'pypdf top-level straight paint paths','truncated':len(selected)!=len(candidates)}
 
     # Top-level drawing-content evidence only; nested Form XObjects remain unknown.
     result['contentKind']='mixed' if vector_ops and image_ops else 'unknown' if unknown_objects else 'vector' if vector_ops else 'image' if image_ops else 'unknown'

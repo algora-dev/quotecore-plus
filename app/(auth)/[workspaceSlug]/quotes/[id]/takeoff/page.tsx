@@ -15,8 +15,10 @@ import { DemoFeatureGate } from '@/app/components/demo/DemoFeatureGate';
 
 export default async function Page({
   params,
+  searchParams,
 }: {
   params: Promise<{ workspaceSlug: string; id: string }>;
+  searchParams: Promise<{ planFile?: string | string[] }>;
 }) {
   const { workspaceSlug, id: quoteId } = await params;
   const profile = await requireCompanyContext();
@@ -102,18 +104,44 @@ export default async function Page({
     await admin.rpc('ensure_ai_system_components', { p_company_id: profile.company_id });
   }
 
-  // Load roof plan file (FIRST uploaded plan). planUrl is only the fallback
-  // for takeoff_pages rows without image_storage_path - those are always the
-  // FIRST plan upload (its image lives in quote_files), so ordering by most
-  // recent showed the newest plan's image on Page 1 (multi-plan bug 2026-07-05).
-  const { data: planFile } = await supabase
+  // Native pages without an explicit path use the earliest plan. Intelligence
+  // supplies a specific retained image. Never swap a different drawing under
+  // an existing page's calibration or annotations.
+  const requestedId = (await searchParams).planFile;
+  if (requestedId !== undefined && (typeof requestedId !== 'string' || !/^[a-f0-9-]{36}$/i.test(requestedId))) notFound();
+  const plans = () => supabase
     .from('quote_files')
-    .select('storage_path')
+    .select('id, storage_path, mime_type')
+    .eq('company_id', profile.company_id)
     .eq('quote_id', quoteId)
-    .eq('file_type', 'plan')
-    .order('uploaded_at', { ascending: true })
-    .limit(1)
-    .single();
+    .eq('file_type', 'plan');
+  const { data: firstPlan } = await plans().order('uploaded_at', { ascending: true }).limit(1).maybeSingle();
+  let planFile = firstPlan;
+  if (requestedId) {
+    const { data: requested } = await plans().eq('id', requestedId).eq('mime_type', 'image/png').maybeSingle();
+    if (!requested || !requested.storage_path.startsWith(`${profile.company_id}/${quoteId}/intelligence-plan-p`)) notFound();
+    const { data: pages, error } = await supabase
+      .from('takeoff_pages')
+      .select('image_storage_path')
+      .eq('quote_id', quoteId)
+      .order('page_order')
+      .limit(2);
+    const firstPath = pages?.[0]?.image_storage_path ?? firstPlan?.storage_path;
+    if (error || !pages || pages.length > 1 || (pages.length === 1 && firstPath !== requested.storage_path)) {
+      return (
+        <section className="mx-auto max-w-xl px-4 py-16">
+          <h2 className="text-base font-semibold text-slate-900">Review the existing takeoff</h2>
+          <p className="mt-2 text-sm text-slate-500">
+            This Job Space already has a saved takeoff plan or multiple pages. Open its existing takeoff to review saved measurements before changing drawings.
+          </p>
+          <a href={`/${workspaceSlug}/quotes/${quoteId}/takeoff`} className="qc-button mt-5" data-qc-variant="primary">
+            Open existing takeoff
+          </a>
+        </section>
+      );
+    }
+    planFile = requested;
+  }
 
   if (!planFile) {
     // Recovery state (bug 2026-09-21): the quote exists but its plan file
@@ -188,6 +216,7 @@ export default async function Page({
       quoteId={quoteId}
       quote={quote}
       planUrl={planUrl}
+      initialPlanPath={requestedId ? planFile.storage_path : undefined}
       components={components || []}
       collections={collections}
       hydrationData={hydrationData}

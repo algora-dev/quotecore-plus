@@ -42,6 +42,53 @@ export function scanAssistRequest(ctx:ScanAssistContext,imageDataUrl:string){
 
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const usageOf=(v:unknown)=>object(v)&&Number.isSafeInteger(v.input_tokens)&&Number.isSafeInteger(v.output_tokens)&&(v.input_tokens as number)>=0&&(v.output_tokens as number)>=0?{input:v.input_tokens as number,output:v.output_tokens as number}:null;
+const LEGACY_SCANASSIST_PROMPT_VERSION='quotecore-scanassist-native-contract-v2';
+
+/** Collapse exact intermediate collinear vertices on straight edges so valid
+ * model responses aren't rejected solely for subdividing a straight line. */
+function normalizeStraightEdges(raw:unknown,width:number,height:number):unknown{
+ if(!object(raw)||!Array.isArray(raw.edges))return raw;
+ let changed=false;
+ const edges=raw.edges.map(edge=>{
+  if(!object(edge)||!Array.isArray(edge.points)||edge.points.length<3||edge.points.length>40)return edge;
+  const vertices=edge.points as unknown[];
+  if(!vertices.every(v=>object(v)&&typeof v.x==='number'&&typeof v.y==='number'&&Number.isFinite(v.x)&&Number.isFinite(v.y)&&v.x>=0&&v.x<=width&&v.y>=0&&v.y<=height))return edge;
+  const pts=vertices as {x:number;y:number}[];
+  const first=pts[0],last=pts[pts.length-1];
+  const dx=last.x-first.x,dy=last.y-first.y,lengthSquared=dx*dx+dy*dy;
+  if(!(lengthSquared>0))return edge;
+  let previousProjection=0;
+  for(const vertex of pts.slice(1,-1)){
+   const x=vertex.x-first.x,y=vertex.y-first.y;
+   const projection=x*dx+y*dy;
+   const crossProductScale=Math.max(1,Math.abs(x*dy),Math.abs(y*dx));
+   if(Math.abs(x*dy-y*dx)>8*Number.EPSILON*crossProductScale||projection<=previousProjection||projection>=lengthSquared)return edge;
+   previousProjection=projection;
+  }
+  changed=true;
+  return {...edge,points:[first,last]};
+ });
+ return changed?{...raw,edges}:raw;
+}
+
+function bindScan(ctx:ScanAssistContext,geometry:Scan['geometry'],receipt:ScanAssistResult['receipt'],at:string,ruleVersions:string[],promptVersion=SCANASSIST_PROMPT_VERSION):ScanAssistResult{
+ const scan:BoundImageScan={requestId:receipt.requestId,model:AGENT_MODEL,at,sourceHash:ctx.source.hash,imageHash:ctx.plan.hash,ruleVersions:[...ruleVersions],geometry,usage:receipt.usage,sourcePage:ctx.plan.page,imageWidth:ctx.plan.width,imageHeight:ctx.plan.height,promptVersion,knowledgeVersion:ROOF_ESTIMATING_KNOWLEDGE_VERSION,reasoning:'medium'};
+ return {scan,receipt};
+}
+
+export function recoverScanAssistCandidate(ctx:ScanAssistContext,attempt:Attempt):ScanAssistResult|null{
+ const receipt=attempt.receipt;
+ if(attempt.state!=='failed'||attempt.scan||attempt.sourceHash!==ctx.source.hash||attempt.imageHash!==ctx.plan.hash||attempt.sourcePage!==ctx.plan.page
+   ||receipt?.model!==AGENT_MODEL||!receipt.requestId||receipt.requestId.length>200||!receipt.rawOutput||receipt.rawOutput.length>200000||!Number.isFinite(Date.parse(attempt.started)))return null;
+ try{
+  validateContext(ctx);
+  const raw:unknown=JSON.parse(receipt.rawOutput);
+  const repaired=normalizeStraightEdges(raw,ctx.plan.width,ctx.plan.height);
+  if(repaired===raw)return null;
+  const geometry=parseGeometry(repaired,ctx.plan.width,ctx.plan.height);
+  return bindScan(ctx,geometry,receipt,attempt.started,[],LEGACY_SCANASSIST_PROMPT_VERSION);
+ }catch{return null;}
+}
 
 export function parseScanAssistResponse(ctx:ScanAssistContext,raw:unknown,record:ScanAssistRecord):ScanAssistResult{
  validateContext(ctx);
@@ -54,7 +101,7 @@ export function parseScanAssistResponse(ctx:ScanAssistContext,raw:unknown,record
  const fail=(message:string,category:string):never=>{throw new ScanAssistResponseError(message,category,id,usage,retainedOutput);};
  if(raw.status!=='completed')fail('Image interpretation did not complete; retained evidence is unchanged',raw.status==='incomplete'?'scan_incomplete':'scan_provider_failure');
  if(!id||record.previousRequestIds?.includes(id))fail('Distinct image interpretation receipt required','scan_duplicate_receipt');
- if(raw.model!==undefined&&(typeof raw.model!=='string'||!/^gpt-6\.2-sol(?:-|$)/.test(raw.model)))fail('Image interpretation used an unexpected model','scan_model_mismatch');
+ if(raw.model!==undefined&&(typeof raw.model!=='string'||!(raw.model===AGENT_MODEL||raw.model.startsWith(AGENT_MODEL+'-'))))fail('Image interpretation used an unexpected model','scan_model_mismatch');
  if(!Array.isArray(raw.output)||raw.output.length>12||raw.output.some(v=>!object(v)))fail('Invalid image interpretation output','scan_invalid_response');
  const output=raw.output as Record<string,unknown>[];
  if(output.some(item=>item.type!=='message'&&item.type!=='reasoning'))fail('Image interpretation returned an unsupported action','scan_unexpected_action');
@@ -67,10 +114,9 @@ export function parseScanAssistResponse(ctx:ScanAssistContext,raw:unknown,record
  if(content.length!==1||content[0].type!=='output_text'||typeof content[0].text!=='string'||content[0].text.length>200000)fail('Image interpretation did not return the geometry contract','scan_invalid_geometry');
  const rawOutput=content[0].text as string;
  let geometry:Scan['geometry'];
- try{geometry=parseGeometry(JSON.parse(rawOutput),ctx.plan.width,ctx.plan.height);}catch{fail('Image geometry failed the existing native checks; retained evidence is unchanged','scan_invalid_geometry');}
+ try{geometry=parseGeometry(normalizeStraightEdges(JSON.parse(rawOutput),ctx.plan.width,ctx.plan.height),ctx.plan.width,ctx.plan.height);}catch{fail('Image geometry failed the existing native checks; retained evidence is unchanged','scan_invalid_geometry');}
  if(typeof record.at!=='string'||!Number.isFinite(Date.parse(record.at))||!Array.isArray(record.ruleVersions)||record.ruleVersions.some(v=>typeof v!=='string'||v.length>200)||record.ruleVersions.length>1000)fail('Image receipt provenance is invalid','scan_invalid_provenance');
- const scan:BoundImageScan={requestId:id!,model:AGENT_MODEL,at:record.at,sourceHash:ctx.source.hash,imageHash:ctx.plan.hash,ruleVersions:[...record.ruleVersions],geometry:geometry!,usage,sourcePage:ctx.plan.page,imageWidth:ctx.plan.width,imageHeight:ctx.plan.height,promptVersion:SCANASSIST_PROMPT_VERSION,knowledgeVersion:ROOF_ESTIMATING_KNOWLEDGE_VERSION,reasoning:AGENT_REASONING};
- return {scan,receipt:{requestId:id!,model:AGENT_MODEL,usage,rawOutput}};
+ return bindScan(ctx,geometry!,{requestId:id!,model:AGENT_MODEL,usage,rawOutput},record.at,record.ruleVersions);
 }
 
 export async function requestScanAssistWithClient(ctx:ScanAssistContext,imageDataUrl:string,record:ScanAssistRecord,client:ScanAssistClient){

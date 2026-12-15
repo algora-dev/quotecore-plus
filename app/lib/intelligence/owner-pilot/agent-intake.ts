@@ -1,10 +1,32 @@
 /** Source-neutral start and calibration projection over existing engines.
  * No network, permissions, rates or approval are inferred here. */
 import {parseCalibration,type State,type Calibration,type Plan} from './core';
-import {currentPageScan} from './page-image-binding';
+import {currentPageAttempt,currentPageScan} from './page-image-binding';
 import {currentSourceHash,currentSourceKind,type ScanCalibration} from './job-sources';
 import {currentAgent,autoCalibration,effectiveAgentCalibration,selectedAgentIds,type EstimatingAgent} from './estimating-agent';
 import {suggestedScanPage} from '../structured-geometry/scan-routing';
+
+/** An unsuccessful image fallback must not permanently pin a saved PDF to
+ * that route. Keep successful scans and all existing native work intact. */
+export function canRetryNativePdf(s:State){
+ const prior=currentAgent(s);
+ return currentSourceKind(s)==='pdf'&&!!s.source&&prior?.extraction==='image'&&
+  (prior.stage==='image'||prior.stage==='review')&&!prior.running&&!s.pdfEvidence&&
+  !s.attempts.some(attempt=>attempt.state==='running')&&!currentPageScan(s);
+}
+
+/** Re-enter the existing native engine only after its inventory is available.
+ * A prior image reservation never authorizes another provider request. */
+export function recoverNativePdf(s:State,revision:number,mode:'native'|'agent'='native'):EstimatingAgent{
+ const prior=currentAgent(s),dossier=s.dossier;
+ if(!prior||!canRetryNativePdf(s)||!dossier||dossier.sourceHash!==prior.sourceHash)throw Error('Choose the current unmeasured PDF before retrying.');
+ const page=s.plan?.page??prior.page;
+ const supported=!dossier.truncated&&(page===null||dossier.pages.some(p=>p.page===page&&!p.drawingIndex&&p.status!=='unreadable'));
+ return {...prior,revision,mode:currentPageAttempt(s)?'native':mode,extraction:supported?'native':'image',
+  stage:!supported?'review':page===null?'page':'extract',page,group:null,prepared:undefined,componentOptions:undefined,
+  conversation:undefined,reviewPreparedAt:undefined,reviewRefresh:undefined,
+  message:supported?'Reading the saved PDF with native measurement tools.':'The selected page is outside the supported drawing inventory. Check the saved PDF and choose the roof plan.'};
+}
 
 export function beginAgent(s:State,revision:number,mode:'native'|'agent',page?:number):EstimatingAgent{
  const sourceHash=currentSourceHash(s),kind=currentSourceKind(s),prior=currentAgent(s);

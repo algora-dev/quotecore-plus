@@ -1134,6 +1134,26 @@ export async function loadTakeoffPages(quoteId: string): Promise<{
   return data ?? [];
 }
 
+function assertQuoteStoragePath(
+  companyId: string,
+  quoteId: string,
+  storagePath: string | null | undefined,
+): string | null {
+  if (!storagePath) return null;
+  const prefix = `${companyId}/${quoteId}/`;
+  if (
+    typeof storagePath !== 'string' ||
+    !storagePath.startsWith(prefix) ||
+    storagePath.length > 512 ||
+    storagePath.includes('..') ||
+    storagePath.includes('//') ||
+    /[\u0000-\u001f\\]/.test(storagePath)
+  ) {
+    throw new Error('Invalid plan image storage path for this quote.');
+  }
+  return storagePath;
+}
+
 /**
  * M-04 (Gerald round-5): initialise the session + page-1 row for a quote
  * on workstation mount. Idempotent - returns the existing page id if one
@@ -1150,6 +1170,27 @@ export async function initializeTakeoffPage(
     const admin = createAdminClient();
     // H-01: ownership checked inside ensureTakeoffSession.
     const sessionId = await ensureTakeoffSession(quoteId, profile.company_id);
+    // Validate any client-supplied initial path against this tenant's quote_files
+    // so an attacker cannot bind another tenant's or quote's storage object.
+    let validatedImagePath = assertQuoteStoragePath(
+      profile.company_id,
+      quoteId,
+      initialImageStoragePath,
+    );
+    if (validatedImagePath) {
+      const { data: ownedFile, error: fileErr } = await admin
+        .from('quote_files')
+        .select('storage_path')
+        .eq('company_id', profile.company_id)
+        .eq('quote_id', quoteId)
+        .eq('storage_path', validatedImagePath)
+        .limit(1)
+        .maybeSingle();
+      if (fileErr || !ownedFile) {
+        return { ok: false, error: 'Plan image does not belong to this quote.' };
+      }
+      validatedImagePath = ownedFile.storage_path;
+    }
     // Return existing page-1 if already created.
     const { data: existing } = await admin
       .from('takeoff_pages')
@@ -1158,7 +1199,7 @@ export async function initializeTakeoffPage(
       .eq('page_order', 1)
       .maybeSingle();
     if (existing?.id) return { ok: true, pageId: existing.id };
-    // Create page-1 with the original plan image path.
+    // Create page-1 with the verified plan image path.
     const { data: page, error } = await admin
       .from('takeoff_pages')
       .insert({
@@ -1166,7 +1207,7 @@ export async function initializeTakeoffPage(
         quote_id: quoteId,
         page_order: 1,
         page_name: 'Page 1',
-        image_storage_path: initialImageStoragePath ?? null,
+        image_storage_path: validatedImagePath,
       })
       .select('id')
       .single();
@@ -1198,6 +1239,7 @@ export async function createTakeoffPageForArea(
 
     // H-01: ownership checked inside ensureTakeoffSession.
     const sessionId = await ensureTakeoffSession(quoteId, profile.company_id);
+    const validatedImagePath = assertQuoteStoragePath(profile.company_id, quoteId, imagePath);
 
     // P1-1b: create the quote_roof_areas entry FIRST so components can be
     // routed to the correct area. Before inserting, check for an existing
@@ -1263,7 +1305,7 @@ export async function createTakeoffPageForArea(
         quote_id: quoteId,
         page_order: (existingCount ?? 0) + 1,
         page_name: areaName,
-        image_storage_path: imagePath ?? null,
+        image_storage_path: validatedImagePath,
         // P1-1b: quote_roof_area_id is new - cast until database.types.ts regen.
         quote_roof_area_id: roofArea.id,
       } as any)
@@ -1506,9 +1548,11 @@ export async function finalizeTakeoffPageImage(
       .eq('company_id', profile.company_id)
       .maybeSingle();
     if (!quote) return { ok: false, error: 'Unauthorized' };
+    const validatedPath = assertQuoteStoragePath(profile.company_id, page.quote_id, storagePath);
+    if (!validatedPath) return { ok: false, error: 'Invalid storage path' };
     const { error } = await admin
       .from('takeoff_pages')
-      .update({ image_storage_path: storagePath })
+      .update({ image_storage_path: validatedPath })
       .eq('id', pageId);
     if (error) return { ok: false, error: error.message };
     return { ok: true };

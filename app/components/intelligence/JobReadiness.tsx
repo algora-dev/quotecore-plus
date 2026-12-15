@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { QcButton } from '../ui/v2/QcButton';
-import type { JobReadiness as Readiness } from '@/app/lib/intelligence/owner-pilot/job-readiness';
+import { isHardTransferBlocker, type JobReadiness as Readiness } from '@/app/lib/intelligence/owner-pilot/job-readiness';
 import type {
   ReviewTask,
   ReviewTaskActionRequest,
@@ -33,14 +33,18 @@ export function JobReadiness({
   openWorkspace,
 }: Props) {
   const findings = [...r.required, ...r.suggested];
+  const hardBlockers = r.required.filter(isHardTransferBlocker);
+  const optionalFindings = findings.filter((t) => !isHardTransferBlocker(t));
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const packetFp = packet?.fingerprint ?? '';
   useEffect(() => {
     setSelectedIds([]);
   }, [packetFp]);
 
-  const dismissible = findings.flatMap((task) => {
-    const ignore = task.actions.find((a) => a.kind === 'ignore_scope' || a.kind === 'ignore_check');
+  const dismissible = optionalFindings.flatMap((task) => {
+    const ignore =
+      task.actions.find((a) => a.kind === 'ignore_check') ??
+      task.actions.find((a) => a.kind === 'ignore_scope');
     return ignore ? [{ task, actionId: ignore.id }] : [];
   });
   const dismissibleIds = dismissible.map((d) => d.task.id);
@@ -69,7 +73,9 @@ export function JobReadiness({
   };
 
   const row = (task: ReviewTask) => {
-    const ignore = task.actions.find((a) => a.kind === 'ignore_scope' || a.kind === 'ignore_check');
+    const ignore =
+      task.actions.find((a) => a.kind === 'ignore_check') ??
+      task.actions.find((a) => a.kind === 'ignore_scope');
     const primary = task.actions.find((a) => a !== ignore);
     const checked = selectedIds.includes(task.id);
     return (
@@ -154,11 +160,34 @@ export function JobReadiness({
         )}
       </div>
 
-      {(findings.length > 0 || r.recorded.length > 0 || r.missingPreparation.length > 0) && (
+      {hardBlockers.length > 0 && (
+        <div className="qc-intel-blocker-strip" role="alert">
+          <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 8 }}>
+            {hardBlockers.map((task) => {
+              const primary = task.actions[0];
+              return (
+                <li key={task.id} className="qc-intel-blocker-row">
+                  <div>
+                    <strong>{task.title}</strong>
+                    <span className="qc-intel-blocker-detail"> — {task.found}</span>
+                  </div>
+                  {primary && packet && (
+                    <QcButton size="sm" variant="primary" disabled={busy} onClick={() => act(task, primary.id)}>
+                      {primary.label}
+                    </QcButton>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {(optionalFindings.length > 0 || r.recorded.length > 0 || r.missingPreparation.length > 0) && (
         <details style={{ borderTop: '1px solid var(--qc-border-divider)', paddingTop: 4 }}>
           <summary style={{ fontSize: 13 }}>
-            {findings.length > 0
-              ? `Optional checks & exclusions (${findings.length})`
+            {optionalFindings.length > 0
+              ? `Optional checks & exclusions (${optionalFindings.length})`
               : `Excluded & dismissed items (${r.recorded.length})`}
           </summary>
           <div className="qc-owner-form" style={{ marginTop: 10 }}>
@@ -187,7 +216,7 @@ export function JobReadiness({
                     disabled={busy}
                     onChange={(e) => toggleAll(e.target.checked)}
                   />
-                  Select all ({dismissibleIds.length})
+                  Select all ({dismissibleIds.length}) · Exclusions update scope; dismissals hide advice
                 </label>
                 <QcButton
                   size="sm"
@@ -199,13 +228,13 @@ export function JobReadiness({
                 </QcButton>
               </div>
             )}
-            {findings.length > 0 && (
+            {optionalFindings.length > 0 && (
               <ul
                 aria-label="Optional checks and unpriced items"
                 className="qc-owner-form"
                 style={{ listStyle: 'none', padding: 0, margin: 0 }}
               >
-                {findings.map(row)}
+                {optionalFindings.map(row)}
               </ul>
             )}
             {r.recorded.length > 0 && (

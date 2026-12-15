@@ -123,7 +123,7 @@ interface Props {
   onIntakeModeChange: (mode: 'native' | 'agent') => void;
   intakeConsent: boolean;
   onIntakeConsentChange: (checked: boolean) => void;
-  onSubmitNewJob: () => void;
+  onSubmitNewJob: (saveOnly?: boolean) => void;
   onOpenJob: (id: string) => void;
   onArchiveJob: (job: DashboardJobRow, archived: boolean) => void;
   onDeleteJob: (job: DashboardJobRow) => void;
@@ -357,6 +357,16 @@ export function IntelligenceDashboard({
                 <QcButton type="submit" variant="primary" disabled={!canSubmit}>
                   Upload &amp; prepare estimate →
                 </QcButton>
+                {agentEnabled && (
+                  <QcButton
+                    type="button"
+                    variant="ghost"
+                    disabled={busy || !scopeGroups.length}
+                    onClick={() => onSubmitNewJob(true)}
+                  >
+                    Save for later
+                  </QcButton>
+                )}
               </div>
             )}
           </form>

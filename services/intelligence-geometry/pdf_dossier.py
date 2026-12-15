@@ -2,7 +2,7 @@
 Only original extractable text; no OCR, no AI and no remote I/O."""
 import hashlib,json,re,sys
 from pathlib import Path
-from pypdf import PdfReader
+from pdf_reader import strict_reader
 MAX_PAGES=60
 MAX_LINES=4000
 MAX_PAGE_TEXT=100000
@@ -23,16 +23,23 @@ DEGREES=re.compile(r'(?<![\d.])(\d{1,2}(?:\.\d{1,3})?)\s*(?:°|degrees?\b|deg\b)
 def dossier(path):
  path=Path(path)
  if not 0<path.stat().st_size<=20*1024*1024:raise ValueError('PDF exceeds native evidence limit')
- r=PdfReader(path,strict=True)
+ data=path.read_bytes()
+ r=strict_reader(data)
  if r.is_encrypted:raise ValueError('Encrypted PDF')
  total=len(r.pages)
  if not total:raise ValueError('Empty PDF')
  pages=[]
  for idx in range(min(total,MAX_PAGES)):
   try:
-   page=r.pages[idx];text=page.extract_text() or ''
+   page=r.pages[idx];titles=[]
+   def title(text,*_args):
+    literal=text.strip()
+    if len(titles)<4 and re.fullmatch(r'(?:(?:existing|proposed)\s+)?roof\s+(?:cover(?:ing)?\s+|framing\s+|drainage\s+)?plan',literal,re.I) and literal not in titles:titles.append(literal)
+   text=page.extract_text(visitor_text=title) or ''
    truncated=len(text)>MAX_PAGE_TEXT
    lines=[' '.join(l.split()) for l in text[:MAX_PAGE_TEXT].splitlines()]
+   # Preserve literal title runs when CAD exports concatenate "PlanScale".
+   if not REGEX['roof-plan'].search(text):lines.extend(titles)
    truncated=truncated or len(lines)>MAX_LINES
    lines=lines[:MAX_LINES];hits=[];seen=set();roles=set();overflow=False;per_kind={}
    # Reserve title and printed-scale evidence before lengthy repeated notes.
@@ -63,7 +70,7 @@ def dossier(path):
    pages.append({'drawingIndex':is_index,'page':idx+1,'status':'partial' if truncated or overflow else 'text' if any(lines) else 'no-text','roles':sorted(roles),'hits':hits})
   except Exception:
    pages.append({'page':idx+1,'status':'unreadable','roles':[],'hits':[]})
- return {'schemaVersion':1,'sourceHash':hashlib.sha256(path.read_bytes()).hexdigest(),'pageCount':total,'pages':pages,'truncated':total>MAX_PAGES,'engine':'pypdf literal text evidence'}
+ return {'schemaVersion':1,'sourceHash':hashlib.sha256(data).hexdigest(),'pageCount':total,'pages':pages,'truncated':total>MAX_PAGES,'engine':'pypdf literal text evidence'}
 if __name__=='__main__':
  try:print(json.dumps(dossier(sys.argv[1]),allow_nan=False,separators=(',',':')))
  except Exception as e:print(json.dumps({'error':str(e)[:350]}));sys.exit(1)

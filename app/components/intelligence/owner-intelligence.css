@@ -43,8 +43,10 @@
 .qc-intel-stat-value[data-tone="accent"]{color:#ea580c}
 
 .qc-intel-kpi-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
-.qc-intel-kpi{background:var(--qc-bg-surface);border:1px solid var(--qc-border-divider);border-radius:var(--qc-radius-card);padding:14px 16px;display:grid;gap:2px}
-.qc-intel-kpi strong{font-size:20px;font-weight:700;color:var(--qc-text-primary);line-height:1.2}
+.qc-intel-kpi{background:var(--qc-bg-surface);border:1px solid var(--qc-border-divider);border-radius:var(--qc-radius-card);padding:15px 18px;display:grid;gap:3px;box-shadow:0 1px 2px rgba(15,23,42,.04);transition:border-color .15s ease,box-shadow .15s ease}
+.qc-intel-kpi:hover{border-color:rgba(15,23,42,.16);box-shadow:0 3px 10px rgba(15,23,42,.06)}
+.qc-intel-kpi-cost{border-color:rgba(255,107,53,.28);background:linear-gradient(180deg,var(--qc-bg-surface),rgba(255,107,53,.035))}
+.qc-intel-kpi strong{font-size:21px;font-weight:700;color:var(--qc-text-primary);line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 .qc-intel-kpi span{font-size:12px;color:var(--qc-text-secondary)}
 
 .qc-intel-new-job{background:var(--qc-bg-subtle);border:1px solid var(--qc-border-divider);border-radius:12px;padding:18px;display:grid;gap:12px}
@@ -140,3 +142,17 @@
 .qc-intel-picker-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border-radius:9px;border:1px solid var(--qc-border-divider);background:var(--qc-bg-surface);transition:border-color .15s ease}
 .qc-intel-picker-row:hover{border-color:rgba(255,107,53,.45)}
 .qc-intel-picker-row.is-current{border-color:#ff6b35;background:#fff7ed}
+
+/* ─── Tab Badges, Inline Blockers, Unpriced Quick-Match & Table Polish ─── */
+.qc-intel-tab-dot{width:8px;height:8px;border-radius:999px;background:#f59e0b;box-shadow:0 0 0 2px rgba(245,158,11,.22);flex-shrink:0}
+.qc-intel-tab-badge{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.2;white-space:nowrap}
+.qc-intel-tab-badge[data-tone="warning"]{background:#fffbeb;color:#b45309;border:1px solid #fde68a}
+.qc-intel-tab-badge[data-tone="success"]{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
+.qc-intel-blocker-strip{padding:10px 12px;border-radius:10px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e}
+.qc-intel-blocker-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13px}
+.qc-intel-blocker-detail{color:#92400e}
+.qc-intel-unpriced-strip{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 12px;border-radius:10px;background:var(--qc-bg-subtle);border:1px solid var(--qc-border-divider)}
+.qc-intel-unpriced-label{font-size:12px;font-weight:650;color:var(--qc-text-secondary);text-transform:uppercase;letter-spacing:.04em}
+.qc-intel-recovery-card{border-color:rgba(245,158,11,.45);background:linear-gradient(180deg,var(--qc-bg-surface),rgba(245,158,11,.04))}
+.qc-owner-table td,.qc-intel-transfer-summary strong{font-variant-numeric:tabular-nums}
+.qc-owner-table tbody tr:hover td{background:rgba(15,23,42,.018)}

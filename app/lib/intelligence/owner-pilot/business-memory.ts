@@ -16,7 +16,7 @@ export const BUSINESS_PREFERENCE_PREFIX='qc.business.preference.v1.';
 export const isBusinessPreference=(subject:string)=>subject.trim().normalize('NFKC').toLowerCase().startsWith(BUSINESS_PREFERENCE_PREFIX);
 export type MemoryContext={companyId:string;userId:string;nowMs:number;quoteId?:string};
 const requirementIds=ROOF_REQUIREMENTS.map(([key])=>key);
-const families=['trapezoidal','corrugated','standing-seam','membrane','tile'] as const;
+const families=['trapezoidal','corrugated','standing-seam','membrane','tile','shingle'] as const;
 export type ComponentPreference={kind:'component';requirement:RequirementId;libraryId:string;libraryRevision:string;collectionId:string;collectionRevision:string;currency:string;profileFamily:ProfileFamily|null};
 export type QuotePreference={kind:'quote';templateId:string|null;sectionOrder:RequirementId[];templateRevision?:string|null;presentation?:{showQuantities?:boolean;showLinePrices?:boolean;showTotals?:boolean};pricing?:{basis:'markup-on-cost'|'gross-margin';materialPercent:number|null;labourPercent:number|null}};
 export const quoteFollowupEvents=['quote_accepted','quote_declined','quote_revision_requested','quote_viewed','quote_sent'] as const;

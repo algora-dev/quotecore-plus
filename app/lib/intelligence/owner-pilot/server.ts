@@ -1,6 +1,6 @@
 import {activeJobSource,captureActiveSource,currentSourceHash,currentSourceKind,ensureJobSources,markSourceContext,jobReasoningCalls,jobSourceSummaries,jobReferenceEvidence,recommendedJobSource,selectJobSource,sourceHasRunningOperation,sourceStorageSegment,type JobSource} from './job-sources';
 import {startJobPreparation,finishJobSource,finishJobInventory,jobStep} from './job-orchestration';
-import {beginAgent,suggestedImageCalibration,confirmImageCalibration,imagePage,parseRenderFrame} from './agent-intake';
+import {beginAgent,canRetryNativePdf,recoverNativePdf,suggestedImageCalibration,confirmImageCalibration,imagePage,parseRenderFrame} from './agent-intake';
 import {agentCandidateRoof} from '../roofing/agent-candidate';
 import {agentScopeCandidateRoof,prepareAgentScopeDecisions} from './agent-scope';
 import {updateMeasurementGroups} from '../roofing/measurement-entries';
@@ -9,11 +9,12 @@ import {preparePdfPrecision,samePdfGeometryForPrecisionRefresh} from '../structu
 import {executeAgentInvestigation} from './agent-investigation';
 import {nativePrecisionRefreshRequest,recordNativePrecisionRefresh} from './agent-native-refresh';
 import {executeJobSource} from './job-source-service';
-import {executePageImage,currentPlanAsset,currentPageAttempt,currentPageScan} from './page-image-service';
+import {executePageImage,currentPlanAsset,currentPageAttempt,currentPageAttempts,currentPageScan} from './page-image-service';
 import {prepareImagePitchCorrection} from './image-corrections';
 import {cadAssessment} from './source-engine-adapters';
 import {requestScanAssistCandidate,verifiedScanAssistImage} from './scanassist-provider.server';
-import {ScanAssistResponseError} from './scanassist-provider-core';
+import {recoverScanAssistCandidate,ScanAssistResponseError} from './scanassist-provider-core';
+import {OWNER_JOB_LIST_SELECT} from './client-result';
 import {requestPageTriageCandidate,verifiedPageTriageImage} from './page-triage-provider.server';
 import {validatePageTriageContext,type PageTriageContext} from './pdf-page-selection';
 import {PAGE_TRIAGE_PROMPT_VERSION} from './page-triage-provider';
@@ -253,7 +254,7 @@ export async function executeAssistantInterview(a:Access,host:string,body:unknow
   await check();const rule=approvedDefaults(await visibleRules(a),a.company,a.user,proposal.id,proposal.settings,proposal.fingerprint,true,Date.now());return (await commitCompanyDefaults(a,rule,check)).defaults;
  }});
 }
-export async function execute(a:Access,host:string,body:Record<string,unknown>,trace?:ReturnType<typeof supportTrace>,nativeConfirm=false){const action=body.action;if(action==='roof-cost-handoff-confirm'&&!nativeConfirm)throw Error('Use the native review to confirm the estimate');if(typeof action==='string'&&action.startsWith('bip-')){const ports=bipPorts(a,trace);let interviewAccess=false;if(ports.interviewEnabled?.()){try{const {access}=await requestAccess('p3');interviewAccess=access.companyId===a.company&&access.userId===a.user&&access.phases.p1&&access.permissions.settings==='edit';}catch{/* Historical evidence remains available without assistant access. */}}ports.interviewEnabled=()=>interviewAccess;ports.knowledgeEnabled=()=>interviewAccess&&process.env.QC_INTELLIGENCE_BIP_KNOWLEDGE_QUALIFIED==='true';return executeBip({company:a.company,user:a.user,ports},body,async()=>{const fresh=await authorize(host);if(fresh.company!==a.company||fresh.user!==a.user)throw Error('Company access changed');});}if(action==='list'){const {data,error}=await query(a).order('updated_at',{ascending:false}).limit(50);if(error)throw Error('Intelligence database is not configured. Ask the installer to apply the pilot migration.');const rows=data??[];const linkedWorkspaces=rows.length?await readLinkedWorkspaces(a.db,a.company,a.user,'',rows.map(r=>r.id)).catch(()=>({})):{};return {jobs:rows,linkedWorkspaces,scanRoutingEnabled:scanRoutingQualified(),agentEnabled:agentEnabled(),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,budget:await budget(a)};}
+export async function execute(a:Access,host:string,body:Record<string,unknown>,trace?:ReturnType<typeof supportTrace>,nativeConfirm=false){const action=body.action;if(action==='roof-cost-handoff-confirm'&&!nativeConfirm)throw Error('Use the native review to confirm the estimate');if(typeof action==='string'&&action.startsWith('bip-')){const ports=bipPorts(a,trace);let interviewAccess=false;if(ports.interviewEnabled?.()){try{const {access}=await requestAccess('p3');interviewAccess=access.companyId===a.company&&access.userId===a.user&&access.phases.p1&&access.permissions.settings==='edit';}catch{/* Historical evidence remains available without assistant access. */}}ports.interviewEnabled=()=>interviewAccess;ports.knowledgeEnabled=()=>interviewAccess&&process.env.QC_INTELLIGENCE_BIP_KNOWLEDGE_QUALIFIED==='true';return executeBip({company:a.company,user:a.user,ports},body,async()=>{const fresh=await authorize(host);if(fresh.company!==a.company||fresh.user!==a.user)throw Error('Company access changed');});}if(action==='list'){const {data,error}=await a.db.from(jobs).select(OWNER_JOB_LIST_SELECT).eq('company_id',a.company).eq('user_id',a.user).neq('id',bipId(a.company,a.user)).order('updated_at',{ascending:false}).limit(50);if(error)throw Error('Intelligence database is not configured. Ask the installer to apply the pilot migration.');const rows=(data??[]) as unknown as {id:string}[];const [linkedWorkspaces,remaining]=await Promise.all([rows.length?readLinkedWorkspaces(a.db,a.company,a.user,'',rows.map(r=>r.id)).catch(()=>({})):{},budget(a)]);return {jobs:rows,linkedWorkspaces,scanRoutingEnabled:scanRoutingQualified(),agentEnabled:agentEnabled(),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,budget:remaining};}
  if(action==='agent-status'){if(!agentEnabled())throw Error('Single-job intelligence is not enabled');return {workerStatus:await geometryWorkerStatus(),agentLive:agentProviderReady(),agentModel:AGENT_MODEL};}
  if(action==='business-preferences'||action==='business-preference-save'){
   const {client,access}=await requestIntelligenceNativeAccess('p3');
@@ -307,7 +308,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
  if(action==='teach'){const id=randomUUID();if(body.scope!=='company'&&body.scope!=='user')throw Error('Choose a knowledge scope');if(isNativeDefaults(boundedText(body.subject,200))||isRoofMethod(boundedText(body.subject,200))||isBusinessPreference(boundedText(body.subject,200)))throw Error('Use the native company defaults review');const m=makeRule(a.company,a.user,id,boundedText(body.subject,200),boundedText(body.content,4000),body.scope,Date.now());if(body.approved!==true)throw Error('Explicit approval required');const {error}=await a.db.from(rules).insert({id,company_id:a.company,user_id:a.user,record:m});if(error)throw Error('Could not save rule');return {rules:(await visibleRules(a)).filter(r=>!isRoofMethod(r.record.subject))};}
  if(action==='revoke'){const id=uuid(body.ruleId),r=(await visibleRules(a)).find(x=>x.record.id===id&&!x.revokedAt);if(!r||isRoofMethod(r.record.subject))throw Error('Rule unavailable');const {error}=await a.db.from(rules).update({revoked_at:new Date().toISOString(),revoked_by:a.user}).eq('id',id).eq('company_id',a.company).is('revoked_at',null);if(error)throw Error('Could not revoke rule');const reread=await visibleRules(a);if(!reread.find(x=>x.record.id===id)?.revokedAt)throw Error('Revocation not confirmed');return {rules:reread.filter(r=>!isRoofMethod(r.record.subject))};}
  if(action==='create'){const state=applyCompanyDefaults(initialState(boundedText(body.title,120),boundedText(body.scope,4000)),await visibleRules(a),a.company,a.user,Date.now());const id=uuid(body.id);if(id[14]==='8')throw Error('Reserved identity');const {error}=await a.db.from(jobs).insert({id,company_id:a.company,user_id:a.user,state});if(error){const existing=await get(a,id);if(existing.state.title!==state.title||existing.state.scope!==state.scope)throw Error('Job identity already used. Start a new job.');return {job:existing};}const saved=await get(a,id);if(saved.revision!==1||JSON.stringify(parseRescanPolicy(saved.state.policy))!==JSON.stringify(state.policy)||saved.state.waste!==state.waste||canonicalJson(saved.state.roofDefaultsOrigin??null)!==canonicalJson(state.roofDefaultsOrigin??null))throw Error('Job created but initial settings not confirmed. Refresh jobs.');return {job:saved};}
- const row=await get(a,body.id),s=row.state;if(action==='get'){const linkedMap=await readLinkedWorkspaces(a.db,a.company,a.user,'',[row.id],new Map([[row.id,s]])).catch(()=>({} as Record<string,import('./native-workspace').LinkedWorkspaceSummary>));return {job:row,linkedWorkspace:linkedMap[row.id]??null,...(agentEnabled()?{jobReview:await reviewPacket(a,row),candidate:agentScopeCandidateRoof(s),sources:jobSourceSummaries(s)}:{}),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,report:report(s),geometryEnabled:geometryWorkerConfigured(),agentEnabled:agentEnabled(),scanRoutingEnabled:scanRoutingQualified(),ifcEnabled:ifcWorkerQualified(),budget:await budget(a)};}
+ const row=await get(a,body.id),s=row.state;if(action==='get'){const [linkedMap,jobReview,remaining]=await Promise.all([readLinkedWorkspaces(a.db,a.company,a.user,'',[row.id],new Map([[row.id,s]])).catch(()=>({} as Record<string,import('./native-workspace').LinkedWorkspaceSummary>)),agentEnabled()?reviewPacket(a,row):undefined,budget(a)]);return {job:row,linkedWorkspace:linkedMap[row.id]??null,...(agentEnabled()?{jobReview,candidate:agentScopeCandidateRoof(s),sources:jobSourceSummaries(s)}:{}),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,report:report(s),geometryEnabled:geometryWorkerConfigured(),agentEnabled:agentEnabled(),scanRoutingEnabled:scanRoutingQualified(),ifcEnabled:ifcWorkerQualified(),budget:remaining};}
  if(action==='libraries'){
   const client=await createSupabaseServerClient();
   const [components,collections,metadata]=await Promise.all([
@@ -360,6 +361,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
  if(action==='job-delete'){
   if(row.id[14]==='8')throw Error('Reserved identity');
   if(body.confirmed!==true)throw Error('Confirm permanent deletion');
+  if(body.revision!==undefined)current(row,body.revision);
   const ownerPaths=new Set<string>(),modelPaths=new Set<string>();
   const prefix=`${a.company}/${a.user}/${row.id}`;
   ownerPaths.add(`${prefix}/source.pdf`);
@@ -456,26 +458,26 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   return {job:row,quoteId:retried.quoteId,drawingRetention:retried.drawingRetention,linkedWorkspace:linkedMap[row.id]??null};
  }
  if(action==='native-workspace-plan-mint'){
-  if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','revision','quoteId','page','size'].includes(k)))throw Error('Current rendered plan upload request required');
+  if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','revision','quoteId','page','size','hash'].includes(k)))throw Error('Current rendered plan upload request required');
   idle(row);
   const {access}=await requestIntelligenceNativeAccess('p1');
   if(access.companyId!==a.company||access.userId!==a.user||!access.phases.p1||access.permissions.draft_quotes!=='edit')throw Error('Native workspace edit access unavailable');
   const page=num(body.page,1,500),size=num(body.size,1,MAX_PNG);
-  if(!Number.isInteger(page)||!Number.isInteger(size))throw Error('Valid page number and image size required');
-  const minted=await mintNativeWorkspacePlanImageUpload(access,row,{quoteId:uuid(body.quoteId),page,size});
+  if(!Number.isInteger(page)||!Number.isInteger(size)||typeof body.hash!=='string')throw Error('Valid page number, image size, and checksum required');
+  const minted=await mintNativeWorkspacePlanImageUpload(access,row,{quoteId:uuid(body.quoteId),page,size,hash:body.hash});
   if(minted.alreadyVerified)return {job:row,alreadyVerified:true,drawingRetention:minted.drawingRetention};
-  return {job:row,alreadyVerified:false,upload:{bucket:minted.bucket,path:minted.storagePath,token:minted.token}};
+  return {job:row,alreadyVerified:false,upload:{bucket:minted.bucket,path:minted.storagePath,token:minted.token,receipt:minted.receipt}};
  }
  if(action==='native-workspace-plan-commit'){
-  if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','revision','quoteId','storagePath','page','hash','fileName'].includes(k)))throw Error('Current rendered plan confirmation required');
+  if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','revision','quoteId','receipt','page','hash','fileName'].includes(k)))throw Error('Current rendered plan confirmation required');
   idle(row);
   const {access}=await requestIntelligenceNativeAccess('p1');
   if(access.companyId!==a.company||access.userId!==a.user||!access.phases.p1||access.permissions.draft_quotes!=='edit')throw Error('Native workspace edit access unavailable');
   const page=num(body.page,1,500);
-  if(!Number.isInteger(page)||typeof body.storagePath!=='string'||typeof body.hash!=='string')throw Error('Valid plan confirmation fields required');
+  if(!Number.isInteger(page)||typeof body.receipt!=='string'||typeof body.hash!=='string')throw Error('Valid plan confirmation fields required');
   const committed=await commitNativeWorkspacePlanImageUpload(access,row,{
    quoteId:uuid(body.quoteId),
-   storagePath:boundedText(body.storagePath,500),
+   receipt:boundedText(body.receipt,2048),
    page,
    hash:body.hash,
    fileName:boundedText(body.fileName??`roof-plan-page-${page}.png`,250),
@@ -502,9 +504,12 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   let nextScopeHistory=s.roofScopeHistory;
   let scopeChanged=false;
   const nowIso=new Date().toISOString();
+  const selectedTasks=new Set<string>();
   for(const rawItem of items){
    if(!rawItem||typeof rawItem!=='object'||Array.isArray(rawItem))throw Error('Invalid batch item');
    const item=rawItem as Record<string,unknown>;
+   if(typeof item.taskId!=='string'||selectedTasks.has(item.taskId)||Object.keys(item).some(k=>!['taskId','actionId','note'].includes(k)))throw Error('Choose each review task once.');
+   selectedTasks.add(item.taskId);
    const req={packetFingerprint:body.packetFingerprint,taskId:item.taskId,actionId:item.actionId,...(item.note===undefined?{}:{note:item.note})};
    const validated=validateReviewTaskAction(packet,req);
    if(['acknowledge_check','not_applicable','ignore_check','restore_check'].includes(validated.action.kind)){
@@ -512,7 +517,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    }else if(validated.action.kind==='ignore_scope'||validated.action.kind==='restore_scope'){
     nextScopeHistory=prepareReviewScopeAction({...s,roofScopeHistory:nextScopeHistory},row.revision,packet,req,a.user,nowIso);
     scopeChanged=true;
-   }
+   }else throw Error('Only review decisions may be saved together.');
   }
   if(scopeChanged){
    const prior=currentAgent(s)!;
@@ -625,6 +630,30 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    return {job:await persist(row,{...invalidateAgentReview(s),...(p&&cal?{pdfEvidence:{...p,agentCalibration:cal}}:{})},agent)};
   }
   if(!prior||prior.revision!==row.revision)throw Error('Job changed. Start or resume processing using the current drawing evidence.');
+  if(action==='agent-retry-native'){
+   if(!canRetryNativePdf(s)||s.jobSources?.processing&&s.jobSources.processing.status!=='review')throw Error('Finish the current preparation before retrying native PDF measurements.');
+   if(Object.keys(body).some(k=>!['action','id','revision'].includes(k)))throw Error('Retry uses only the saved PDF and its existing results.');
+   const original=await agentSourceBytes(a,row);
+   if(s.source&&s.plan){
+    const attempt=currentPageAttempts(s).find(x=>x.state==='failed'&&x.receipt?.rawOutput);
+    if(attempt&&attempt.receipt&&s.attempts.filter(x=>(x.receipt?.requestId??x.scan?.requestId)===attempt.receipt!.requestId).length===1){
+     const ctx={source:s.source,plan:s.plan,scope:s.scope,rules:[]};
+     const recovered=recoverScanAssistCandidate(ctx,attempt);
+     if(recovered){
+      verifiedScanAssistImage(ctx,await bytes(a,row,'png'),original);
+      const result:Attempt={...attempt,state:'completed',scan:recovered.scan,message:'Recovered the saved image result using native geometry checks. No new AI request was made.'};
+      const next={...invalidateAgentReview(s),attempts:s.attempts.map(x=>x===attempt?result:x)};
+      const cal=suggestedImageCalibration(next);
+      return {job:await persist(row,{...next,calibration:cal.calibration,scanCalibration:cal.binding},
+       {...prior,mode:'native',stage:'review',page:s.plan.page,prepared:undefined,componentOptions:undefined,conversation:undefined,reviewRefresh:undefined,reviewPreparedAt:undefined,
+        message:'Roof geometry recovered. Confirm a known dimension on the roof view and review the roof pitches.'})};
+     }
+    }
+   }
+   const dossier=s.dossier??await extractDossier(original,sourceHash,trace,65000);
+   const next={...invalidateAgentReview(s),dossier};
+   return {job:await persist(row,next,recoverNativePdf(next,row.revision+1))};
+  }
   if(action==='agent-triage'){
    if(sourceKind!=='pdf'||!s.source||s.plan||!['image','page'].includes(prior.stage)||prior.mode!=='agent'||prior.triage||!agentProviderReady()||jobReasoningCalls(s)>=AGENT_MAX_CALLS)throw Error('Current PDF page routing is unavailable or already attempted');
    const ctx=body.contact as PageTriageContext;validatePageTriageContext(ctx);
@@ -761,14 +790,17 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
       const lib=await readOwnerCostLibrary(a,client);
       const product=lib.rows.find(r=>String(r.id)===libraryId);
       if(product&&measurementCompatible(req,product.measurement_type)){
-       const profileFamily=typeof body.profileFamily==='string'&&['trapezoidal','corrugated','standing-seam','membrane','tile'].includes(body.profileFamily)?body.profileFamily:null;
+       const profileFamily=typeof body.profileFamily==='string'&&['trapezoidal','corrugated','standing-seam','membrane','tile','shingle'].includes(body.profileFamily)?body.profileFamily:null;
        const pref=parseBusinessPreference({kind:'component',requirement:req,libraryId:String(product.id),libraryRevision:recordDigest(product),collectionId:String(lib.collection.id),collectionRevision:recordDigest(lib.collection),currency:lib.currency,profileFamily});
        const history=await visibleRules(a);
        const rule=makeBusinessPreference(a.company,a.user,businessPreferenceSlot(history,a.company,a.user,pref,'company'),pref,'company',Date.now());
        const priorRule=history.find(r=>!r.revokedAt&&activeMemory(r.record,memoryContext(a))&&r.record.scope.kind===rule.scope.kind&&r.record.subject===rule.subject);
-       if(priorRule){await a.db.from(rules).update({revoked_at:new Date().toISOString(),revoked_by:a.user}).eq('id',priorRule.record.id).eq('company_id',a.company).is('revoked_at',null);}
+       // Insert successor first so a failed write never drops an active company rule.
        const ins=await a.db.from(rules).insert({id:rule.id,company_id:a.company,user_id:a.user,record:rule});
-       if(!ins.error)finalMemoryRevision=(await businessMemory(a)).revision;
+       if(!ins.error){
+        if(priorRule){await a.db.from(rules).update({revoked_at:new Date().toISOString(),revoked_by:a.user}).eq('id',priorRule.record.id).eq('company_id',a.company).is('revoked_at',null);}
+        finalMemoryRevision=(await businessMemory(a)).revision;
+       }
       }
      }
     }catch{/* Keep job-level component selection even if company rule permission is unavailable. */}
