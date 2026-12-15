@@ -345,7 +345,7 @@ test('the retained acceptance PDF reaches whole-roof conditional review with no 
  assert.equal(footprintProposal.scaleBar.denominator,50);
  assert.equal(footprintProposal.scaleBar.metres,5);
  assert.match(footprintProposal.scaleRestriction,/Building Control/i);
- assert.deepEqual([...new Set(footprintProposal.pitchEvidence.map((item:{degrees:number})=>item.degrees))].sort((a,b)=>a-b),[22,39]);
+ assert.deepEqual([...new Set<number>(footprintProposal.pitchEvidence.map((item:{degrees:number})=>item.degrees))].sort((a,b)=>a-b),[22,39]);
  const q=pdfFootprintQuantities(footprintProposal);
  assert.ok(Math.abs(q.fullAreaM2-82.25)<.08);
  assert.ok(Math.abs(q.additionAreaM2-30.04)<.08);
