@@ -69,21 +69,28 @@ test('OWNER_JOB_LIST_SELECT omits full drawing blobs and projectedOwnerJob build
 test('worker response classifier distinguishes auth, timeout, transport, non-json and oversized results', async () => {
   await assert.rejects(
     readWorkerResponse(new Response('denied', { status: 401 })),
-    (err: unknown) => err instanceof WorkerResponseError && err.code === 'worker_auth',
+    (err: unknown) => err instanceof WorkerResponseError && err.category === 'worker_auth',
   );
   await assert.rejects(
     readWorkerResponse(new Response('<html>502</html>', { status: 502, headers: { 'content-type': 'text/html' } })),
-    (err: unknown) => err instanceof WorkerResponseError && err.code === 'worker_unavailable',
+    (err: unknown) => err instanceof WorkerResponseError && err.category === 'worker_bad_gateway',
   );
   await assert.rejects(
     readWorkerResponse(new Response('<html>ok</html>', { status: 200, headers: { 'content-type': 'text/html' } })),
-    (err: unknown) => err instanceof WorkerResponseError && err.code === 'worker_non_json',
+    (err: unknown) => err instanceof WorkerResponseError && err.category === 'worker_invalid_result',
+  );
+  await assert.rejects(
+    readWorkerResponse(new Response('0'.repeat(2 * 1024 * 1024 + 1), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })),
+    (err: unknown) => err instanceof WorkerResponseError && err.category === 'worker_result_too_large',
   );
   const timeout = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
   const mappedTimeout = workerTransportError(timeout);
-  assert.ok(mappedTimeout instanceof WorkerResponseError && mappedTimeout.code === 'worker_timeout');
+  assert.ok(mappedTimeout instanceof WorkerResponseError && mappedTimeout.category === 'worker_timeout');
   const mappedNet = workerTransportError(new TypeError('fetch failed'));
-  assert.ok(mappedNet instanceof WorkerResponseError && mappedNet.code === 'worker_transport');
+  assert.ok(mappedNet instanceof WorkerResponseError && mappedNet.category === 'worker_network');
 });
 
 test('canRetryNativePdf and recoverNativePdf re-enter native extraction without spending a new AI call', () => {

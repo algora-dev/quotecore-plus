@@ -4,7 +4,7 @@
  */
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {activeMemory,parseMemory,type MemoryRecord} from '../contracts/memory';
-import {ensure,record,choice,id,hash,list,unique,text} from '../contracts/validation';
+import {ensure,record,choice,id,hash,list,unique,text,integer} from '../contracts/validation';
 import {canonicalJson,digest} from '../policy/approval';
 import type {RuleRow} from './company-defaults';
 import type {State} from './core';
@@ -13,6 +13,28 @@ import type {ProfileFamily} from '../roofing/component-vocabulary';
 import {parseAgentMaterialSettings,type AgentMaterialSettings,type AgentStockProfile} from '../roofing/agent-material-settings';
 
 export const BUSINESS_PREFERENCE_PREFIX='qc.business.preference.v1.';
+export const QUANTITY_COLUMN_SUBJECT=BUSINESS_PREFERENCE_PREFIX+'quantity-column';
+export const PROFILE_PRICES_PREFIX=BUSINESS_PREFERENCE_PREFIX+'profile-line-prices.';
+export const nativeQuoteStatuses=['draft','confirmed','sent','accepted','declined','expired','archived'] as const;
+/** Approved observation from a reviewed native revision. This narrow rule can
+ * suppress line prices only. It never authorizes showing confidential prices. */
+export type ProfileLinePricesPreference={
+ kind:'profile-line-prices';profileFamily:ProfileFamily;trigger:'new-intelligence-quote';consumer:'hide_line_prices';
+ beforeHidden:false;hideLinePrices:true;jobId:string;quoteId:string;createdRevision:number;jobRevision:number;
+ quoteUpdatedAt:string;status:typeof nativeQuoteStatuses[number];sourceDigest:string;
+};
+export type ProfileLinePricesReceipt={
+ profileFamily:ProfileFamily;ruleId:string;version:number;scope:'user';approvedAtMs:number;sourceDigest:string;
+};
+/** A narrow user override. Never copy a company template, markup or other
+ * presentation flags into the interview answer or this rule. */
+export type QuantityColumnPreference={
+ kind:'quantity-column';showQuantities:boolean;trigger:'new-intelligence-quote';
+ consumer:'show_quantity_column';answerRevision:number;profileRevision:number;sourceDigest:string;
+};
+export type QuantityColumnReceipt=QuantityColumnPreference&{
+ ruleId:string;version:number;scope:'user';ownerId:string;approvedAtMs:number;
+};
 export const isBusinessPreference=(subject:string)=>subject.trim().normalize('NFKC').toLowerCase().startsWith(BUSINESS_PREFERENCE_PREFIX);
 export type MemoryContext={companyId:string;userId:string;nowMs:number;quoteId?:string};
 const requirementIds=ROOF_REQUIREMENTS.map(([key])=>key);
@@ -26,10 +48,29 @@ export type FollowupPreference={kind:'followup';key:string;title:string;event:ty
 export const checklistCategories=['usual-item','work-method','watch-out','missed-scope'] as const;
 export type ChecklistPreference={kind:'checklist';key:string;category:typeof checklistCategories[number];title:string;guidance:string;requirement:RequirementId|null;profileFamily:ProfileFamily|null};
 export type StockPreference=AgentStockProfile&{kind:'stock';libraryId:string;libraryRevision:string};
-export type BusinessPreference=ComponentPreference|QuotePreference|ChecklistPreference|StockPreference|FollowupPreference;
+export type BusinessPreference=ComponentPreference|QuotePreference|ChecklistPreference|StockPreference|FollowupPreference|QuantityColumnPreference|ProfileLinePricesPreference;
 const uuid=(value:unknown,field:string)=>{const parsed=id(value,field);ensure(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(parsed),field);return parsed;};
 
 export function parseBusinessPreference(raw:unknown):BusinessPreference{
+ if(raw&&typeof raw==='object'&&'kind' in raw&&raw.kind==='profile-line-prices'){
+  const q=record(raw,'reviewed line prices',['kind','profileFamily','trigger','consumer','beforeHidden','hideLinePrices',
+   'jobId','quoteId','createdRevision','jobRevision','quoteUpdatedAt','status','sourceDigest']);
+  ensure(q.beforeHidden===false&&q.hideLinePrices===true&&q.trigger==='new-intelligence-quote'&&q.consumer==='hide_line_prices','reviewed line price change');
+  const jobRevision=integer(q.jobRevision,'reviewed job revision',1),quoteUpdatedAt=text(q.quoteUpdatedAt,'native quote revision',40);
+  ensure(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(quoteUpdatedAt)&&Number.isFinite(Date.parse(quoteUpdatedAt)),'native quote timestamp');
+  return {kind:'profile-line-prices',profileFamily:choice(q.profileFamily,'roof profile',families),trigger:q.trigger,consumer:q.consumer,
+   beforeHidden:false,hideLinePrices:true,jobId:uuid(q.jobId,'source job'),quoteId:uuid(q.quoteId,'source quote'),
+   createdRevision:integer(q.createdRevision,'original job revision',1,jobRevision),jobRevision,quoteUpdatedAt,
+   status:choice(q.status,'saved quote status',nativeQuoteStatuses),sourceDigest:hash(q.sourceDigest,'reviewed quote digest')};
+ }
+ if(raw&&typeof raw==='object'&&'kind' in raw&&raw.kind==='quantity-column'){
+  const q=record(raw,'quantity column preference',['kind','showQuantities','trigger','consumer','answerRevision','profileRevision','sourceDigest']);
+  ensure(typeof q.showQuantities==='boolean'&&q.trigger==='new-intelligence-quote'&&q.consumer==='show_quantity_column','quantity column settings');
+  const profileRevision=integer(q.profileRevision,'interview revision',1);
+  return {kind:'quantity-column',showQuantities:q.showQuantities,trigger:q.trigger,consumer:q.consumer,
+   answerRevision:integer(q.answerRevision,'answer revision',1,profileRevision),profileRevision,
+   sourceDigest:hash(q.sourceDigest,'interview source digest')};
+ }
  const r=record(raw,'business preference',['kind','requirement','libraryId','libraryRevision','collectionId','collectionRevision','currency','profileFamily','templateId','templateRevision','sectionOrder','presentation','pricing','key','category','title','guidance','profile','stockMode','straightRuns','event','afterDays','requireNoResponse','mode']);
  if(r.kind==='followup'){
   ensure(Object.keys(r).every(k=>['kind','key','title','event','afterDays','requireNoResponse','guidance','mode'].includes(k)),'follow-up preference fields');
@@ -66,7 +107,10 @@ export function parseBusinessPreference(raw:unknown):BusinessPreference{
  if(r.pricing!==undefined){const p=record(r.pricing,'native quote price adjustment',['basis','materialPercent','labourPercent']);const basis=choice(p.basis,'quote adjustment basis',['markup-on-cost','gross-margin'] as const);for(const key of ['materialPercent','labourPercent'])ensure(p[key]===null||typeof p[key]==='number'&&Number.isFinite(p[key])&&Number(p[key])>=0&&(basis==='gross-margin'?Number(p[key])<=50:Number(p[key])<=100),'quote adjustment percent');result.pricing={basis,materialPercent:p.materialPercent as number|null,labourPercent:p.labourPercent as number|null};}
  return result;
 }
-export function businessPreferenceSubject(p:BusinessPreference){return BUSINESS_PREFERENCE_PREFIX+(p.kind==='quote'?'quote':p.kind==='followup'?`followup.${p.key}`:p.kind==='checklist'?`checklist.${p.key}`:p.kind==='stock'?`stock.${p.libraryId}`:`component.${p.requirement}.${p.profileFamily??'any'}`);}
+export function businessPreferenceSubject(p:BusinessPreference){
+ if(p.kind==='profile-line-prices')return PROFILE_PRICES_PREFIX+p.profileFamily;
+ return BUSINESS_PREFERENCE_PREFIX+(p.kind==='quote'||p.kind==='quantity-column'?p.kind:p.kind==='followup'?`followup.${p.key}`:p.kind==='checklist'?`checklist.${p.key}`:p.kind==='stock'?`stock.${p.libraryId}`:`component.${p.requirement}.${p.profileFamily??'any'}`);
+}
 /** Existing primary-key uniqueness supplies the approval slot, just as native
  * defaults/methods do. Two actors saving the same empty company slot race on
  * one ID; they cannot silently create two active conflicting preferences.
@@ -80,7 +124,11 @@ export function businessPreferenceSlot(rows:readonly RuleRow[],company:string,us
 /** Explicit owner save. Never called as a side effect of processing a document. */
 export function makeBusinessPreference(company:string,user:string,ruleId:string,raw:unknown,scope:'company'|'user',now:number):MemoryRecord{
  const value=parseBusinessPreference(raw);
+ ensure(value.kind!=='quantity-column'||scope==='user','personal quantity column scope');
+ ensure(value.kind!=='profile-line-prices'||scope==='user','personal line price scope');
  const sourceIds=value.kind==='component'?[value.libraryId,value.collectionId]:value.kind==='stock'?[value.libraryId]:value.kind==='quote'&&value.templateId?[value.templateId]:[ruleId];
+ if(value.kind==='quantity-column')sourceIds.push(value.sourceDigest);
+ if(value.kind==='profile-line-prices')sourceIds.push(value.jobId,value.quoteId,value.sourceDigest);
  return parseMemory({id:ruleId,scope:scope==='company'?{kind:'company',companyId:company}:{kind:'user',companyId:company,userId:user},kind:'preference',subject:businessPreferenceSubject(value),content:canonicalJson(value),sourceIds,version:1,state:'active',approval:{actorId:user,version:1,atMs:now}});
 }
 
@@ -120,7 +168,7 @@ export async function readVisibleBusinessRules(db:SupabaseClient,context:MemoryC
 export const readCurrentBusinessRules=(db:SupabaseClient,context:MemoryContext)=>readVisibleBusinessRules(db,context,{activeOnly:true});
 
 export type MemoryConflict={subject:string;scope:'company'|'user'|'job';records:{id:string;version:number}[];reason:string};
-export type BusinessMemoryView={records:MemoryRecord[];conflicts:MemoryConflict[];preferences:{components:ComponentPreference[];quote:QuotePreference|null;checklist:ChecklistPreference[];stock?:StockPreference[];followups?:FollowupPreference[]};versions:string[];revision:string};
+export type BusinessMemoryView={records:MemoryRecord[];conflicts:MemoryConflict[];companyShowLinePrices?:boolean|'conflict';preferences:{components:ComponentPreference[];quote:QuotePreference|null;quantityColumn?:QuantityColumnReceipt;profileLinePrices?:ProfileLinePricesReceipt[];checklist:ChecklistPreference[];stock?:StockPreference[];followups?:FollowupPreference[]};versions:string[];revision:string};
 const subjectKey=(v:string)=>v.trim().normalize('NFKC').toLowerCase();
 const scopePriority={company:0,user:1,job:2} as const;
 
@@ -147,11 +195,34 @@ export function prepareBusinessMemory(rows:readonly RuleRow[],context:MemoryCont
   if(p.kind==='component'){ensure(m.sourceIds.includes(p.libraryId)&&m.sourceIds.includes(p.collectionId),'component preference provenance');preferences.components.push(p);}
   else if(p.kind==='stock'){ensure(m.sourceIds.includes(p.libraryId),'stock preference provenance');(preferences.stock??=[]).push(p);}
   else if(p.kind==='quote'){ensure(!p.templateId||m.sourceIds.includes(p.templateId),'quote preference provenance');preferences.quote=p;}
+  else if(p.kind==='profile-line-prices'){
+   ensure(m.scope.kind==='user'&&m.scope.userId===context.userId&&m.approval?.actorId===context.userId&&
+    [m.id,p.jobId,p.quoteId,p.sourceDigest].every(id=>m.sourceIds.includes(id)),'personal line price provenance');
+   (preferences.profileLinePrices??=[]).push({profileFamily:p.profileFamily,ruleId:m.id,version:m.version,scope:'user',
+    sourceDigest:p.sourceDigest,approvedAtMs:m.approval.atMs});
+  }
+  else if(p.kind==='quantity-column'){
+   ensure(m.scope.kind==='user'&&m.scope.userId===context.userId&&m.approval?.actorId===context.userId&&
+    m.sourceIds.includes(m.id)&&m.sourceIds.includes(p.sourceDigest),'personal quantity column provenance');
+   preferences.quantityColumn={...p,ruleId:m.id,version:m.version,scope:'user',ownerId:context.userId,approvedAtMs:m.approval.atMs};
+  }
   else if(p.kind==='followup'){ensure(m.sourceIds.includes(m.id),'follow-up preference approval provenance');(preferences.followups??=[]).push(p);}
   else {ensure(m.sourceIds.includes(m.id),'business checklist approval provenance');preferences.checklist.push(p);}
  }
+ // A personal template can win the whole quote record without an explicit
+ // line price choice. Preserve this one field independently for the resolver.
+ const companyPrices=new Set<boolean>();
+ if(preferences.quote&&preferences.quote.presentation?.showLinePrices===undefined){
+  for(const m of groups.get(BUSINESS_PREFERENCE_PREFIX+'quote')??[]){
+   if(m.scope.kind!=='company')continue;
+   const p=parseBusinessPreference(JSON.parse(m.content));
+   ensure(p.kind==='quote'&&m.kind==='preference','company quote preference');
+   if(p.presentation?.showLinePrices!==undefined)companyPrices.add(p.presentation.showLinePrices);
+  }
+ }
+ const companyShowLinePrices=companyPrices.size>1?'conflict' as const:[...companyPrices][0];
  const versions=current.map(m=>`${m.id}:${m.version}:${digest(m)}`).sort();
- return {records,conflicts,preferences,versions,revision:digest({company:context.companyId,user:context.userId,quote:context.quoteId??null,versions})};
+ return {records,conflicts,preferences,versions,...(companyPrices.size?{companyShowLinePrices}:{}),revision:digest({company:context.companyId,user:context.userId,quote:context.quoteId??null,versions})};
 }
 
 /** Reuse only an active, unambiguous, approved profile for the exact current

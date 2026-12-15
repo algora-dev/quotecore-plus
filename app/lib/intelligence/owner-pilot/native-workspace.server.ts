@@ -1,7 +1,10 @@
 import 'server-only';
 import {createHash} from 'node:crypto';
-import sharp from 'sharp';
 import {randomNonce,signHmacToken,verifyHmacToken} from '../../security/hmacToken';
+import {checkReviewedMeasurements,eligibleMeasurementRoof,syncMeasurementPlan,type NativeMeasurementSummary} from './unassigned-measurements';
+import {draftMeasurementPlan,measurementStore,transferredMeasurements} from './unassigned-measurements.server';
+import {sumStoredMeasurements} from '../../smart-assistant/v2/storage-number';
+import sharp from 'sharp';
 import type {SupabaseClient} from '@supabase/supabase-js';
 import type {Database,Json} from '../../supabase/database.types';
 import {createAdminClient} from '../../supabase/admin';
@@ -19,15 +22,13 @@ import {ensure} from '../contracts/validation';
 import {canonicalJson} from '../policy/approval';
 import {prepareBusinessMemory} from './business-memory';
 import {parseMemory} from '../contracts/memory';
-import {QUOTE_TEMPLATE_COLUMNS,resolveQuotePreferences,quotePreferenceReceipt,type QuoteTemplate} from './quote-preferences';
+import {QUOTE_TEMPLATE_COLUMNS,resolveQuotePreferences,quotePreferenceReceipt,quoteProfileScope,type QuoteTemplate} from './quote-preferences';
 import {nativeWorkspaceContext,parseNativeWorkspaceContext,workspaceResult,type DrawingRetentionStatus,type LinkedWorkspaceSummary,type NativeWorkspaceContext,type NativeWorkspaceResult} from './native-workspace';
 import {
  classifyLinkedWorkspaceState,
- commitUploadedPlanImage,
- prepareDraftForPricedHandoff,
+ existingVerifiedPlan,
  resolveSelectedPlanSelection,
  retainWorkspaceDrawings,
- syncUnpricedMeasuredComponentsWithPorts,
  verifyQuoteDrawingRetention,
  type QuoteComponentEntrySnapshot,
  type QuoteComponentSnapshot,
@@ -38,11 +39,10 @@ import {
 } from './native-workspace-helpers';
 import type {ReviewTaskPacket,ReviewSourceSummary} from './review-tasks';
 import {MAX_PNG,type State} from './core';
-import {reviewedHandoff} from '../roofing/reviewed-handoff';
+import {reviewedHandoff,reviewedHandoffImportId} from '../roofing/reviewed-handoff';
 import {stageReviewedHandoff,confirmReviewedHandoff} from '../roofing/reviewed-handoff.server';
 import {measurementLineSchema} from '../../measurements-import/domain';
 import type {CostLibrary,CostPreview} from '../roofing/native-cost-review';
-import type {CanonicalRoof} from '../roofing/canonical-review';
 import type {supportTrace} from './diagnostics';
 
 export type WorkspaceJob={id:string;revision:number;state:State};
@@ -56,10 +56,8 @@ export type WorkspaceOptions={
  sources:readonly ReviewSourceSummary[];
  collectionId?:string;
  jobName?:string;
- /** When true (e.g. opening Digital Takeoff before transfer), never insert
-  * unpriced placeholder quote components so priced handoff stays unblocked. */
- skipComponentTransfer?:boolean;
- unpricedRoof?:CanonicalRoof|null;
+ /** Save internal scalar measurements independently from priced components. */
+ saveMeasurements?:boolean;
  /** Legacy single-file reader retained for compatibility. */
  readPlanFile?:()=>Promise<{name:string;bytes:Buffer;hash:string;mimeType:string}|null>;
  /** Preferred dual-asset reader separating original PDF (supporting) and rendered page PNG (plan). */
@@ -103,17 +101,14 @@ function createQuoteFileRetentionPorts(admin:SupabaseClient,companyId:string):Qu
    return {error:error?.message??null};
   },
   async verifyStorageObject(storagePath){
-   const lastSlash=storagePath.lastIndexOf('/');
-   const prefix=lastSlash>=0?storagePath.slice(0,lastSlash):'';
-   const objectName=lastSlash>=0?storagePath.slice(lastSlash+1):storagePath;
-   const {data,error}=await admin.storage.from(BUCKETS.QUOTE_DOCUMENTS).list(prefix,{search:objectName,limit:5});
-   if(error||!data)return {exists:false};
-   const obj=data.find(o=>o.name===objectName);
-   if(!obj)return {exists:false};
-   const meta=(obj.metadata??{}) as {size?:number;mimetype?:string};
-   return {exists:true,size:typeof meta.size==='number'?meta.size:undefined,mime:meta.mimetype};
+   const {data,error}=await admin.storage.from(BUCKETS.QUOTE_DOCUMENTS).download(storagePath);
+   if(error||!data||!data.size)return {exists:false};
+   const hash=createHash('sha256').update(Buffer.from(await data.arrayBuffer())).digest('hex');
+   return {exists:true,size:data.size,mime:data.type,hash};
   },
   async removeStorageObject(storagePath){
+   const registered=await admin.from('quote_files').select('id').eq('company_id',companyId).eq('storage_path',storagePath).limit(1);
+   if(registered.error||registered.data?.length)return;
    if(await isCustomUsageCompany(companyId)){
     await cleanupUnregisteredCustomObject({companyId,bucket:BUCKETS.QUOTE_DOCUMENTS,path:storagePath}).catch(()=>{});
     return;
@@ -123,11 +118,11 @@ function createQuoteFileRetentionPorts(admin:SupabaseClient,companyId:string):Qu
  };
 }
 
-function createUnpricedSyncPorts(admin:SupabaseClient){
+function createTransferReader(admin:SupabaseClient){
  return {
   async readComponents(quoteId:string):Promise<QuoteComponentSnapshot[]>{
    const {data,error}=await admin.from('quote_components')
-    .select('id,quote_id,component_library_id,name,material_rate,labour_rate,final_quantity,is_customer_visible,measurement_import_line_id,sort_order,calc_audit')
+    .select('id,quote_id,component_library_id,name,material_rate,labour_rate,final_quantity,priced_quantity,is_customer_visible,measurement_import_line_id,sort_order,calc_audit')
     .eq('quote_id',quoteId)
     .order('sort_order',{ascending:true});
    if(error)throw Error(`Could not inspect quote components: ${error.message}`);
@@ -141,14 +136,6 @@ function createUnpricedSyncPorts(admin:SupabaseClient){
     .limit(5000);
    if(error)throw Error(`Could not inspect component entries: ${error.message}`);
    return (data??[]) as QuoteComponentEntrySnapshot[];
-  },
-  async insertComponent(row:Parameters<Parameters<typeof syncUnpricedMeasuredComponentsWithPorts>[1]['insertComponent']>[0]){
-   const {error}=await admin.from('quote_components').insert(row);
-   return {error:error?.message??null};
-  },
-  async insertEntriesBatch(rows:Parameters<Parameters<typeof syncUnpricedMeasuredComponentsWithPorts>[1]['insertEntriesBatch']>[0]){
-   const {error}=await admin.from('quote_component_entries').insert(rows);
-   return {error:error?.message??null};
   },
  };
 }
@@ -175,9 +162,55 @@ export async function verifyLinkedQuoteDrawings(admin:SupabaseClient,companyId:s
   quoteId,
   sourceKind,
   sourceHash:state.source?.hash??null,
+  imageHash:planSelection?.imageHash,
   selectedPage:planSelection?.page,
   coordinateBasis:planSelection?.coordinateBasis,
  },ports);
+}
+
+/** A priced import is terminal only for the exact saved review and when
+ * every imported line still points at its own persisted quote component. */
+async function inspectWorkspaceTransfer(
+ db:SupabaseClient,companyId:string,userId:string,quoteId:string,job:WorkspaceJob,
+){
+ const ports=createTransferReader(db);
+ const components=await ports.readComponents(quoteId);
+ const receipt=job.state.roofCostReview;
+ const currentReview=receipt&&!receipt.revokedAt&&receipt.actor===userId&&receipt.jobRevision+1===job.revision?receipt:undefined;
+ const imported=new Set<string>();
+ const expected=currentReview?.selections.length??0;
+ if(currentReview&&expected){
+  const importId=reviewedHandoffImportId(companyId,quoteId);
+  const session=await db.from('quote_measurement_imports').select('source_name,extracted_count')
+   .eq('id',importId).eq('quote_id',quoteId).eq('company_id',companyId).eq('user_id',userId).maybeSingle();
+  ensure(!session.error,'Could not inspect the saved transfer.');
+  const sourceName=`Intelligence candidate ${currentReview.fingerprint} ${job.id} ${job.revision} ${currentReview.source}`;
+  if(session.data?.source_name===sourceName&&session.data.extracted_count===expected){
+   const lines=await db.from('quote_measurement_import_lines').select('id,status,component_id')
+    .eq('import_id',importId).eq('company_id',companyId).eq('user_id',userId);
+   ensure(!lines.error&&lines.data,'Could not inspect the saved transfer lines.');
+   if(lines.data.length===expected){
+    for(const line of lines.data){
+     const component=components.find(c=>c.id===line.component_id&&c.measurement_import_line_id===line.id);
+     if(line.status==='imported'&&component){
+      const entries=await ports.readEntries(component.id);
+      if(entries.length&&entries.every(e=>e.quote_component_id===component.id&&Number.isFinite(Number(e.raw_value))&&Number.isFinite(Number(e.value_after_waste)))
+       &&sumStoredMeasurements(entries.map(e=>Number(e.value_after_waste)))===Number(component.final_quantity))imported.add(component.id);
+     }
+    }
+   }
+  }
+ }
+ const state=classifyLinkedWorkspaceState(components,imported,expected);
+ const scope={companyId,quoteId,jobId:job.id};
+ const plan=draftMeasurementPlan(scope,job);
+ // An older unpriced component is already a native editable home. Never
+ // create a second quantity for it or silently rewrite its saved entries.
+ const legacy=legacyRequirements(components);
+ const assigned=plan.rows.length&&components.length?await transferredMeasurements(db,scope,userId):new Set<string>();
+ plan.rows=plan.rows.filter(({entry_inputs:{evidence:e}})=>!legacy.has(e.requirement)&&!assigned.has(e.requirement));
+ const measurements=await syncMeasurementPlan(plan,measurementStore(db,scope),true);
+ return {...state,...measurements,legacyMeasurementCount:legacy.size};
 }
 
 export async function readLinkedWorkspaces(
@@ -186,93 +219,27 @@ export async function readLinkedWorkspaces(
  userId:string,
  workspaceSlug='',
  jobIds?:string[],
- jobStateById?:ReadonlyMap<string,State>,
+ jobsById?:ReadonlyMap<string,WorkspaceJob>,
+ verifiedDrawings?:{quoteId:string;drawingRetention:DrawingRetentionStatus},
 ):Promise<Record<string,LinkedWorkspaceSummary>>{
  let q=db.from('intelligence_native_workspaces').select('job_id,quote_id,context_revision,context').eq('company_id',companyId).eq('user_id',userId);
  if(jobIds?.length)q=q.in('job_id',jobIds);
  const res=await q.limit(200);
  if(res.error||!res.data?.length)return {};
- const quoteIds=res.data.map(r=>r.quote_id).filter(isUuid);
- const compsByQuote=new Map<string,QuoteComponentSnapshot[]>();
- const importedCompIdsByQuote=new Map<string,Set<string>>();
- if(quoteIds.length){
-  const [comps,imports]=await Promise.all([
-   db.from('quote_components')
-    .select('id,quote_id,component_library_id,name,material_rate,labour_rate,final_quantity,is_customer_visible,measurement_import_line_id,sort_order,calc_audit')
-    .in('quote_id',quoteIds)
-    .limit(5000),
-   db.from('quote_measurement_imports')
-    .select('id,quote_id')
-    .eq('company_id',companyId)
-    .in('quote_id',quoteIds)
-    .limit(1000),
-  ]);
-  if(!comps.error&&comps.data){
-   for(const c of comps.data as QuoteComponentSnapshot[]){
-    const list=compsByQuote.get(c.quote_id)??[];
-    list.push(c);
-    compsByQuote.set(c.quote_id,list);
-   }
-  }
-  if(!imports.error&&imports.data?.length){
-   const importQuote=new Map(imports.data.map(i=>[String(i.id),String(i.quote_id)]));
-   const importIds=[...importQuote.keys()];
-   const lines=await db.from('quote_measurement_import_lines')
-    .select('import_id,status,component_id')
-    .eq('company_id',companyId)
-    .in('import_id',importIds)
-    .eq('status','imported')
-    .limit(5000);
-   if(!lines.error&&lines.data){
-    for(const l of lines.data){
-     const qid=importQuote.get(String(l.import_id));
-     if(qid&&isUuid(l.component_id)){
-      const set=importedCompIdsByQuote.get(qid)??new Set<string>();
-      set.add(l.component_id);
-      importedCompIdsByQuote.set(qid,set);
-     }
-    }
-   }
-  }
- }
  const out:Record<string,LinkedWorkspaceSummary>={};
  for(const row of res.data){
   if(!isUuid(row.job_id)||!isUuid(row.quote_id))continue;
   const href=workspaceSlug?`/${workspaceSlug}/quotes/${row.quote_id}`:`/quotes/${row.quote_id}`;
   let title:string|undefined;
-  let parsedContext:NativeWorkspaceContext|undefined;
-  try{parsedContext=parseNativeWorkspaceContext(row.context);title=parsedContext.title;}catch{}
-  const state=classifyLinkedWorkspaceState(
-   compsByQuote.get(row.quote_id)??[],
-   importedCompIdsByQuote.get(row.quote_id)??new Set<string>(),
-  );
-  let drawingRetention:DrawingRetentionStatus|undefined;
-  const jobState=jobStateById?.get(row.job_id);
-  if(jobState){
-   drawingRetention=await verifyLinkedQuoteDrawings(db,companyId,row.quote_id,jobState).catch(()=>undefined);
-  }else if(jobIds?.length===1&&parsedContext?.planSelection){
-   const ports=createQuoteFileRetentionPorts(db,companyId);
-   drawingRetention=await verifyQuoteDrawingRetention({
-    companyId,
-    quoteId:row.quote_id,
-    sourceKind:parsedContext.planSelection.sourceKind,
-    sourceHash:parsedContext.planSelection.sourceHash,
-    selectedPage:parsedContext.planSelection.page,
-    coordinateBasis:parsedContext.planSelection.coordinateBasis,
-   },ports).catch(()=>undefined);
-  }
+  try{title=parseNativeWorkspaceContext(row.context).title;}catch{}
+  const job=jobsById?.get(row.job_id);
+  const [transfer,drawingRetention]=job?await Promise.all([
+   inspectWorkspaceTransfer(db,companyId,userId,row.quote_id,job).catch(()=>({transferUnavailable:true})),
+   verifiedDrawings?.quoteId===row.quote_id?verifiedDrawings.drawingRetention:verifyLinkedQuoteDrawings(db,companyId,row.quote_id,job.state).catch(()=>undefined),
+  ]):[{},undefined];
   out[row.job_id]={
-   quoteId:row.quote_id,
-   href,
-   customerHref:`${href}/customer-edit`,
-   takeoffHref:`${href}/takeoff`,
-   jobName:title,
-   contextRevision:Number(row.context_revision??1),
-   componentCount:state.componentCount,
-   pricedTransferComplete:state.pricedTransferComplete,
-   importedLineCount:state.importedLineCount,
-   unpricedPlaceholderCount:state.unpricedPlaceholderCount,
-   userEditedComponentCount:state.userEditedComponentCount,
+   quoteId:row.quote_id,href,customerHref:`${href}/customer-edit`,takeoffHref:`${href}/takeoff`,
+   jobName:title,contextRevision:Number(row.context_revision??1),...transfer,
    ...(drawingRetention?{drawingRetention}:{}),
   };
  }
@@ -285,6 +252,40 @@ export async function nativeWorkspaceRuleSnapshot(db:SupabaseClient,company:stri
  return result;
 }
 function authorizeWorkspace(access:Access){ensure(access.phases.p1&&access.permissions.draft_quotes==='edit','native workspace edit access');}
+
+function legacyRequirements(components:QuoteComponentSnapshot[]){
+ return new Set(components.flatMap(c=>{
+  const audit=c.calc_audit as Record<string,unknown>|null;
+  return audit?.intelligenceUnpriced===true&&typeof audit.requirement==='string'?[audit.requirement]:[];
+ }));
+}
+
+async function saveDraftMeasurements(admin:SupabaseClient,access:Access,job:WorkspaceJob,quoteId:string,options:WorkspaceOptions,priced?:ReadonlySet<string>){
+ const scope={companyId:access.companyId,quoteId,jobId:job.id};
+ const plan=draftMeasurementPlan(scope,job,options.packet,priced);
+ if(!plan.rows.length)return {heldMeasurementCount:plan.held,unassignedCount:0,measuredTransferComplete:!plan.blocked};
+ ensure(access.permissions.components==='edit','Edit permission is required to transfer measurements.');
+ const components=await createTransferReader(admin).readComponents(quoteId);
+ const legacy=legacyRequirements(components);
+ const assigned=components.length?await transferredMeasurements(admin,scope,access.userId):new Set<string>();
+ plan.rows=plan.rows.filter(({entry_inputs:{evidence:e}})=>!legacy.has(e.requirement)&&!assigned.has(e.requirement));
+ await options.check();
+ await checkMeasurementDraft(admin,access,quoteId);
+ const result=await syncMeasurementPlan(plan,measurementStore(admin,scope));
+ await options.check();
+ return result;
+}
+
+async function checkMeasurementDraft(admin:SupabaseClient,access:Access,quoteId:string){
+ ensure(access.permissions.components==='edit','Edit permission is required to transfer measurements.');
+ const quote=await admin.from('quotes').select('status,entry_mode,measurement_system,acceptance_token,accepted_at,declined_at,withdrawn_at')
+  .eq('id',quoteId).eq('company_id',access.companyId).eq('created_by_user_id',access.userId).single();
+ const q=quote.data;
+ ensure(!quote.error&&q?.status==='draft'&&q.entry_mode==='manual'&&q.measurement_system==='metric'
+  &&q.acceptance_token==null&&q.accepted_at==null&&q.declined_at==null&&q.withdrawn_at==null,
+  'Measurements can only be transferred to your editable, unsent native draft.');
+
+}
 
 /** One native manual draft for this source job. The RPC serializes creation,
  * billing and linkage. Reopening never reapplies preferences or changes native
@@ -311,7 +312,8 @@ export async function openNativeWorkspace(access:Access,job:WorkspaceJob,options
    resolveQuoteCreationDefaults(access.companyId)
   ]);
   ensure(!templates.error&&templates.data&&templates.data.length<=200&&!company.error&&company.data,'Current native quote defaults could not be read.');
-  const application=resolveQuotePreferences(memory,access.companyId,templates.data as unknown as QuoteTemplate[]),d=application.defaults;
+  const profile=quoteProfileScope(job.state,planSelection);
+  const application=resolveQuotePreferences(memory,access.companyId,templates.data as unknown as QuoteTemplate[],profile),d=application.defaults;
   context=nativeWorkspaceContext(job,options.packet,options.sources,application.issues,planSelection);
   const template=application.templateRevision?(templates.data as unknown as QuoteTemplate[]).find(t=>t.id===application.preference?.templateId)??null:null;
   const binding:IntelligenceQuoteBinding={jobId:job.id,jobRevision:job.revision,permissionRevision:access.permissionRevision,context:asJson(context),defaults:asJson(d),preferenceReceipt:quotePreferenceReceipt(application),preferenceSnapshot:asJson(application),rules:asJson(ruleSnapshot),template:asJson(template)};
@@ -336,17 +338,6 @@ export async function openNativeWorkspace(access:Access,job:WorkspaceJob,options
  const [link,quote]=await Promise.all([user.from('intelligence_native_workspaces').select(linkColumns).eq('job_id',job.id).eq('company_id',access.companyId).eq('user_id',access.userId).single(),user.from('quotes').select('id,company_id,created_by_user_id').eq('id',quoteId).eq('company_id',access.companyId).eq('created_by_user_id',access.userId).single()]);
  ensure(!link.error&&!quote.error&&quote.data?.id===quoteId&&link.data?.quote_id===quoteId&&link.data.context_revision===job.revision&&canonicalJson(link.data.context)===canonicalJson(context),'Native workspace was not independently verified. Refresh the saved source job before retrying.');
 
- let unpricedImported:number|undefined;
- if(!options.skipComponentTransfer&&options.unpricedRoof){
-  const syncResult=await syncUnpricedMeasuredComponentsWithPorts({
-   quoteId,job,roof:options.unpricedRoof,pricedRequirements:new Set(),planSelection,
-  },createUnpricedSyncPorts(admin));
-  if(syncResult.failed.length){
-   throw Error(`Some measured items could not be verified on the Job Space (${syncResult.failed.map(f=>f.requirement).join(', ')}). Retry transfer to complete them without duplicating saved items.`);
-  }
-  unpricedImported=syncResult.added;
- }
-
  let drawingRetention:DrawingRetentionStatus|undefined;
  const planFiles=await resolvePlanFilesFromOptions(options,planSelection?.page??1);
  if(planFiles&&(planFiles.sourcePdf||planFiles.planImage)){
@@ -359,7 +350,10 @@ export async function openNativeWorkspace(access:Access,job:WorkspaceJob,options
    planImage:planFiles.planImage,
   },createQuoteFileRetentionPorts(admin,access.companyId));
  }
- return workspaceResult(access.workspaceSlug,quoteId,context,reused,undefined,unpricedImported,drawingRetention);
+ const result=workspaceResult(access.workspaceSlug,quoteId,context,reused,undefined,undefined,drawingRetention);
+ if(!options.saveMeasurements)return result;
+ const measurements=await saveDraftMeasurements(admin,access,job,quoteId,options);
+ return {...result,...measurements};
 }
 
 /** Explicitly retry copying and verifying retained drawings on an already-linked Job Space. */
@@ -387,6 +381,8 @@ export async function retryNativeWorkspaceDrawings(
 }
 
 type PlanUploadReceipt={
+ exp:number;
+ nonce:string;
  purpose:'intelligence-plan-v1';
  companyId:string;
  userId:string;
@@ -395,127 +391,89 @@ type PlanUploadReceipt={
  revision:number;
  sourceHash:string;
  page:number;
- size:number;
  hash:string;
+ size:number;
  path:string;
- exp:number;
- nonce:string;
 };
 
-/** Mint a signed QUOTE-DOCUMENTS upload URL + HMAC receipt for the rendered selected PDF page PNG. */
-export async function mintNativeWorkspacePlanImageUpload(
- access:Access,
- job:WorkspaceJob,
- input:{quoteId:string;page:number;size:number;hash:string},
-):Promise<{alreadyVerified:true;drawingRetention:DrawingRetentionStatus}|{alreadyVerified:false;bucket:string;storagePath:string;token:string;receipt:string}>{
+async function checkedPlanUpload(access:Access,job:WorkspaceJob,input:{quoteId:string;page:number;hash:string}){
  authorizeWorkspace(access);
- ensure(isUuid(input.quoteId)&&Number.isInteger(input.page)&&input.page>=1&&input.page<=500&&Number.isSafeInteger(input.size)&&input.size>=1&&input.size<=MAX_PNG&&/^[a-f0-9]{64}$/.test(input.hash),'Valid rendered plan page upload required');
- const planSelection=resolveSelectedPlanSelection(job.state);
- ensure(planSelection&&planSelection.sourceKind==='pdf'&&planSelection.page===input.page,'The selected roof plan page changed. Reload the job and retry.');
- const admin=createAdminClient() as unknown as SupabaseClient,user=await createSupabaseServerClient() as unknown as SupabaseClient;
+ const selection=resolveSelectedPlanSelection(job.state);
+ ensure(selection?.sourceKind==='pdf'&&input.page===selection.page&&isUuid(input.quoteId)&&/^[a-f0-9]{64}$/.test(input.hash),'The selected PDF page changed. Refresh the job.');
+ const user=await createSupabaseServerClient() as unknown as SupabaseClient;
  const link=await user.from('intelligence_native_workspaces').select('quote_id').eq('job_id',job.id).eq('company_id',access.companyId).eq('user_id',access.userId).maybeSingle();
  ensure(!link.error&&link.data?.quote_id===input.quoteId,'Linked Job Space does not match this job.');
- const current=await verifyLinkedQuoteDrawings(admin,access.companyId,input.quoteId,job.state);
- if(current.planImage.status==='verified'){
-  return {alreadyVerified:true,drawingRetention:current};
- }
+ ensure(!selection.imageHash||selection.imageHash===input.hash,'The retained plan image changed. Refresh the job and verify the selected plan page.');
+ return selection;
+}
+
+function verifiedPlanBeforeUpload(admin:SupabaseClient,companyId:string,quoteId:string,selection:NonNullable<ReturnType<typeof resolveSelectedPlanSelection>>){
+ return existingVerifiedPlan({
+  companyId,quoteId,sourceKind:'pdf',sourceHash:selection.sourceHash,imageHash:selection.imageHash,
+  selectedPage:selection.page,coordinateBasis:selection.coordinateBasis,
+ },createQuoteFileRetentionPorts(admin,companyId));
+}
+
+/** Only a server-issued, expiring receipt can promote a staged image.
+ * The client never names a registered quote object to read or remove. */
+export async function mintNativeWorkspacePlanImageUpload(
+ access:Access,job:WorkspaceJob,input:{quoteId:string;page:number;size:number;hash:string},
+){
+ const selection=await checkedPlanUpload(access,job,input);
+ ensure(Number.isSafeInteger(input.size)&&input.size>0&&input.size<=MAX_PNG,'Valid rendered plan page size required');
+ const admin=createAdminClient() as unknown as SupabaseClient;
+ const current=await verifiedPlanBeforeUpload(admin,access.companyId,input.quoteId,selection);
+ if(current)return {alreadyVerified:true as const,drawingRetention:current};
  const mint=await mintQuoteDocumentUploadUrl({
-  scope:{kind:'quote',quoteId:input.quoteId},
-  filename:`intelligence-plan-p${input.page}.png`,
-  contentType:'image/png',
-  claimedSize:input.size,
+  scope:{kind:'pending'},filename:`intelligence-plan-p${input.page}.png`,contentType:'image/png',claimedSize:input.size,
  });
  if(!mint.ok)throw Error(mint.message);
  const receipt=signHmacToken<PlanUploadReceipt>({
-  purpose:'intelligence-plan-v1',
-  companyId:access.companyId,
-  userId:access.userId,
-  quoteId:input.quoteId,
-  jobId:job.id,
-  revision:job.revision,
-  sourceHash:planSelection.sourceHash,
-  page:input.page,
-  size:input.size,
-  hash:input.hash,
-  path:mint.storagePath,
-  exp:Date.now()+15*60*1000,
-  nonce:randomNonce(),
+  purpose:'intelligence-plan-v1',companyId:access.companyId,userId:access.userId,quoteId:input.quoteId,
+  jobId:job.id,revision:job.revision,sourceHash:selection.sourceHash,page:selection.page,
+  path:mint.storagePath,size:input.size,hash:input.hash,exp:Date.now()+15*60*1000,nonce:randomNonce(),
  },'SUPABASE_SERVICE_ROLE_KEY');
- return {alreadyVerified:false,bucket:mint.bucket,storagePath:mint.storagePath,token:mint.token,receipt};
+ return {alreadyVerified:false as const,bucket:mint.bucket,storagePath:mint.storagePath,token:mint.token,receipt};
 }
 
-/** Verify an uploaded rendered plan page PNG against its HMAC upload receipt, run finaliseUpload
- * + thumbnail + metadata insert + readback verification, and return DrawingRetentionStatus. */
 export async function commitNativeWorkspacePlanImageUpload(
- access:Access,
- job:WorkspaceJob,
- input:{quoteId:string;receipt:string;page:number;hash:string;fileName:string},
+ access:Access,job:WorkspaceJob,input:{quoteId:string;receipt:string;page:number;hash:string;fileName:string},
 ):Promise<{quoteId:string;drawingRetention:DrawingRetentionStatus}>{
- authorizeWorkspace(access);
- ensure(isUuid(input.quoteId)&&Number.isInteger(input.page)&&input.page>=1&&input.page<=500&&/^[a-f0-9]{64}$/.test(input.hash)&&typeof input.receipt==='string'&&input.receipt.length>0,'Valid rendered plan commit required');
- const planSelection=resolveSelectedPlanSelection(job.state);
- ensure(planSelection&&planSelection.sourceKind==='pdf'&&planSelection.page===input.page,'The selected roof plan page changed. Reload the job and retry.');
+ const selection=await checkedPlanUpload(access,job,input);
  const receipt=verifyHmacToken<PlanUploadReceipt>(input.receipt,'SUPABASE_SERVICE_ROLE_KEY');
- ensure(
-  receipt?.purpose==='intelligence-plan-v1'&&
-  receipt.companyId===access.companyId&&
-  receipt.userId===access.userId&&
-  receipt.quoteId===input.quoteId&&
-  receipt.jobId===job.id&&
-  receipt.revision===job.revision&&
-  receipt.sourceHash===planSelection.sourceHash&&
-  receipt.page===input.page&&
-  receipt.hash===input.hash&&
-  receipt.path.startsWith(`${access.companyId}/${input.quoteId}/`)&&
-  !receipt.path.includes('..')&&
-  !receipt.path.includes('//'),
-  'This plan upload receipt is invalid or expired. Retry drawing copy.',
- );
- const admin=createAdminClient() as unknown as SupabaseClient,user=await createSupabaseServerClient() as unknown as SupabaseClient;
- const link=await user.from('intelligence_native_workspaces').select('quote_id').eq('job_id',job.id).eq('company_id',access.companyId).eq('user_id',access.userId).maybeSingle();
- ensure(!link.error&&link.data?.quote_id===input.quoteId,'Linked Job Space does not match this job.');
-
+ ensure(receipt?.purpose==='intelligence-plan-v1'&&receipt.companyId===access.companyId&&receipt.userId===access.userId
+  &&receipt.quoteId===input.quoteId&&receipt.jobId===job.id&&receipt.revision===job.revision
+  &&receipt.sourceHash===selection.sourceHash&&receipt.page===selection.page&&receipt.hash===input.hash
+  &&receipt.path.startsWith(`${access.companyId}/_pending/`)&&isUuid(receipt.path.split('/')[2]?.replace(/\.png$/,''))
+  &&receipt.path.split('/').length===3,'This upload is invalid or expired. Retry drawing copy.');
+ const admin=createAdminClient() as unknown as SupabaseClient;
+ const storage=admin.storage.from(BUCKETS.QUOTE_DOCUMENTS);
  const ports=createQuoteFileRetentionPorts(admin,access.companyId);
- const downloaded=await admin.storage.from(BUCKETS.QUOTE_DOCUMENTS).download(receipt.path);
- if(downloaded.error||!downloaded.data||downloaded.data.size!==receipt.size||receipt.size>MAX_PNG){
-  await ports.removeStorageObject(receipt.path);
-  throw Error('Uploaded plan page image could not be read from storage. Retry opening Digital Takeoff.');
+ const current=await verifiedPlanBeforeUpload(admin,access.companyId,input.quoteId,selection);
+ if(current){
+  await ports.removeStorageObject(receipt.path).catch(()=>{});
+  return {quoteId:input.quoteId,drawingRetention:current};
  }
- const fileBytes=Buffer.from(await downloaded.data.arrayBuffer());
- const actualHash=createHash('sha256').update(fileBytes).digest('hex');
- if(actualHash!==receipt.hash){
-  await ports.removeStorageObject(receipt.path);
-  throw Error('Uploaded plan page image checksum mismatch. Retry opening Digital Takeoff.');
+ const downloaded=await storage.download(receipt.path);
+ ensure(!downloaded.error&&downloaded.data&&downloaded.data.size===receipt.size&&receipt.size<=MAX_PNG,'Uploaded plan page could not be read. Retry drawing copy.');
+ const bytes=Buffer.from(await downloaded.data.arrayBuffer());
+ ensure(createHash('sha256').update(bytes).digest('hex')===receipt.hash,'Rendered plan checksum changed. Retry drawing copy.');
+ const meta=await sharp(bytes,{limitInputPixels:16000000}).metadata();
+ ensure(meta.format==='png'&&meta.width&&meta.height&&meta.width>=200&&meta.height>=200&&meta.width*meta.height<=16000000&&(meta.pages??1)===1,'Rendered plan image format or dimensions are unsupported.');
+ if(selection.coordinateBasis){
+  const {width,height}=selection.coordinateBasis;
+  // Browser PDF viewport dimensions already incorporate the page rotation.
+  const expectedRatio=width/height;
+  ensure(Math.abs((meta.width/meta.height)/expectedRatio-1)<=0.02,'Rendered image differs from the selected page frame.');
  }
- const meta=await sharp(fileBytes,{limitInputPixels:16000000}).metadata();
- if(meta.format!=='png'||!meta.width||!meta.height||meta.width<200||meta.height<200||meta.width*meta.height>16000000||(meta.pages??1)!==1){
-  await ports.removeStorageObject(receipt.path);
-  throw Error('Rendered plan image format or dimensions are unsupported.');
- }
- if(planSelection.coordinateBasis&&planSelection.coordinateBasis.width>0&&planSelection.coordinateBasis.height>0){
-  const {width,height,rotation}=planSelection.coordinateBasis;
-  const expectedRatio=rotation===90||rotation===270?height/width:width/height;
-  const actualRatio=meta.width/meta.height;
-  if(Math.abs(actualRatio/expectedRatio-1)>0.02){
-   await ports.removeStorageObject(receipt.path);
-   throw Error('Rendered plan image aspect ratio does not match the selected PDF page frame.');
-  }
- }
- const committed=await commitUploadedPlanImage({
-  companyId:access.companyId,
-  userId:access.userId,
-  quoteId:input.quoteId,
-  storagePath:receipt.path,
-  fileName:input.fileName.slice(0,250),
-  bytes:fileBytes,
-  width:meta.width,
-  height:meta.height,
-  planSelection:{...planSelection,page:input.page,imageHash:actualHash,coordinateBasis:planSelection.coordinateBasis?{...planSelection.coordinateBasis,renderWidth:meta.width,renderHeight:meta.height}:undefined},
+ const drawingRetention=await retainWorkspaceDrawings({
+  companyId:access.companyId,userId:access.userId,quoteId:input.quoteId,
+  planSelection:{...selection,imageHash:receipt.hash},
+  planImage:{name:input.fileName,bytes,hash:receipt.hash,page:receipt.page,width:meta.width,height:meta.height},
  },ports);
- if(committed.status!=='verified'){
-  throw Error(committed.error??'Rendered plan image could not be verified on the Job Space.');
- }
- const drawingRetention=await verifyLinkedQuoteDrawings(admin,access.companyId,input.quoteId,job.state);
+ // Only this unregistered staging object is eligible for cleanup. Ordinary
+ // quote attachments live in a disjoint folder and never reach this call.
+ await ports.removeStorageObject(receipt.path).catch(()=>{});
  return {quoteId:input.quoteId,drawingRetention};
 }
 
@@ -524,9 +482,18 @@ export async function commitNativeWorkspacePlanImageUpload(
  * writer and cannot import a provisional calibration or unapproved purchase. */
 export async function completeNativeQuotation(access:Access,job:WorkspaceJob,p:CostPreview,lib:CostLibrary,rules:unknown[],options:WorkspaceOptions,trace?:ReturnType<typeof supportTrace>):Promise<NativeWorkspaceResult>{
  ensure(p.company===access.companyId&&p.user===access.userId&&p.jobId===job.id&&p.jobRevision+1===job.revision&&job.state.roofCostReview?.fingerprint===p.fingerprint,'exact current reviewed completion');
- const opened=await openNativeWorkspace(access,job,{...options,skipComponentTransfer:true,unpricedRoof:undefined,readPlanFile:undefined,readPlanFiles:undefined,collectionId:p.collectionId});
+ const eligible=eligibleMeasurementRoof(job,options.packet);
+ ensure(eligible&&eligible.source===p.source&&eligible.sourceHash===p.sourceHash,'Review the current roof measurements before transferring the estimate. The manual workspace remains available.');
+ const opened=await openNativeWorkspace(access,job,{...options,saveMeasurements:false,readPlanFile:undefined,readPlanFiles:undefined,collectionId:p.collectionId});
  const admin=createAdminClient() as unknown as SupabaseClient,user=await createSupabaseServerClient() as unknown as SupabaseClient;
  const plan=reviewedHandoff(p,opened.quoteId);
+ const priced=new Set((p.lines??[]).map(line=>line.requirement));
+ const scope={companyId:access.companyId,quoteId:opened.quoteId,jobId:job.id};
+ const currentMeasurements=options.saveMeasurements?draftMeasurementPlan(scope,job,options.packet,new Set()):null;
+ const checkReviewed=async()=>{
+  await options.check();
+  if(currentMeasurements)await checkReviewedMeasurements(measurementStore(admin,scope),currentMeasurements,priced);
+ };
  const planSelection=resolveSelectedPlanSelection(job.state);
  const session={id:plan.id,quote_id:opened.quoteId,company_id:access.companyId,user_id:access.userId,source_kind:'text',source_name:plan.sourceName,library_id:p.collectionId,default_basis:'actual',extracted_count:plan.lines.length};
  const readSession=()=>user.from('quote_measurement_imports').select('id,quote_id,company_id,user_id,source_kind,source_name,library_id,default_basis,extracted_count').eq('id',plan.id).eq('company_id',access.companyId).eq('user_id',access.userId).maybeSingle();
@@ -540,57 +507,17 @@ export async function completeNativeQuotation(access:Access,job:WorkspaceJob,p:C
  const imported=(rows:Awaited<ReturnType<typeof readExact>>)=>rows.every(l=>l.status==='imported'&&isUuid(l.component_id));
  const allSelected=(rows:Awaited<ReturnType<typeof readExact>>)=>rows.every(l=>l.status==='selected'&&l.component_id===null);
 
- // Safely handle legacy drafts that already have untouched unpriced placeholders
- // from the earlier Takeoff-first behavior, without ever overwriting user edits.
- await prepareDraftForPricedHandoff(opened.quoteId,{
-  async readComponents(quoteId){
-   const {data,error}=await admin.from('quote_components')
-    .select('id,quote_id,component_library_id,name,material_rate,labour_rate,final_quantity,is_customer_visible,measurement_import_line_id,sort_order,calc_audit')
-    .eq('quote_id',quoteId);
-   if(error)throw Error(`Could not inspect linked draft components: ${error.message}`);
-   return (data??[]) as QuoteComponentSnapshot[];
-  },
-  async readEntriesForComponents(componentIds){
-   if(!componentIds.length)return [];
-   const {data,error}=await admin.from('quote_component_entries')
-    .select('id,quote_component_id,raw_value,value_after_waste,sort_order,entry_inputs')
-    .in('quote_component_id',componentIds)
-    .limit(5000);
-   if(error)throw Error(`Could not inspect linked draft entries: ${error.message}`);
-   return (data??[]) as QuoteComponentEntrySnapshot[];
-  },
-  async countRoofAreas(quoteId){
-   const {count,error}=await admin.from('quote_roof_areas').select('id',{count:'exact',head:true}).eq('quote_id',quoteId);
-   if(error)throw Error(`Could not inspect linked draft roof areas: ${error.message}`);
-   return count??0;
-  },
-  async hasImportedLines(quoteId){
-   const imports=await admin.from('quote_measurement_imports').select('id').eq('quote_id',quoteId).eq('company_id',access.companyId);
-   if(imports.error||!imports.data?.length)return false;
-   const lines=await admin.from('quote_measurement_import_lines')
-    .select('id',{count:'exact',head:true})
-    .in('import_id',imports.data.map(r=>r.id))
-    .eq('status','imported');
-   return !lines.error&&(lines.count??0)>0;
-  },
-  async deleteUnpricedPlaceholderComponents(quoteId,componentIds){
-   if(!componentIds.length)return {error:null};
-   const delEntries=await admin.from('quote_component_entries').delete().in('quote_component_id',componentIds);
-   if(delEntries.error)return {error:delEntries.error.message};
-   const delComps=await admin.from('quote_components').delete().eq('quote_id',quoteId).in('id',componentIds);
-   return {error:delComps.error?.message??null};
-  },
- });
-
+ // The native stage and confirmation enforce an empty draft under lock.
+ // Existing placeholders and manual rows stay intact for review in Job Space.
  const retained=await readSession();ensure(!retained.error,'native import lookup');
  if(!retained.data){
-  try{await stageReviewedHandoff(access,p,opened.quoteId,options.check,trace);}
+  try{await stageReviewedHandoff(access,p,opened.quoteId,checkReviewed,trace);}
   catch(original){try{await options.check();const rows=await readExact();ensure(imported(rows)||allSelected(rows)||rows.every(l=>l.status==='candidate'&&l.component_id===null),'concurrent stage differs');}catch{throw original;}}
  }
  const selected=await readExact();
  ensure(imported(selected)||allSelected(selected)||selected.every(l=>l.status==='candidate'&&l.component_id===null),'Some prepared items were excluded or changed in the native workspace. Continue in the editable workspace to review those choices.');
  if(!imported(selected)){
-  await options.check();
+  await checkReviewed();
   try{
    const selection=await admin.rpc('qc_select_intelligence_reviewed_handoff',{p:{permission_revision:access.permissionRevision,company_id:p.company,user_id:p.user,quote_id:opened.quoteId,job_id:p.jobId,job_revision:job.revision,fingerprint:p.fingerprint,source:p.source,library_id:p.collectionId,currency:p.currency,approved:true,session,lines:selected}});
    ensure(!selection.error,'Native selection changed. Refresh the saved review or open the existing workspace.');
@@ -599,23 +526,11 @@ export async function completeNativeQuotation(access:Access,job:WorkspaceJob,p:C
   }
  }
  let receipt:Awaited<ReturnType<typeof confirmReviewedHandoff>>;
- try{receipt=await confirmReviewedHandoff(access,p,opened.quoteId,plan.id,lib,rules,options.check,trace);}
+ try{receipt=await confirmReviewedHandoff(access,p,opened.quoteId,plan.id,lib,rules,imported(selected)?options.check:checkReviewed,trace);}
  catch(original){
   try{await options.check();const rows=await readExact();ensure(rows.every((l,i)=>l.id===selected[i].id)&&imported(rows),'native completion not terminal');receipt=await confirmReviewedHandoff(access,p,opened.quoteId,plan.id,lib,rules,options.check,trace);}catch{throw original;}
  }
  ensure(receipt.ok&&receipt.quoteId===opened.quoteId&&receipt.imported===plan.lines.length&&receipt.total===plan.lines.length,'All prepared items were not confirmed. Continue in the editable workspace to review the native result.');
-
- let unpricedImported:number|undefined;
- if(options.unpricedRoof){
-  const pricedReqs=new Set((p.lines??[]).map(l=>l.requirement));
-  const syncResult=await syncUnpricedMeasuredComponentsWithPorts({
-   quoteId:opened.quoteId,job,roof:options.unpricedRoof,pricedRequirements:pricedReqs,planSelection,
-  },createUnpricedSyncPorts(admin));
-  if(syncResult.failed.length){
-   throw Error(`Priced items were imported, but some additional measured items could not be verified (${syncResult.failed.map(f=>f.requirement).join(', ')}). Retry transfer to finish them without duplicating saved items.`);
-  }
-  unpricedImported=syncResult.added;
- }
 
  let drawingRetention:DrawingRetentionStatus|undefined;
  const planFiles=await resolvePlanFilesFromOptions(options,planSelection?.page??1);
@@ -630,5 +545,6 @@ export async function completeNativeQuotation(access:Access,job:WorkspaceJob,p:C
   },createQuoteFileRetentionPorts(admin,access.companyId));
  }
  const context=nativeWorkspaceContext(job,options.packet,options.sources,[],planSelection);
- return {...workspaceResult(access.workspaceSlug,opened.quoteId,context,opened.reused,receipt.imported,unpricedImported,drawingRetention),reviewRequired:opened.reviewRequired,findings:opened.findings};
+ const measurements:Partial<NativeMeasurementSummary>=options.saveMeasurements?await saveDraftMeasurements(admin,access,job,opened.quoteId,options,priced):{};
+ return {...workspaceResult(access.workspaceSlug,opened.quoteId,context,opened.reused,receipt.imported,undefined,drawingRetention),...measurements,reviewRequired:opened.reviewRequired,findings:opened.findings};
 }

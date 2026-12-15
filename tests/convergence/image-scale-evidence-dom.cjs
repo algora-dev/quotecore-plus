@@ -1,0 +1,196 @@
+/** Run with node tests/convergence/image-scale-evidence-dom.cjs.
+ * Real workbench, evidence parser and image identity checks in JSDOM. Only
+ * browser image decoding, storage and the two command ports are substituted.
+ */
+const assert = require('node:assert/strict');
+const {createHash, webcrypto} = require('node:crypto');
+const path = require('node:path');
+const esbuild = require('esbuild');
+const sharp = require('sharp');
+const {JSDOM, VirtualConsole} = require('jsdom');
+const root = path.resolve(__dirname, '../..');
+const entry = String.raw`
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {JobWorkbench} from './app/components/intelligence/JobWorkbench';
+import {initialState,measure} from './app/lib/intelligence/owner-pilot/core';
+import {bindImageScaleObservations,buildImageScaleEvidence,validateImageScaleGraphics} from './app/lib/intelligence/owner-pilot/image-scale-evidence';
+const source = {name:'synthetic.pdf',hash:'a'.repeat(64),bytes:1};
+const plan = {width:1200,height:900,page:3,bytes:window.pngSize,hash:window.pngHash,
+  renderFrame:{sourceHash:source.hash,page:3,width:1200*72/50.8,height:900*72/50.8,rotation:0}};
+const geometry = {faces:[{name:'Main roof',points:[{x:70,y:70},{x:540,y:70},{x:540,y:280},{x:70,y:280}],pitch:null}],edges:[],dimension:null,notes:[]};
+const identity = {sourceHash:source.hash,imageHash:plan.hash,page:3};
+const scan = {sourceHash:source.hash,imageHash:plan.hash,requestId:'scan-3',geometry,model:'synthetic',usage:null,ruleVersions:[]};
+const roof = {id:'roof',kind:'roof',label:'Upper roof',bounds:{x:0,y:0,width:1200,height:430},denominator:75,notToScale:false,
+  spans:[{kind:'scale-bar',a:{x:300,y:340},b:{x:380,y:340},label:'3 metres',metres:3}]};
+const floor = {id:'floor',kind:'floor',label:'Lower floor',bounds:{x:0,y:440,width:1200,height:460},denominator:30,notToScale:false,
+  spans:[{kind:'scale-bar',a:{x:200,y:840},b:{x:400,y:840},label:'3 metres',metres:3},
+         {kind:'dimension',a:{x:420,y:602},b:{x:580,y:602},label:'2400',metres:2.4}]};
+const ui=createRoot(document.getElementById('app'));
+window.calls=[];
+window.render=(mode='provisional')=>{
+  const observations=bindImageScaleObservations(source,plan,{views:[{...roof,notToScale:mode==='conflict'},floor]});
+  const validation=mode==='verified'?validateImageScaleGraphics(source,plan,observations,new Uint8Array(window.pixels),plan.renderFrame):null;
+  const proof=buildImageScaleEvidence(source,plan,scan,observations,validation);
+  const saved = mode==='legacy'||mode==='offline'?scan:{...scan,scaleEvidence:proof};
+  const state={...initialState('Synthetic job','Roof covering'),source,plan,
+    attempts:[{id:'scan',state:'completed',sourcePage:mode==='stale'?2:3,scan:saved}],
+    estimatingAgent:{version:1,revision:1,sourceHash:source.hash,extraction:'image',page:3,stage:'review',mode:'agent',group:null,receipts:[]}};
+  if (mode==='recover') {
+    state.estimatingAgent={...state.estimatingAgent,stage:'image',extraction:'native'};
+    state.attempts=[{id:'old-scan',sourceHash:source.hash,imageHash:plan.hash,sourcePage:plan.page,state:'failed',
+      receipt:{requestId:'recover-3',model:'synthetic',usage:null,rawOutput:null}}];
+    state.pdfEvidence={document:{sourceHash:source.hash,page:plan.page,width:plan.renderFrame.width,height:plan.renderFrame.height,
+      schemaVersion:1,paths:[],candidateCount:0,omitted:{},engine:'synthetic',truncated:false},
+      agentCalibration:{sourceHash:source.hash,page:3,denominator:60,status:'owner-confirmed',method:'owner-scale',version:1}};
+  } else if (mode==='manual') {
+    state.calibration={points:[{x:52,y:52},{x:252,y:52}],metres:6};
+    state.scanCalibration={...identity,version:2,status:'owner-confirmed',reason:'Saved manual scale'};
+  } else if (mode==='verified'||mode==='provisional') {
+    if (proof?.status!==mode) throw Error('Unexpected synthetic scale evidence status');
+    state.calibration=proof.calibration;
+    state.scanCalibration={...identity,version:1,status:proof.status,reason:proof.reason};
+  }
+  const area=state.calibration?measure(geometry,state.calibration).plan:null;
+  const candidate=area===null?null:{source:'scan',sourceHash:source.hash,locator:'Synthetic page',
+    faces:[{id:'scan-face-1',projected:area,gross:null,pitch:null}],edges:[],findings:[],
+    quantities:[{basis:'projected-area',unit:'m2',value:area,features:['scan-face-1']}]};
+  ui.render(<main data-qc-ui="v2"><div className="qc-owner"><JobWorkbench
+    state={state} candidate={candidate} review={null} busy={false} revision={1} live={mode!=='offline'}
+    initialReviewStage="calibration" openPlan={async()=>'memory:page-3'}
+    command={async(action,fields)=>{window.calls.push({action,fields});}}
+  /></div></main>);
+};
+window.unmount=()=>ui.unmount();
+window.render();
+`;
+
+async function main() {
+  const pixels = Buffer.alloc(1200 * 900, 255);
+  for (let x = 300; x < 380; x++) {
+    const row = (Math.floor((x - 300) / 10) % 2) ? 341 : 336;
+    for (let y = row; y < row + 4; y++) pixels[y * 1200 + x] = 0;
+  }
+  for (const x of [300, 380]) for (let y = 328; y <= 333; y++) pixels[y * 1200 + x] = 0;
+  const png = await sharp(pixels, {raw:{width:1200,height:900,channels:1}}).png().toBuffer();
+  const bundle = esbuild.buildSync({
+    stdin:{contents:entry,resolveDir:root,loader:'tsx'},bundle:true,write:false,format:'iife',platform:'browser',
+    jsx:'automatic',tsconfig:path.join(root,'tsconfig.json'),loader:{'.css':'empty'},logLevel:'silent',
+  }).outputFiles[0].text;
+  const errors = [], virtual = new VirtualConsole();
+  virtual.on('jsdomError', error => errors.push(error.message));
+  const {window} = new JSDOM('<main id="app"></main>', {url:'http://localhost/', runScripts:'outside-only', pretendToBeVisual:true, virtualConsole:virtual});
+  const {document} = window;
+  const query = selector => document.querySelector(selector);
+  const button = name => [...document.querySelectorAll('button')].find(element => name.test(element.textContent.trim()));
+  const wait = async fn => {
+    for (let i = 0; i < 150; i++) {
+      if (errors.length) assert.fail(errors.join('\n'));
+      if (fn()) return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail('Missing ' + String(fn) + '\n' + document.body.textContent.slice(-1500));
+  };
+  let changed = false;
+  const revoked = [];
+  try {
+    Object.assign(window, {TextEncoder,TextDecoder,Blob,pixels,pngSize:png.length,pngHash:createHash('sha256').update(png).digest('hex')});
+    Object.defineProperty(window.crypto,'subtle',{value:webcrypto.subtle});
+    window.fetch = async url => {
+      assert.equal(url,'memory:page-3');
+      return new Response(changed ? Buffer.from('wrong image') : png);
+    };
+    window.createImageBitmap = async blob => ({...await sharp(Buffer.from(await blob.arrayBuffer())).metadata(),close(){}});
+    window.URL.createObjectURL = () => 'blob:retained-page';
+    window.URL.revokeObjectURL = url => revoked.push(url);
+    window.eval(bundle);
+    await wait(() => query('[data-scale-roof]'));
+    // Let the shared viewport finish its initial SVG measurement and fit.
+    await new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
+    const svg = query('svg[aria-label="Original page with roof and scale evidence"]');
+    const initial = svg.getAttribute('viewBox');
+    assert.equal(svg.querySelector('image').getAttribute('href'),'blob:retained-page');
+    assert.equal(query('[data-scale-roof]').getAttribute('points'),'70,70 540,70 540,280 70,280');
+    assert.equal(query('[data-scale-endpoint="roof:0:0"]').getAttribute('cx'),'300');
+    assert.equal(query('[data-scale-endpoint="roof:0:1"]').getAttribute('cy'),'340');
+    assert.equal(query('[data-scale-endpoint="floor:1:1"]').getAttribute('cx'),'580');
+    assert.deepEqual(Array.from(svg.querySelectorAll('[data-scale-kind]'),x=>x.dataset.scaleKind),['roof','other','dimension']);
+    assert.match(query('[data-scale-view="floor"]').textContent,/2,?400 mm dimension agrees.*1:30/);
+    assert.match(query('[data-scale-area]').textContent,/138\.797 m².*Provisional roof plan area before pitch/);
+    query('button[aria-label^="Inspect Lower floor"][aria-label$="dimension"]').click();
+    await wait(() => svg.getAttribute('viewBox') !== initial);
+    assert.match(document.body.textContent,/A \(420, 602\), B \(580, 602\)/);
+    assert.equal(button(/^Use highlighted roof scale/),undefined);
+    button(/^Show roof scale/).click();
+    await wait(() => button(/^Use highlighted roof scale/));
+    assert.match(document.body.textContent,/A \(300, 340\), B \(380, 340\)/);
+    button(/^Fit page$/).click();
+    await wait(() => svg.getAttribute('viewBox') === initial);
+    button(/^Hide highlights$/).click();
+    await wait(() => !query('[data-scale-span]'));
+    assert.ok(svg.querySelector('image'));
+    assert.equal(button(/^Use highlighted roof scale/),undefined);
+    button(/^Show highlights$/).click();
+    await wait(() => query('[data-scale-span]'));
+    assert.equal(window.calls.length,0);
+    const binding = {sourceHash:'a'.repeat(64),imageHash:window.pngHash,page:3,scanId:'scan-3'};
+    button(/^Use highlighted roof scale/).click();
+    await wait(() => window.calls.length === 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(window.calls[0])),{action:'agent-image-scale-confirm',fields:{...binding,viewId:'roof',confirmed:true}});
+
+    window.render('verified');
+    await wait(() => document.body.textContent.includes('Roof scale confirmed'));
+    assert.equal(button(/^Use highlighted roof scale/),undefined);
+    assert.equal(button(/^Find scale evidence/),undefined);
+    window.render('manual');
+    await wait(() => query('[data-scale-kind="manual"]'));
+    assert.equal(query('[data-scale-endpoint="manual:1"]').getAttribute('cx'),'252');
+    assert.equal(button(/^Use highlighted roof scale/),undefined);
+    assert.equal(button(/^Find scale evidence/),undefined);
+    window.render('conflict');
+    await wait(() => document.body.textContent.includes('marked as not to scale'));
+    assert.equal(button(/^Use highlighted roof scale/),undefined);
+    assert.ok(button(/^Set scale manually/));
+    window.render('stale');
+    await wait(() => !query('[data-scale-roof]'));
+    assert.equal(query('[data-scale-span]'),null);
+    assert.equal(button(/^Find scale evidence/),undefined);
+    window.render('offline');
+    await wait(() => button(/^Find scale evidence/)?.disabled);
+    window.render('legacy');
+    await wait(() => button(/^Find scale evidence/)?.disabled === false);
+    assert.match(document.body.textContent,/one AI request/);
+    assert.equal(window.calls.length,1);
+    button(/^Find scale evidence/).click();
+    await wait(() => window.calls.length === 2);
+    assert.deepEqual(JSON.parse(JSON.stringify(window.calls[1])),{action:'agent-image-scale-evidence',fields:{...binding,consent:true}});
+    changed = true;
+    await wait(() => button(/^Set scale manually/)?.disabled === false);
+    button(/^Set scale manually/).click();
+    await wait(() => document.body.textContent.includes('Set the image scale'));
+    assert.deepEqual(revoked,['blob:retained-page']);
+    button(/Return to review/).click();
+    await wait(() => button(/^Retry preview/));
+    assert.equal(query('[data-scale-roof]'),null);
+    changed = false;
+    button(/^Retry preview/).click();
+    await wait(() => query('[data-scale-roof]'));
+    assert.equal(window.calls.length,2);
+    button(/^Results$/).click();
+    await wait(() => !query('[data-scale-roof]'));
+    window.render('recover');
+    await wait(() => document.body.textContent.includes('saved scan will be checked'));
+    assert.equal(window.calls.length,2);
+    button(/^Find scale evidence/).click();
+    await wait(() => window.calls.length===3);
+    assert.deepEqual(JSON.parse(JSON.stringify(window.calls[2])),{action:'agent-image-scale-evidence',fields:{...binding,scanId:'recover-3',consent:true}});
+    await wait(() => query('[aria-label="Job review views"] [aria-current="page"]')?.textContent.includes('Calibration'));
+    window.unmount();
+    assert.equal(revoked.length,2);
+    assert.deepEqual(errors,[]);
+    console.log('PASS: rendered workbench, retained PNG, source-bound scale marks, zoom, original-page comparison, review states, command consent, preview recovery and cleanup.');
+  } finally {
+    window.close();
+  }
+}
+main().catch(error => {console.error(error);process.exitCode=1;});

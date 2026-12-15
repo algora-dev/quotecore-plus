@@ -2,6 +2,7 @@
  * No network, permissions, rates or approval are inferred here. */
 import {parseCalibration,type State,type Calibration,type Plan} from './core';
 import {currentPageAttempt,currentPageScan} from './page-image-binding';
+import {imageScaleEvidenceForState} from './image-scale-evidence';
 import {currentSourceHash,currentSourceKind,type ScanCalibration} from './job-sources';
 import {currentAgent,autoCalibration,effectiveAgentCalibration,selectedAgentIds,type EstimatingAgent} from './estimating-agent';
 import {suggestedScanPage} from '../structured-geometry/scan-routing';
@@ -46,7 +47,14 @@ export function suggestedImageCalibration(s:State):{calibration:Calibration|null
  if(!s.source||!s.plan)return {calibration:null};
  const plan=s.plan,current=s.scanCalibration;
  if(s.calibration&&current?.sourceHash===s.source.hash&&current.imageHash===plan.hash&&current.page===plan.page)return {calibration:parseCalibration(s.calibration,plan),binding:current};
+ const document=s.pdfEvidence?.document;
+ if(document?.sourceHash===s.source.hash&&document.page===plan.page&&document.footprintProposal?.scaleRestriction)return {calibration:null};
  const bind=(calibration:Calibration,status:ScanCalibration['status'],reason:string)=>({calibration:parseCalibration(calibration,plan),binding:{sourceHash:s.source!.hash,imageHash:plan.hash,page:plan.page,status,version:(current?.version??0)+1,reason}});
+ const viewEvidence=imageScaleEvidenceForState(s);
+ if(viewEvidence?.origin==='view-observations'){
+  if(!viewEvidence.calibration)return {calibration:null};
+  return bind(viewEvidence.calibration,'provisional','The roof view was measured with its highlighted scale evidence. Confirm the evidence before using the estimate.');
+ }
  const p=s.pdfEvidence?.document,a=currentAgent(s);
  if(s.source.kind!=='image'&&p?.sourceHash===s.source.hash&&p.page===plan.page&&p.coordinateFrame&&plan.renderFrame?.sourceHash===p.sourceHash&&plan.renderFrame.page===p.page&&plan.renderFrame.width===p.width&&plan.renderFrame.height===p.height&&plan.renderFrame.rotation===0&&Math.abs(plan.width/plan.height-p.width/p.height)<.003){
   const cal=s.pdfEvidence?.agentCalibration??autoCalibration(p,s.dossier,a?selectedAgentIds(s,a):undefined)??undefined;
@@ -54,7 +62,9 @@ export function suggestedImageCalibration(s:State):{calibration:Calibration|null
   const span=Math.min(p.width*.5,10000/factor),pixels=span/p.width*plan.width;
   if(pixels>=10)return bind({points:[{x:0,y:0},{x:pixels,y:0}],metres:span*factor},effective!==null&&cal&&cal.method!=='provisional'&&cal.status!=='provisional'?(cal.status==='owner-confirmed'||cal.method.startsWith('owner')?'owner-confirmed':'verified'):'provisional',effective!==null&&cal?'Projected from the current native PDF calibration in the exact retained page frame.':'Provisional PDF 1:100 working scale. Confirm once against a known dimension.');
  }
- const scan=currentPageScan(s),dimension=scan?.geometry.dimension;
+ const dimension=s.source.kind==='image'
+  ?currentPageScan(s)?.geometry.dimension
+  :viewEvidence?.origin==='scan-dimension'?viewEvidence.calibration:null;
  if(dimension)return bind(dimension,'provisional','Image interpretation found this labelled dimension. Confirm its endpoints and actual length before using the estimate.');
  return {calibration:null};
 }

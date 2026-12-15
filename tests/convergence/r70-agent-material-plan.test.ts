@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {initialState,type State} from '../../app/lib/intelligence/owner-pilot/core';
 import {analyse,type GeometryDocument,type Vec} from '../../app/lib/intelligence/structured-geometry/core';
 import {buildRoofReview,type RoofReviewGroup} from '../../app/lib/intelligence/structured-geometry/roof-review-view';
-import {prepareAgentMaterialPlan,currentMaterialPurchase,materialRoofGroups,materialPlanMatchesInput,parseAgentMaterialSettings,type AgentMaterialSettings} from '../../app/lib/intelligence/roofing/agent-material-plan';
+import {prepareAgentMaterialPlan,prepareAgentMaterialPreviewWithSvgs,currentMaterialPurchase,materialRoofGroups,materialPlanMatchesInput,parseAgentMaterialSettings,type AgentMaterialSettings} from '../../app/lib/intelligence/roofing/agent-material-plan';
 import {nextCalibration} from '../../app/lib/intelligence/owner-pilot/agent-calibration';
 
 const hash='e'.repeat(64),component='11111111-1111-4111-8111-111111111111',revision='d'.repeat(64);
@@ -68,4 +68,16 @@ test('private automatic roof candidate reaches native offcuts using explicitly h
  const p=s.pdfEvidence!,changed:State={...saved,pdfEvidence:{...p,agentCalibration:nextCalibration(p.document,{...p.agentCalibration!,denominator:200,method:'provisional',refs:[]},p.agentCalibration)}};
  assert.equal(currentMaterialPurchase(changed,component,revision),null);
  const doubled=prepareAgentMaterialPlan(changed,rule);assert.equal(doubled.status,'prepared',doubled.reason);assert.equal(doubled.provisional,true);near(doubled.purchase!.netRoofAreaM2,plan.purchase!.netRoofAreaM2*4);assert.equal(doubled.purchase!.effectiveCoverMm,750);assert.ok(doubled.purchase!.newSheets>plan.purchase!.newSheets);assert.notEqual(doubled.purchase!.receiptFingerprint,plan.purchase!.receiptFingerprint);
+});
+
+test('one sheet calculation supplies the native map and cut receipt, and cached maps never re-solve',()=>{
+ const s=state(),rule=settings();
+ const preview=prepareAgentMaterialPreviewWithSvgs(s,rule);
+ assert.equal(preview.plan.status,'prepared',preview.plan.reason);
+ assert.deepEqual(Object.keys(preview.nativeSvgs),preview.plan.groups.map(g=>g.id));
+ assert.ok(preview.plan.groups.every(g=>g.review&&preview.nativeSvgs[g.id]?.includes('<svg')));
+ const retained=prepareAgentMaterialPreviewWithSvgs({...s,agentMaterialSettings:rule,agentMaterialPlan:preview.plan},rule);
+ assert.equal(retained.plan,preview.plan);
+ assert.deepEqual(retained.nativeSvgs,{},'A retained receipt uses its own captured layout.');
+ assert.deepEqual(retained.plan.purchase,preview.plan.purchase);
 });

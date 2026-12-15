@@ -21,6 +21,7 @@ import {computeQuoteTotals,type QuoteComponent} from '../../pricing/engine';
 import {isUuid} from '../../smart-assistant/v2/contracts';
 import {preferredComponent,inheritedStockSettingsIssue,type BusinessMemoryView} from '../owner-pilot/business-memory';
 import {measurementReview,type ResolvedMeasurementGroup} from './measurement-entries';
+import {sheetPlanningIssue,sheetProductBinding} from './sheet-eligibility';
 import {currentMaterialPurchase} from './agent-material-plan';
 type Row=Record<string,unknown>;
 export type CostJob={id:string;revision:number;state:State};
@@ -93,24 +94,23 @@ export function suggestCostSelections(choices:readonly {id:CostSelection['requir
    const l=lib.rows.find(x=>x.id===i.id);
    return l?.is_system===false&&l.is_active===true&&l.pricing_setup_practice===false&&good(l.default_labour_rate)&&good(l.default_material_rate);
   });
-  const zeroLab=(id:string)=>Number(lib.rows.find(x=>x.id===id)?.default_labour_rate??0)===0;
   const strictCompatible=(i:typeof eligible[number])=>{const l=lib.rows.find(x=>x.id===i.id)!;const c=classifyRoofComponent(l,lib.metadata);return !c.conflict&&(c.requirement===null||c.requirement===r.id)&&(r.id!=='covering'||family===null||family!=='ambiguous'&&c.family===family);};
   const roleCompatible=(i:typeof eligible[number])=>{const l=lib.rows.find(x=>x.id===i.id)!;const c=classifyRoofComponent(l,lib.metadata);return !c.conflict&&c.requirement===r.id;};
   if(lib.businessMemory){
-   // Explicit user/company taught rules apply even for cross-profile mappings (e.g. trapezoidal -> Corrugate .40g).
+   // Product preferences are not blanket substitution or zero-labour approvals.
    const saved=preferredComponent(lib.businessMemory,r.id,family,{collectionId:String(lib.collection.id),collectionRevision,currency:lib.currency,items:eligible});
-   if(saved.preference){const p=saved.preference;usedIds.add(p.libraryId);out.push({requirement:r.id,libraryId:p.libraryId,libraryRevision:p.libraryRevision,reason:'Saved Intelligence preference; review or change anytime.',zeroMaterialApproved:false,zeroLabourApproved:zeroLab(p.libraryId)});continue;}
+   if(saved.preference){const p=saved.preference;if(!eligible.some(i=>i.id===p.libraryId&&strictCompatible(i)))continue;usedIds.add(p.libraryId);out.push({requirement:r.id,libraryId:p.libraryId,libraryRevision:p.libraryRevision,reason:'Saved Intelligence preference; review or change anytime.',zeroMaterialApproved:false,zeroLabourApproved:false});continue;}
    if(saved.reason)continue;
   }
   const approved=methods?.active.filter(m=>m.settings.requirement===r.id)??[];
-  if(approved.length){const m=approved[0],i=eligible.find(i=>i.id===m.settings.libraryId&&i.revision===m.settings.libraryRevision);if(approved.length===1&&i&&strictCompatible(i)&&m.settings.collectionRevision===collectionRevision&&m.settings.currency===lib.currency){usedIds.add(i.id);out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'Suggested current company mapping. Check applicability for this job.',zeroMaterialApproved:false,zeroLabourApproved:zeroLab(i.id),method:m.ref});}continue;}
+  if(approved.length){const m=approved[0],i=eligible.find(i=>i.id===m.settings.libraryId&&i.revision===m.settings.libraryRevision);if(approved.length===1&&i&&strictCompatible(i)&&m.settings.collectionRevision===collectionRevision&&m.settings.currency===lib.currency){usedIds.add(i.id);out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'Suggested current company mapping. Check applicability for this job.',zeroMaterialApproved:false,zeroLabourApproved:false,method:m.ref});}continue;}
   // 1. Exact requirement + profile family match
   const exactCandidates=eligible.filter(i=>strictCompatible(i)&&roleCompatible(i));
   const exactName=exactCandidates.filter(i=>key(i.name)===key(r.label));
   const exactPool=exactName.length?exactName:exactCandidates;
   if(exactPool.length===1){
    const i=exactPool[0];usedIds.add(i.id);
-   out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'Matched compatible company component.',zeroMaterialApproved:false,zeroLabourApproved:zeroLab(i.id)});
+   out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'Matched compatible company component.',zeroMaterialApproved:false,zeroLabourApproved:false});
    continue;
   }
   if(exactPool.length>1){
@@ -124,24 +124,11 @@ export function suggestCostSelections(choices:readonly {id:CostSelection['requir
    // ties stay open for AI selection, company methods, or the owner picker.
    if(score(ranked[0])>score(ranked[1])){
     const i=ranked[0];usedIds.add(i.id);
-    out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'Best match among compatible library products. Click Change to pick another.',zeroMaterialApproved:false,zeroLabourApproved:zeroLab(i.id)});
+    out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:'Best match among compatible library products. Click Change to pick another.',zeroMaterialApproved:false,zeroLabourApproved:false});
    }
    continue;
   }
-  // 2. Best-Match fallback when no exact profile match exists (e.g. plan calls
-  // for trapezoidal, library has Corrugate .40g / Long Run)
-  const fallbackPool=eligible.filter(roleCompatible);
-  if(fallbackPool.length>=1){
-   const score=(i:typeof eligible[number])=>{
-    const l=lib.rows.find(x=>x.id===i.id)!;
-    const c=classifyRoofComponent(l,lib.metadata);
-    return (r.id==='covering'&&isLongRunCovering(l)?10:0)+(c.family==='trapezoidal'||c.family==='corrugated'?4:0)+(l.sold_by==='lineal'?3:0)+(Number(l.default_labour_rate??0)>0?1:0);
-   };
-   const ranked=[...fallbackPool].sort((a,b)=>score(b)-score(a)||a.name.localeCompare(b.name));
-   const i=ranked[0];usedIds.add(i.id);
-   const profileNote=r.id==='covering'&&family&&family!=='ambiguous'?`Plan specifies ${family} roofing — closest compatible match selected. Click Change to swap or teach Intelligence.`:'Best match from your component library. Click Change to swap.';
-   out.push({requirement:r.id,libraryId:i.id,libraryRevision:i.revision,reason:`Best match: ${profileNote}`,zeroMaterialApproved:false,zeroLabourApproved:zeroLab(i.id)});
-  }
+  // An unmatched profile stays open for an explicit owner choice.
  }
  return out.filter(s=>out.filter(x=>x.libraryId===s.libraryId).length===1);
 }
@@ -159,7 +146,8 @@ function calculateCostForRoof(company:string,user:string,job:CostJob,roof:Canoni
  const components=selections.map(s=>{const option=options.requirements.find(r=>r.id===s.requirement),item=option?.items.find(i=>i.id===s.libraryId),l=lib.rows.find(r=>r.id===s.libraryId);ensure(option&&item&&l&&item.revision===s.libraryRevision,'current applicable requirement and native component revision');
   if(s.method){ensure(methods,'company methods unavailable');resolveMethod(s,methods,digest(lib.collection),lib.currency);}
   const q=option.quantity;finite(q.value,'physical quantity',0.000001,1e8);ensure(q.basis==='gross-surface'||q.basis==='physical-length'||q.basis==='opening-count','physical or source-count basis only');
-  ensure(good(l.default_labour_rate)&&(l.default_labour_rate>0||s.zeroLabourApproved),'current labour rate or explicitly confirmed zero');
+  const noLabourOwner=job.state.estimatingAgent?.componentSelections?.some(c=>c.origin==='owner'&&c.requirement===s.requirement&&c.libraryId===s.libraryId&&c.libraryRevision===s.libraryRevision&&c.confirmedNoLabour);
+  ensure(good(l.default_labour_rate)&&(l.default_labour_rate>0||s.zeroLabourApproved&&(!job.state.estimatingAgent||noLabourOwner)),'Confirm material-only pricing for this job or choose a product with a labour rate.');
   ensure(good(l.default_material_rate),'current material rate');
   if(l.pricing_strategy==='per_unit')ensure(l.default_material_rate>0||s.zeroMaterialApproved,'current material rate or explicitly confirmed zero');else ensure(good(l.pack_price)&&(l.pack_price>0||s.zeroMaterialApproved),'current pack price or explicitly confirmed zero');
   if(l.default_waste_type==='percent')finite(l.default_waste_percent,'native percentage waste',0,100);
@@ -169,9 +157,22 @@ function calculateCostForRoof(company:string,user:string,job:CostJob,roof:Canoni
   if(s.requirement==='labour')ensure(option.measurementGroups.every(g=>!g.waste||g.waste.type==='none'||g.waste.value===0),'Standalone labour uses measured installed area. Remove this waste override; review productivity through the labour rate.');
   const entries=measuredEntries(roof,option.measurementGroups);
   if(s.requirement==='covering'){
+   const family=coveringProfileEvidence(job.state);
+   const owner=job.state.estimatingAgent?.componentSelections?.find(c=>c.requirement==='covering'&&c.origin==='owner'&&c.libraryId===s.libraryId&&c.libraryRevision===s.libraryRevision);
+   if(job.state.estimatingAgent&&family){
+    const identity=classifyRoofComponent(l,lib.metadata);
+    ensure(family!=='ambiguous','Separate the mixed covering systems before pricing a whole-roof product.');
+    ensure(!identity.conflict&&(identity.family===family||owner?.substitutedProfile===family),'Confirm the change of roof profile for this job or choose a matching product.');
+   }
    const inheritedIssue=inheritedStockSettingsIssue(job.state.agentMaterialSettings,job.state.agentMaterialPreferenceOrigin,lib.businessMemory,
     {componentId:s.libraryId,componentRevision:s.libraryRevision,sheetProfile:{coverMm:good(l.cover_width_mm)&&l.cover_width_mm>0?l.cover_width_mm:null}});
    ensure(!inheritedIssue,inheritedIssue??'Current inherited stock rules required.');
+   if(job.state.agentMaterialSettings){
+    const product=sheetProductBinding(l,s.libraryRevision,lib.metadata);
+    const issue=sheetPlanningIssue(product,family,roof);
+    ensure(!issue,issue??'The covering is ineligible for sheet planning.');
+    ensure(product.coverMm===job.state.agentMaterialSettings.profile.coverMm,'The saved sheet purchase plan has a different effective cover. Rebuild it or use the measured area.');
+   }
   }
   const purchase=s.requirement==='covering'&&job.state.agentMaterialSettings?currentMaterialPurchase(job.state,s.libraryId,s.libraryRevision):null;
   if(s.requirement==='covering'&&job.state.agentMaterialSettings)ensure(purchase,'The chosen sheet purchase plan is stale or incomplete. Rebuild the native sheet plan before costing covering.');
@@ -254,7 +255,7 @@ function prepareForRoof(company:string,user:string,job:CostJob,roof:CanonicalRoo
    if(pref.reason||pref.preference&&(pref.preference.libraryId!==c.libraryId||pref.preference.libraryRevision!==c.libraryRevision))componentChoiceNotices.push({requirement:c.requirement,code:'owner-choice-differs',reason:pref.reason?`The explicit owner choice for this job is retained. Current business product guidance needs review: ${pref.reason}`:'The explicit owner choice for this job differs from the current approved business product preference. Review the job-specific choice; the saved business preference was not changed.'});
   }
   const chosenRow=lib.rows.find(x=>x.id===item.id);
-  proposed.push({requirement:option.requirement,libraryId:item.id,libraryRevision:item.revision,reason:c.reason,zeroMaterialApproved:false,zeroLabourApproved:Number(chosenRow?.default_labour_rate??0)===0});
+  proposed.push({requirement:option.requirement,libraryId:item.id,libraryRevision:item.revision,reason:c.reason,zeroMaterialApproved:false,zeroLabourApproved:c.origin==='owner'&&c.confirmedNoLabour===true&&chosenRow?.default_labour_rate===0});
  }
  for(const s of proposed){
   if(proposed.some(other=>other.requirement!==s.requirement&&other.libraryId===s.libraryId)){held.push({requirement:s.requirement,reason:'One component was selected for several requirements. Resolve possible duplicated scope.'});continue;}
@@ -278,9 +279,10 @@ function prepareForRoof(company:string,user:string,job:CostJob,roof:CanonicalRoo
  const coveringRow=coveringChoice&&options.requirements.find(r=>r.id==='covering')?.items.some(i=>i.id===coveringChoice.libraryId&&i.revision===coveringChoice.libraryRevision)?lib.rows.find(r=>r.id===coveringChoice.libraryId&&digest(r)===coveringChoice.libraryRevision):undefined;
  // The current product is useful for fixing a held/stale sheet plan. Expose
  // only its verified display/profile fields, never a stale cost or receipt.
- const sheetComponent=coveringRow?{componentId:String(coveringRow.id),componentRevision:digest(coveringRow),name:String(coveringRow.name),sheetProfile:{coverMm:good(coveringRow.cover_width_mm)&&coveringRow.cover_width_mm>0?coveringRow.cover_width_mm:null}}:null;
+ const sheetProduct=coveringRow?sheetProductBinding(coveringRow,digest(coveringRow),lib.metadata):undefined;
+ const sheetComponent=coveringRow&&!sheetPlanningIssue(sheetProduct,family,roof)?{componentId:String(coveringRow.id),componentRevision:digest(coveringRow),name:String(coveringRow.name),sheetProfile:{coverMm:good(coveringRow.cover_width_mm)&&coveringRow.cover_width_mm>0?coveringRow.cover_width_mm:null}}:null;
  const estimate=preview?{currency:preview.currency,lines:preview.lines,costs:preview.costs,sourceFingerprint:preview.sourceFingerprint,jobRevision:preview.jobRevision,commercialAuthorized:false as const}:null;
- return {estimate,...(sheetComponent?{sheetComponent}:{}),selections:preview?preview.selections:[],componentOptions:candidates.map(c=>({...c,items:c.items.filter(i=>!attempted.some(s=>s.requirement===c.requirement&&s.libraryId===i.id&&s.libraryRevision===i.revision))})).filter(c=>c.items.length&&!selections.some(s=>s.requirement===c.requirement)),held,...(componentChoiceNotices.length?{componentChoiceNotices}:{}),...(reconfirmComponentRequirements.length?{reconfirmComponentRequirements:[...new Set(reconfirmComponentRequirements)]}:{}),requirements:requirementReview(roof,job.state.roofScopeHistory).filter(r=>requested.has(r.id)),quotePreference:lib.businessMemory?.preferences.quote??null,businessMemoryRevision:lib.businessMemory?.revision??null,commercialAuthorized:false as const};
+ return {estimate,...(sheetProduct?{sheetProduct}:{}),...(sheetComponent?{sheetComponent}:{}),selections:preview?preview.selections:[],componentOptions:candidates.map(c=>({...c,items:c.items.filter(i=>!attempted.some(s=>s.requirement===c.requirement&&s.libraryId===i.id&&s.libraryRevision===i.revision))})).filter(c=>c.items.length&&!selections.some(s=>s.requirement===c.requirement)),held,...(componentChoiceNotices.length?{componentChoiceNotices}:{}),...(reconfirmComponentRequirements.length?{reconfirmComponentRequirements:[...new Set(reconfirmComponentRequirements)]}:{}),requirements:requirementReview(roof,job.state.roofScopeHistory).filter(r=>requested.has(r.id)),quotePreference:lib.businessMemory?.preferences.quote??null,businessMemoryRevision:lib.businessMemory?.revision??null,commercialAuthorized:false as const};
 }
 function stableAudit(raw:unknown){const {generatedAt,...calculation}=raw as Row;return calculation;}
 const libraryRevision=(lib:CostLibrary)=>digest({currency:lib.currency,collection:digest(lib.collection),rows:lib.rows.map(r=>digest(r)),metadata:lib.metadata??null,businessMemoryRevision:lib.businessMemory?.revision??null});

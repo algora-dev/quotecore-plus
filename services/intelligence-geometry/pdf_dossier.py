@@ -34,11 +34,12 @@ def dossier(path):
    page=r.pages[idx];titles=[]
    def title(text,*_args):
     literal=text.strip()
-    if len(titles)<4 and re.fullmatch(r'(?:(?:existing|proposed)\s+)?roof\s+(?:cover(?:ing)?\s+|framing\s+|drainage\s+)?plan',literal,re.I) and literal not in titles:titles.append(literal)
+    if len(titles)<2 and re.fullmatch(r'(existing|proposed)\s+roof\s+plan',literal,re.I) and literal not in titles:titles.append(literal)
    text=page.extract_text(visitor_text=title) or ''
    truncated=len(text)>MAX_PAGE_TEXT
    lines=[' '.join(l.split()) for l in text[:MAX_PAGE_TEXT].splitlines()]
-   # Preserve literal title runs when CAD exports concatenate "PlanScale".
+   # Some CAD exports concatenate a title and the next label as "PlanScale".
+   # Preserve each literal title run when the joined text lost the word break.
    if not REGEX['roof-plan'].search(text):lines.extend(titles)
    truncated=truncated or len(lines)>MAX_LINES
    lines=lines[:MAX_LINES];hits=[];seen=set();roles=set();overflow=False;per_kind={}

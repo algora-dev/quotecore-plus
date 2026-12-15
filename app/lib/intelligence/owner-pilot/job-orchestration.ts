@@ -2,7 +2,7 @@
  * this is not a background queue or a second geometry engine. */
 import type {State} from './core';
 import {currentAgent} from './estimating-agent';
-import {beginAgent} from './agent-intake';
+import {beginAgent,canRetryNativePdf,recoverNativePdf} from './agent-intake';
 import {activeJobSource,captureActiveSource,clearSourceWorkspace,ensureJobSources,markSourceContext,recommendedJobSource,selectJobSource,sourceHasRunningOperation} from './job-sources';
 
 export function startJobPreparation(s:State,revision:number,mode:'native'|'agent',consent:boolean,now:string):State{
@@ -22,6 +22,11 @@ export function startJobPreparation(s:State,revision:number,mode:'native'|'agent
 }
 
 export function finishJobInventory(s:State,revision:number,issue?:string):State{
+ // A restart rebuilds its agents before inventory. Re-evaluate a failed PDF
+ // fallback now that the worker has returned the retained document's pages.
+ if(!issue&&s.dossier&&canRetryNativePdf(s)){
+  s={...s,estimatingAgent:recoverNativePdf(s,revision,s.jobSources?.processing?.mode)};
+ }
  let next=captureActiveSource(s);const set=next.jobSources!,active=activeJobSource(next),processing=set.processing;
  if(!active||!processing)throw Error('Current source inventory is unavailable');
  const inspectedIds=[...new Set([...(processing.inspectedIds??[]),active.id])];

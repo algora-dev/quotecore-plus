@@ -46,6 +46,11 @@ export const INTERVIEW_QUESTIONS = [
       'Job-specific review',
     ],
   },
+  {
+    key: 'quantity-column',
+    label: 'Should customers see the quantity column on your new Intelligence quotes?',
+    options: ['Show quantities', 'Hide quantities'],
+  },
 ] as const;
 export type InterviewKey = (typeof INTERVIEW_QUESTIONS)[number]['key'];
 export type InterviewEntry = {
@@ -200,7 +205,9 @@ export function interviewView(row: BipRow, company: string, user: string, defaul
     commercialWriteAuthorized: false as const,
   };
 }
-export type InterviewView = ReturnType<typeof interviewView>;
+export type InterviewView = ReturnType<typeof interviewView> & {
+  quantity?: import('./bip-quantity-column').QuantityReview;
+};
 export function changeInterview(
   row: BipRow,
   company: string,

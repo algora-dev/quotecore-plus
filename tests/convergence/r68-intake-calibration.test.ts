@@ -40,6 +40,17 @@ test('standalone image uses an explicit provisional dimension or retains pixels;
  scan.geometry={...geometry,dimension:{points:[{x:20,y:20},{x:120,y:20}],metres:10,label:'10 m'}};
  const proposed=suggestedImageCalibration(s);assert.equal(proposed.binding?.status,'provisional');assert.equal(proposed.calibration?.metres,10);
 });
+
+test('a retained PDF cannot provisionally measure its roof from an out-of-view legacy dimension',()=>{
+ const s=state();
+ s.pdfEvidence=undefined;
+ const scan:Scan={requestId:'legacy-scan',model:'test',at:'2026-12-01T00:00:00Z',sourceHash:s.source!.hash,imageHash:s.plan!.hash,ruleVersions:[],usage:null,
+  geometry:{...geometry,dimension:{points:[{x:20,y:400},{x:220,y:400}],metres:5,label:'Floor plan span'}}};
+ s.attempts=[{id:'legacy-attempt',started:scan.at,state:'completed',scan}];
+ assert.equal(suggestedImageCalibration(s).calibration,null);
+ scan.geometry.dimension={points:[{x:20,y:20},{x:120,y:20}],metres:5,label:'Roof span'};
+ assert.equal(suggestedImageCalibration(s).calibration?.metres,5);
+});
 test('owner image calibration binds source, retained image and page, and revises the current projection',()=>{
  const s=state(),input={sourceHash:s.source!.hash,imageHash:s.plan!.hash,page:1,confirmed:true,points:[{x:20,y:20},{x:120,y:20}],metres:10};
  const result=confirmImageCalibration(s,input);assert.equal(result.scanCalibration.status,'owner-confirmed');assert.equal(result.scanCalibration.version,1);

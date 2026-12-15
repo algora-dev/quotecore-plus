@@ -73,6 +73,7 @@ export default async function QuoteBuilderV2Page({
   const { count: takeoffMeasurementCount } = await supabase
     .from('quote_takeoff_measurements')
     .select('id', { count: 'exact', head: true })
+    .or('entry_inputs->>origin.is.null,entry_inputs->>origin.neq.intelligence-draft-v1')
     .eq('quote_id', id);
   const hasExistingTakeoff = (takeoffMeasurementCount ?? 0) > 0;
 

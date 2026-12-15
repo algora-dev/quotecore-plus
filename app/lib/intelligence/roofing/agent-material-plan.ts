@@ -109,8 +109,7 @@ export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:(
  const started=now(),settings=parseAgentMaterialSettings(raw),snapshot=materialInputSnapshot(s,settings),inputFingerprint=snapshot.inputFingerprint,base={version:1 as const,adapterVersion:MATERIAL_ADAPTER_VERSION as typeof MATERIAL_ADAPTER_VERSION,sourceHash:settings.sourceHash,inputFingerprint,componentId:settings.componentId,componentRevision:settings.componentRevision,settingsFingerprint:digest(settings),provisional:false,commercialAuthorized:false as const,orderReady:false as const};
  if(snapshot.reason!==undefined)return {...base,status:'held',reason:snapshot.reason,durationMs:Math.max(0,now()-started),groups:[]};
  const current=s.agentMaterialPlan;
- // Only return the cached plan when the caller does not need live Draft SVG rendering.
- if(!onDraft&&current?.inputFingerprint===inputFingerprint&&current.settingsFingerprint===base.settingsFingerprint&&current.adapterVersion===MATERIAL_ADAPTER_VERSION&&current.status==='prepared'&&materialReceiptValid(current))return current;
+ if(current?.inputFingerprint===inputFingerprint&&current.settingsFingerprint===base.settingsFingerprint&&current.adapterVersion===MATERIAL_ADAPTER_VERSION&&current.status==='prepared'&&materialReceiptValid(current))return current;
  try{
   const roof=agentCandidateRoof(s),view=buildRoofReview(s);
   ensure(roof&&view&&view.sourceHash===settings.sourceHash&&roof.sourceHash===settings.sourceHash,'Current native roof required for sheet planning.');
@@ -155,18 +154,16 @@ export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:(
  }catch(error){return {...base,status:'held',reason:error instanceof Error?error.message:'Native sheet planning needs review.',durationMs:Math.max(0,now()-started),groups:[]};}
 }
 
-/** Run the native Offcuts generator once and capture QuoteCore+'s native
- * Offcuts SVG (solid parent blocks + matching cross-hatch offcuts + grey fillers
- * + water/lap arrows) directly from the exact same validated Draft. */
+/** Render the very same validated draft that supplied each purchase row.
+ * Cached receipts use their retained interactive projection. A view switch
+ * must never solve again just to draw a different layout. */
 export function prepareAgentMaterialPreviewWithSvgs(s:State,raw:AgentMaterialSettings,now:()=>number=Date.now):{plan:AgentMaterialPlan;nativeSvgs:Record<string,string>}{
  const nativeSvgs:Record<string,string>={};
  const plan=prepareAgentMaterialPlan(s,raw,now,(id,draft)=>{
   try{
    const px=Math.max(draft.roof.sceneWidth,draft.roof.sceneHeight,1)/960;
    nativeSvgs[id]=renderSvg(draft,{phase:'solution',showSheets:true,showSources:true,sceneUnitsPerPixel:px});
-  }catch{
-   // Best-effort SVG preview; structured plan & purchase rows remain authoritative.
-  }
+  }catch{/* Keep the reconciled receipt and its interactive inspector. */}
  });
  return {plan,nativeSvgs:plan.status==='prepared'?nativeSvgs:{}};
 }

@@ -20,10 +20,11 @@ export function isRoutineEstimateReview(task:ReviewTask):boolean{
 }
 /** True technical blockers that prevent transferring verified measurements into
  * Job Space (missing source, unconfirmed/provisional scale, missing geometry or
- * pitch, or stale estimate). Partial scope/component holds transfer safely. */
+ * pitch, incomplete roof coverage or stale estimate). Unrelated scope and
+ * component holds may still allow verified measurements to transfer. */
 export function isHardTransferBlocker(task:ReviewTask):boolean{
  if(task.status!=='held'||task.priority!=='blocker')return false;
- return task.kind==='source'||task.kind==='calibration'||task.id==='geometry:unavailable'||task.id==='geometry:group'||task.id==='geometry:pitch'||task.id==='estimate:stale';
+ return task.kind==='source'||task.kind==='calibration'||task.id==='geometry:unavailable'||task.id==='geometry:group'||task.id==='geometry:pitch'||task.id==='geometry:coverage'||task.id==='estimate:stale';
 }
 export function buildJobReadiness(input:JobReadinessInput):JobReadiness{
  const packet=input.packet?.revision===input.revision?input.packet:null;
@@ -36,8 +37,9 @@ export function buildJobReadiness(input:JobReadinessInput):JobReadiness{
  if(!current)missingPreparation.push('Current preparation and review findings are not available yet.');
  if(!input.primaryActive)missingPreparation.push('Return to the measurement source to prepare its estimate.');
  if(!input.hasCandidate&&!required.some(t=>t.kind==='geometry'||t.kind==='source'))missingPreparation.push('A measurable roof has not been prepared yet.');
- if((!input.scaleReady||input.provisional)&&!required.some(t=>t.kind==='calibration'))missingPreparation.push('Confirm the drawing scale or source units before importing measured quantities.');
- if(!input.hasPrice&&!required.some(t=>t.kind==='component'))missingPreparation.push('Current products and prices have not been prepared yet.');
+ const missingGeometry=!input.hasCandidate&&required.some(t=>t.id==='geometry:unavailable');
+ if(!missingGeometry&&(!input.scaleReady||input.provisional)&&!required.some(t=>t.kind==='calibration'))missingPreparation.push('Confirm the drawing scale or source units before importing measured quantities.');
+ if(!missingGeometry&&!input.hasPrice&&!required.some(t=>t.kind==='component'))missingPreparation.push('Current products and prices have not been prepared yet.');
  if(input.agentCurrent&&input.agentStage!=='review'&&!required.length)missingPreparation.push('Preparation has not reached its final estimate review.');
  const canPrepareEstimate=current&&input.agentStage==='review'&&input.primaryActive&&input.hasCandidate&&input.hasPrice&&input.scaleReady&&!input.provisional&&!required.length;
  const common={required,suggested,recorded,current,canPrepareEstimate,missingPreparation};

@@ -9,6 +9,7 @@ import {restorePlanReview} from '../structured-geometry/roof-plan-review';
 import {selectedPdf} from '../structured-geometry/pdf-evidence';
 import {measure,scans,type State} from '../owner-pilot/core';
 import {applyImagePitchCorrection} from '../owner-pilot/image-corrections';
+import {currentRoofFootprint,roofTransferIssue} from '../owner-pilot/image-scale-evidence';
 export type RoofSource='pdf'|'model'|'scan';
 export type RoofQuantity={basis:'projected-area'|'gross-surface'|'modelled-net-surface'|'physical-length'|'projected-length'|'opening-count';unit:'m2'|'m'|'each';value:number|null;features:string[]};
 export type RoofFace={id:string;sourceRefs:string[];projected:number;gross:number|null;net:number|null;pitch:number|null};
@@ -16,16 +17,34 @@ export type RoofEdge={id:string;kind:string;faces:string[];projected:number;phys
 export type CanonicalRoof={schemaVersion:1;source:RoofSource|'ledger';sourceHash:string;locator:string;frame:string;inputFingerprint:string;faces:RoofFace[];edges:RoofEdge[];quantities:RoofQuantity[];findings:string[];edgeGroupHeld?:string[];edgeGroupQuantities?:Partial<Record<'ridge'|'hip'|'valley',RoofQuantity>>;repeatabilityTolerance:number;absoluteAccuracyVerified:false;quantityApproved:false;commercialAuthorized:false};
 const cleanDigest=(v:unknown)=>digest(JSON.parse(JSON.stringify(v)));
 const sum=(xs:number[])=>xs.reduce((a,b)=>a+b,0);
-export function availableRoofSources(s:State):RoofSource[]{if(s.agentRoofReview){try{const roof=restoredAgentRoof(s);return roof&&roof.source!=='ledger'?[roof.source]:[];}catch{return [];}}return [...(s.pdfEvidence?.selection&&s.source?.hash===s.pdfEvidence.document.sourceHash&&(s.pdfNativePage??s.plan?.page)===s.pdfEvidence.document.page?['pdf' as const]:[]),...(s.structured?.document&&s.structured.source.hash===s.structured.document.sourceHash&&s.structured.source.format===s.structured.document.format?['model' as const]:[]),...(s.calibration&&s.plan&&s.source&&scans(s).some(x=>x.sourceHash===s.source!.hash&&x.imageHash===s.plan!.hash)?['scan' as const]:[])];}
+function rawRoofSources(s:State):RoofSource[]{
+ return [...(s.pdfEvidence?.selection&&s.source?.hash===s.pdfEvidence.document.sourceHash&&(s.pdfNativePage??s.plan?.page)===s.pdfEvidence.document.page?['pdf' as const]:[]),...(s.structured?.document&&s.structured.source.hash===s.structured.document.sourceHash&&s.structured.source.format===s.structured.document.format?['model' as const]:[]),...(s.calibration&&s.plan&&s.source&&scans(s).some(x=>x.sourceHash===s.source!.hash&&x.imageHash===s.plan!.hash)?['scan' as const]:[])];}
+export function availableRoofSources(s:State):RoofSource[]{
+ if(s.agentRoofReview){try{const roof=restoredAgentRoof(s);return roof&&roof.source!=='ledger'?[roof.source]:[];}catch{return [];}}
+ return rawRoofSources(s).filter(source=>!roofTransferIssue(s,source,s.pdfEvidence?.selection?.ids));
+}
 export function canonicalRoof(s:State,source:unknown):CanonicalRoof{
  if(s.agentRoofReview){const roof=restoredAgentRoof(s);if(!roof||roof.source!==source)throw Error('Choose the exact reviewed measurement source');return roof;}
- if(source!=='pdf'&&source!=='model'&&source!=='scan'||!availableRoofSources(s).includes(source))throw Error('Choose a current measurement source');
+ if(source!=='pdf'&&source!=='model'&&source!=='scan'||!rawRoofSources(s).includes(source))throw Error('Choose a current measurement source');
+ const issue=roofTransferIssue(s,source,s.pdfEvidence?.selection?.ids);
+ if(issue)throw Error(issue);
+ return projectRoof(s,source);
+}
+
+/** For the local image adapter only. Preserve the measured faces for review
+ * when a partial scan cannot represent a complete measurement source. */
+export function localImageProjection(s:State):CanonicalRoof{
+ if(!rawRoofSources(s).includes('scan'))throw Error('Choose a calibrated image and a current scan');
+ return projectRoof(s,'scan');
+}
+function projectRoof(s:State,source:RoofSource):CanonicalRoof{
  let sourceHash:string,locator:string,frame:string,binding:unknown,faces:RoofFace[]=[],edges:RoofEdge[]=[],projection:number|null=null,gross:number|null=null,net:number|null=null;
  const findings=['Roof-cover semantics, complete job scope and independent accuracy require verification.','Physical observations are not purchase quantities. No prices, products or code compliance inferred.'];
  if(source==='scan'){
   const original=scans(s).find(x=>x.sourceHash===s.source!.hash&&x.imageHash===s.plan!.hash)!;
   const scan=s.imagePitchCorrection?applyImagePitchCorrection(s.source!,s.plan!,original,s.imagePitchCorrection):original;
-  const m=measure(scan.geometry,s.calibration!);sourceHash=scan.sourceHash;locator=`${s.source!.kind==='image'?'Retained plan image':`PDF page ${s.plan!.page}`}; scan ${scan.requestId}`;frame='Image pixels, top-left origin; calibrated metres';binding={scan,plan:s.plan,calibration:s.calibration,...(s.imagePitchCorrection?{imagePitchCorrection:s.imagePitchCorrection}:{})};
+  const footprint=currentRoofFootprint(s,s.plan!.page);
+  const m=measure(scan.geometry,s.calibration!);sourceHash=scan.sourceHash;locator=`${s.source!.kind==='image'?'Retained plan image':`PDF page ${s.plan!.page}`}; scan ${scan.requestId}`;frame='Image pixels, top-left origin; calibrated metres';binding={scan,...(footprint?{footprint}:{}),plan:s.plan,calibration:s.calibration,...(s.imagePitchCorrection?{imagePitchCorrection:s.imagePitchCorrection}:{})};
   faces=m.faces.map((f,i)=>({id:`scan-face-${i+1}`,sourceRefs:[`${locator}: face ${i+1}`],projected:f.plan,gross:f.surface,net:null,pitch:scan.geometry.faces[i].pitch}));
   edges=scan.geometry.edges.map((e,i)=>({id:`scan-edge-${i+1}`,kind:e.kind,faces:[],projected:Math.hypot(e.points[0].x-e.points[1].x,e.points[0].y-e.points[1].y)*m.scale,physical:null}));projection=m.plan;gross=m.surface;findings.push('AI interpretation with shared manual calibration; edge lengths are projected only; openings unknown.',...scan.geometry.notes);
  }else{

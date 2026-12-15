@@ -1,5 +1,6 @@
 import {ensure,record,text,integer,list,choice,hash,finite} from '../contracts/validation';
 import {isUuid} from '../../smart-assistant/v2/contracts';
+import type {NativeMeasurementSummary} from './unassigned-measurements';
 import type {ReviewTaskPacket} from './review-tasks';
 import type {ReviewSourceSummary} from './review-tasks';
 import {isRoutineEstimateReview} from './job-readiness';
@@ -42,8 +43,8 @@ export type DrawingRetentionStatus={
 };
 
 export type NativeWorkspaceContext={version:1;jobId:string;jobRevision:number;title:string;sourceFingerprint:string;reviewFingerprint:string;sources:{id:string;name:string;kind:string}[];findings:{id:string;status:'held'|'needs-review';title:string;found:string;how:string[]}[];totalSources?:number;totalFindings?:number;preferenceIssues:string[];planSelection?:PlanSelectionBasis;sourceContextOnly:true;createdFrom:'intelligence'};
-export type NativeWorkspaceResult={quoteId:string;href:string;customerHref?:string;takeoffHref?:string;reused:boolean;reviewRequired:boolean;findings:number;completion:'editable-workspace'|'draft-ready';imported?:number;unpricedImported?:number;drawingRetention?:DrawingRetentionStatus;sourceHref:string};
-export type LinkedWorkspaceSummary={quoteId:string;href:string;customerHref:string;takeoffHref?:string;jobName?:string;contextRevision:number;componentCount?:number;pricedTransferComplete?:boolean;importedLineCount?:number;unpricedPlaceholderCount?:number;userEditedComponentCount?:number;drawingRetention?:DrawingRetentionStatus};
+export type NativeWorkspaceResult=Partial<NativeMeasurementSummary>&{quoteId:string;href:string;customerHref?:string;takeoffHref?:string;reused:boolean;reviewRequired:boolean;findings:number;completion:'editable-workspace'|'draft-ready';imported?:number;unpricedImported?:number;drawingRetention?:DrawingRetentionStatus;sourceHref:string};
+export type LinkedWorkspaceSummary=Partial<NativeMeasurementSummary>&{quoteId:string;href:string;customerHref:string;takeoffHref?:string;jobName?:string;contextRevision:number;componentCount?:number;pricedTransferComplete?:boolean;measuredTransferComplete?:boolean;transferUnavailable?:boolean;importedLineCount?:number;unpricedPlaceholderCount?:number;legacyMeasurementCount?:number;userEditedComponentCount?:number;drawingRetention?:DrawingRetentionStatus};
 
 function parsePlanCoordinateBasis(raw:unknown):PlanCoordinateBasis{
  const v=record(raw,'plan coordinate basis',['origin','units','width','height','rotation','renderWidth','renderHeight']);

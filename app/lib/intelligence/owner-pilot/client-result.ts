@@ -4,9 +4,9 @@ import type {State,Attempt} from './core';
 import {JOB_SOURCE_LIMIT} from './job-sources';
 export type OwnerJobSummary={status:string;sourceCount:number;archived?:boolean;model?:{format:'dxf'|'ifc';sourceHash:string;basis?:string;faceCount?:number;hasFaces?:boolean}};
 
-/** PostgREST JSON projections for dashboard list views so full drawing blobs
- * and geometry histories are never fetched across 50 jobs. */
-export const OWNER_JOB_LIST_SELECT=[
+/** PostgREST JSON projections. Never select a full file or a model's faces
+ * for list navigation. Those can contain several copies of drawing evidence. */
+export const OWNER_JOB_LIST_SELECT = [
  'id','revision','updated_at','title:state->>title','archived:state->>archivedAt',
  'sourceName:state->source->>name','agentStage:state->estimatingAgent->>stage',
  'readyPage:state->plan->>page','reviewed:state->>reviewedAt',

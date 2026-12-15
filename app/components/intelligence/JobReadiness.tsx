@@ -1,7 +1,9 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { QcButton } from '../ui/v2/QcButton';
-import { isHardTransferBlocker, type JobReadiness as Readiness } from '@/app/lib/intelligence/owner-pilot/job-readiness';
+import { JobReviewAssistant } from '../smart-assistant/v2/JobReviewAssistant';
+import { onActiveSource } from '@/app/lib/smart-assistant/v2/job-review-wire';
+import type { JobReadiness as Readiness } from '@/app/lib/intelligence/owner-pilot/job-readiness';
 import type {
   ReviewTask,
   ReviewTaskActionRequest,
@@ -17,34 +19,57 @@ type Props = {
   onReview: (request: ReviewTaskActionRequest) => void;
   onReviewBatch?: (packetFingerprint: string, items: { taskId: string; actionId: string }[]) => void;
   openWorkspace?: () => void;
+  saveForLater?: () => void;
+  refresh?: () => void;
+  workspaceSlug?: string;
+  openMeasurements?: () => void;
 };
 
-/**
- * Single consolidated, collapsed-by-default findings drawer (<details>).
- * Keeps precautions and optional scope exclusions in ONE place without
- * bombarding the roofer, with multi-select checkboxes to dismiss/exclude in bulk.
- */
+/** Required findings are never folded into the optional checks drawer. */
 export function JobReadiness({
   readiness: r,
   packet,
+  expanded,
   busy,
   onReview,
   onReviewBatch,
   openWorkspace,
+  saveForLater,
+  refresh,
+  workspaceSlug,
+  openMeasurements,
 }: Props) {
+  const suggestions = useRef<HTMLDetailsElement>(null);
+  const recorded = useRef<HTMLDetailsElement>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const [assistant, setAssistant] = useState<{ packet: string; task: string | null; turn: number }>();
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const findingRows = useRef(new Map<string, HTMLLIElement>());
   const findings = [...r.required, ...r.suggested];
-  const hardBlockers = r.required.filter(isHardTransferBlocker);
-  const optionalFindings = findings.filter((t) => !isHardTransferBlocker(t));
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const packetFp = packet?.fingerprint ?? '';
   useEffect(() => {
     setSelectedIds([]);
+    setNotes({});
+    setAssistant(undefined);
   }, [packetFp]);
 
-  const dismissible = optionalFindings.flatMap((task) => {
-    const ignore =
-      task.actions.find((a) => a.kind === 'ignore_check') ??
-      task.actions.find((a) => a.kind === 'ignore_scope');
+  const ask = (task?: ReviewTask) => packet?.assistant && (!task || onActiveSource(task, packet.assistant)) && (
+    <QcButton size="sm" disabled={busy} aria-label={task ? 'Ask Smart Assistant about ' + task.title : 'Ask Smart Assistant'}
+      onClick={event => {
+        trigger.current = event.currentTarget;
+        setAssistant(old => ({ packet: packetFp, task: task?.id ?? null, turn: (old?.turn ?? 0) + 1 }));
+      }}>Ask Smart Assistant</QcButton>
+  );
+  function focusFinding(task: ReviewTask) {
+    if (suggestions.current && r.suggested.includes(task)) suggestions.current.open = true;
+    if (recorded.current && r.recorded.includes(task)) recorded.current.open = true;
+    const row = findingRows.current.get(task.id);
+    row?.focus();
+  }
+
+  const dismissible = findings.flatMap((task) => {
+    const ignore = task.actions.find((a) => a.kind === 'ignore_check') ?? task.actions.find((a) => a.kind === 'ignore_scope');
     return ignore ? [{ task, actionId: ignore.id }] : [];
   });
   const dismissibleIds = dismissible.map((d) => d.task.id);
@@ -69,22 +94,22 @@ export function JobReadiness({
   };
 
   const act = (task: ReviewTask, actionId: string) => {
-    if (packet && !busy) onReview({ packetFingerprint: packet.fingerprint, taskId: task.id, actionId });
+    if (packet && !busy) onReview({ packetFingerprint: packet.fingerprint, taskId: task.id, actionId, ...(actionId === 'not_applicable' ? { note: notes[task.id]?.trim() } : {}) });
   };
 
   const row = (task: ReviewTask) => {
-    const ignore =
-      task.actions.find((a) => a.kind === 'ignore_check') ??
-      task.actions.find((a) => a.kind === 'ignore_scope');
+    const ignore = task.actions.find((a) => a.kind === 'ignore_check') ?? task.actions.find((a) => a.kind === 'ignore_scope');
     const primary = task.actions.find((a) => a !== ignore);
     const checked = selectedIds.includes(task.id);
+    const alternatives = task.actions.filter(action => action !== primary && action !== ignore);
+    const next = findings[findings.indexOf(task) + 1];
     return (
-      <li key={task.id} className="qc-owner-line">
+      <li key={task.id} className="qc-owner-line" tabIndex={-1} ref={node => { if(node) findingRows.current.set(task.id,node); else findingRows.current.delete(task.id); }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
           {ignore && packet && onReviewBatch && (
             <input
               type="checkbox"
-              aria-label={`Select ${task.title} for bulk exclusion`}
+              aria-label={`Select ${task.title} to ${ignore.kind === "ignore_scope" ? "exclude" : "dismiss"}`}
               checked={checked}
               disabled={busy}
               onChange={(e) => toggleId(task.id, e.target.checked)}
@@ -94,13 +119,30 @@ export function JobReadiness({
           <div>
             <strong>{task.title}</strong>
             <p style={{ margin: '2px 0 0', fontSize: 13 }}>{task.found}</p>
-            <details>
-              <summary style={{ fontSize: 12, padding: '4px 0' }}>Details</summary>
+            <details open={expanded}>
+              <summary style={{ fontSize: 12 }}>Evidence and actions</summary>
               <p style={{ fontSize: 13 }}>{task.reason}</p>
+              {task.evidence.map((e, i) => <p key={i}>{e.label}</p>)}
+              <ol>{task.how.map((step, i) => <li key={i}>{step}</li>)}</ol>
+              {alternatives.some(a => a.kind === 'not_applicable') && (
+                <label>Why this does not apply
+                  <input className="qc-owner-input" maxLength={1000} value={notes[task.id] ?? ''}
+                    onChange={e => setNotes(old => ({...old, [task.id]: e.target.value}))} />
+                </label>
+              )}
+              <div className="qc-owner-actions">
+                {alternatives.map(a => <QcButton key={a.id} size="sm" disabled={busy || a.kind === 'not_applicable' && !notes[task.id]?.trim()}
+                  onClick={() => act(task,a.id)}>{a.label}</QcButton>)}
+              </div>
             </details>
           </div>
         </div>
         <div className="qc-owner-finding-actions">
+          {ask(task)}
+          {expanded && next && <QcButton size="sm" onClick={() => {
+            if (suggestions.current && r.suggested.includes(next)) suggestions.current.open = true;
+            findingRows.current.get(next.id)?.focus();
+          }}>Next check</QcButton>}
           {primary && packet && (
             <QcButton size="sm" disabled={busy} onClick={() => act(task, primary.id)}>
               {primary.label}
@@ -135,7 +177,7 @@ export function JobReadiness({
     r.status === 'preparing'
       ? 'Preparing measurements…'
       : r.canPrepareEstimate
-        ? 'Ready for quotation'
+        ? 'Ready to review the estimate'
         : r.required.length > 0
           ? `${r.required.length} item${r.required.length === 1 ? '' : 's'} to confirm or exclude`
           : r.title;
@@ -143,7 +185,7 @@ export function JobReadiness({
   return (
     <section
       className="qc-owner-card qc-owner-readiness"
-      aria-label="Job status and optional checks"
+      aria-label="Job status and review checks"
       data-readiness={r.status}
       style={{ padding: '14px 20px', gap: 8 }}
     >
@@ -153,49 +195,27 @@ export function JobReadiness({
             {conciseStatus}
           </span>
         </div>
-        {openWorkspace && (
-          <QcButton disabled={busy} onClick={openWorkspace}>
-            Open job workspace
-          </QcButton>
-        )}
-      </div>
-
-      {hardBlockers.length > 0 && (
-        <div className="qc-intel-blocker-strip" role="alert">
-          <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: 8 }}>
-            {hardBlockers.map((task) => {
-              const primary = task.actions[0];
-              return (
-                <li key={task.id} className="qc-intel-blocker-row">
-                  <div>
-                    <strong>{task.title}</strong>
-                    <span className="qc-intel-blocker-detail"> — {task.found}</span>
-                  </div>
-                  {primary && packet && (
-                    <QcButton size="sm" variant="primary" disabled={busy} onClick={() => act(task, primary.id)}>
-                      {primary.label}
-                    </QcButton>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+        <div className="qc-owner-actions">
+          {ask()}
+          {saveForLater && <QcButton disabled={busy} onClick={saveForLater}>Save for later</QcButton>}
+          {openWorkspace && <QcButton variant="secondary" disabled={busy} onClick={openWorkspace}>Open Job Space</QcButton>}
         </div>
+      </div>
+      {packet?.assistant && assistant?.packet === packetFp && (
+        <JobReviewAssistant key={assistant.turn} taskId={assistant.task} packet={packet}
+          workspaceSlug={workspaceSlug} busy={busy} focusFinding={focusFinding}
+          openEditor={act} openMeasurements={openMeasurements}
+          close={() => { setAssistant(undefined); trigger.current?.focus(); }}
+          refresh={refresh && (() => { setAssistant(undefined); refresh(); })} />
       )}
+      {openWorkspace && <p>Job Space keeps your drawings and eligible unassigned measurements. Provisional quantities stay in Intelligence. Opening a draft does not approve an estimate.</p>}
 
-      {(optionalFindings.length > 0 || r.recorded.length > 0 || r.missingPreparation.length > 0) && (
-        <details style={{ borderTop: '1px solid var(--qc-border-divider)', paddingTop: 4 }}>
-          <summary style={{ fontSize: 13 }}>
-            {optionalFindings.length > 0
-              ? `Optional checks & exclusions (${optionalFindings.length})`
-              : `Excluded & dismissed items (${r.recorded.length})`}
-          </summary>
-          <div className="qc-owner-form" style={{ marginTop: 10 }}>
+      {(findings.length > 0 || r.recorded.length > 0 || r.missingPreparation.length > 0) && (
+          <div className="qc-owner-form qc-review-findings">
+            {(r.required.length > 0 || r.missingPreparation.length > 0) && <h3>Needs your review</h3>}
             {r.missingPreparation.length > 0 && (
               <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
-                {r.missingPreparation.map((text) => (
-                  <li key={text}>{text}</li>
-                ))}
+                {r.missingPreparation.map(text => <li key={text}>{text}</li>)}
               </ul>
             )}
             {dismissibleIds.length > 1 && packet && onReviewBatch && (
@@ -216,7 +236,7 @@ export function JobReadiness({
                     disabled={busy}
                     onChange={(e) => toggleAll(e.target.checked)}
                   />
-                  Select all ({dismissibleIds.length}) · Exclusions update scope; dismissals hide advice
+                  Select all ({dismissibleIds.length}) · Exclusions change scope. Dismissals only hide advice.
                 </label>
                 <QcButton
                   size="sm"
@@ -228,17 +248,15 @@ export function JobReadiness({
                 </QcButton>
               </div>
             )}
-            {optionalFindings.length > 0 && (
-              <ul
-                aria-label="Optional checks and unpriced items"
-                className="qc-owner-form"
-                style={{ listStyle: 'none', padding: 0, margin: 0 }}
-              >
-                {optionalFindings.map(row)}
-              </ul>
+            {r.required.length > 0 && (
+              <ul aria-label="Required checks" className="qc-owner-form">{r.required.map(row)}</ul>
             )}
+            {r.suggested.length > 0 && <details ref={suggestions} open={expanded}>
+              <summary>Suggested checks ({r.suggested.length})</summary>
+              <ul aria-label="Suggested checks" className="qc-owner-form">{r.suggested.map(row)}</ul>
+            </details>}
             {r.recorded.length > 0 && (
-              <details className="qc-owner-recorded-checks">
+              <details ref={recorded} className="qc-owner-recorded-checks">
                 <summary style={{ fontSize: 13 }}>
                   Excluded &amp; dismissed items ({r.recorded.length})
                 </summary>
@@ -248,11 +266,13 @@ export function JobReadiness({
                       (a) => a.kind === 'restore_check' || a.kind === 'restore_scope',
                     );
                     return (
-                      <li key={task.id} className="qc-owner-line">
+                      <li key={task.id} className="qc-owner-line" tabIndex={-1}
+                        ref={node => { if (node) findingRows.current.set(task.id, node); else findingRows.current.delete(task.id); }}>
                         <div>
                           <strong>{task.title}</strong>
                           <p style={{ fontSize: 13 }}>{task.resolutionSummary ?? task.found}</p>
                         </div>
+                        {ask(task)}
                         {restore && (
                           <QcButton
                             size="sm"
@@ -271,7 +291,6 @@ export function JobReadiness({
               </details>
             )}
           </div>
-        </details>
       )}
     </section>
   );

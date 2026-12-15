@@ -4,6 +4,7 @@ import {QcButton} from '../ui/v2/QcButton';
 import type {State} from '@/app/lib/intelligence/owner-pilot/core';
 import {currentPageScan} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
 import {applyImagePitchCorrection} from '@/app/lib/intelligence/owner-pilot/image-corrections';
+import {imageRoofReview} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
 
 /** Owner evidence changes the native derived candidate. The original model
  * response remains immutable and can be restored with blank overrides. */
@@ -17,7 +18,10 @@ function PitchFields({state,busy,save}:{state:State;busy:boolean;save:(correctio
  const [values,setValues]=useState(effective.geometry.faces.map(f=>f.pitch===null?'':String(f.pitch))),[evidence,setEvidence]=useState(''),[confirmed,setConfirmed]=useState(false);
  const valid=values.every(value=>!value.trim()||Number.isFinite(Number(value))&&Number(value)>=0&&Number(value)<=75);
  const faces=values.flatMap((value,index)=>value.trim()&&Number(value)!==scan.geometry.faces[index].pitch?[{faceId:`scan-face-${index+1}`,pitch:Number(value)}]:[]);
- return <section className="qc-owner-card"><h3>Review image roof pitches</h3><p>Use the labelled pitch from the original drawing or another verified job document. Face numbers match the plan and 3D review. Saving recalculates the native roof areas and prices.</p>
+ const {pitchIssue,coverageIssue}=imageRoofReview(state);
+ return <section className="qc-owner-card"><h3>Review image roof pitches</h3>
+  {pitchIssue&&<p className="qc-owner-warning">{pitchIssue}</p>}
+  <p>Use the labelled pitch from the original drawing or another verified job document. Face numbers match the plan and 3D review. {coverageIssue||pitchIssue?'Changes apply only to the scanned faces. Use Digital Takeoff to trace missing areas.':'Saving recalculates the native roof areas and prices.'}</p>
   <p>Leave a field blank to use its original scan value. The original interpretation remains saved.</p>
   <div className="qc-owner-grid">{scan.geometry.faces.map((face,index)=><label key={index}>Face {index+1} · {face.name} · pitch (degrees)<input className="qc-owner-input" type="number" min="0" max="75" step="any" disabled={busy} value={values[index]} placeholder={face.pitch===null?'Unknown':String(face.pitch)} onChange={e=>{const value=e.target.value;setValues(old=>old.map((v,i)=>i===index?value:v));setConfirmed(false);}}/></label>)}</div>
   {!valid&&<p role="alert" className="qc-owner-warning">Enter a supported pitch from 0 to 75 degrees, or leave the field blank.</p>}

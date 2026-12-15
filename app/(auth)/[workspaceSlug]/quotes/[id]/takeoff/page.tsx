@@ -109,8 +109,7 @@ export default async function Page({
   // an existing page's calibration or annotations.
   const requestedId = (await searchParams).planFile;
   if (requestedId !== undefined && (typeof requestedId !== 'string' || !/^[a-f0-9-]{36}$/i.test(requestedId))) notFound();
-  const plans = () => supabase
-    .from('quote_files')
+  const plans = () => supabase.from('quote_files')
     .select('id, storage_path, mime_type')
     .eq('company_id', profile.company_id)
     .eq('quote_id', quoteId)
@@ -120,23 +119,15 @@ export default async function Page({
   if (requestedId) {
     const { data: requested } = await plans().eq('id', requestedId).eq('mime_type', 'image/png').maybeSingle();
     if (!requested || !requested.storage_path.startsWith(`${profile.company_id}/${quoteId}/intelligence-plan-p`)) notFound();
-    const { data: pages, error } = await supabase
-      .from('takeoff_pages')
-      .select('image_storage_path')
-      .eq('quote_id', quoteId)
-      .order('page_order')
-      .limit(2);
+    const { data: pages, error } = await supabase.from('takeoff_pages')
+      .select('image_storage_path').eq('quote_id', quoteId).order('page_order').limit(2);
     const firstPath = pages?.[0]?.image_storage_path ?? firstPlan?.storage_path;
     if (error || !pages || pages.length > 1 || (pages.length === 1 && firstPath !== requested.storage_path)) {
       return (
         <section className="mx-auto max-w-xl px-4 py-16">
           <h2 className="text-base font-semibold text-slate-900">Review the existing takeoff</h2>
-          <p className="mt-2 text-sm text-slate-500">
-            This Job Space already has a saved takeoff plan or multiple pages. Open its existing takeoff to review saved measurements before changing drawings.
-          </p>
-          <a href={`/${workspaceSlug}/quotes/${quoteId}/takeoff`} className="qc-button mt-5" data-qc-variant="primary">
-            Open existing takeoff
-          </a>
+          <p className="mt-2 text-sm text-slate-500">This Job Space has an existing plan or multiple pages. Open its takeoff to review the saved measurements before changing drawings.</p>
+          <a href={`/${workspaceSlug}/quotes/${quoteId}/takeoff`} className="qc-button mt-5" data-qc-variant="primary">Open existing takeoff</a>
         </section>
       );
     }

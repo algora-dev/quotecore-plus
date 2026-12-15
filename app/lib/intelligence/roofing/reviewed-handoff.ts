@@ -6,11 +6,14 @@ import {ensure} from '../contracts/validation';
 import {digest} from '../policy/approval';
 import {isUuid} from '../../smart-assistant/v2/contracts';
 import type {CostPreview} from './native-cost-review';
+export function reviewedHandoffImportId(company:string,quoteId:string){
+ const key=digest({namespace:'qc.reviewed-roof-import.v1',company,quoteId});
+ return `${key.slice(0,8)}-${key.slice(8,12)}-8${key.slice(13,16)}-a${key.slice(17,20)}-${key.slice(20,32)}`;
+}
 export function reviewedHandoff(p:CostPreview,quoteId:string){
  ensure(isUuid(quoteId)&&p.lines.length>0&&p.commercialAuthorized===false&&p.quantityApproved===false,'candidate transfer only');
  ensure(p.source!=='scan'||p.agentSourceReview?.version===2&&p.agentSourceReview.source==='scan'&&p.agentSourceReview.geometryFingerprint===p.sourceFingerprint&&p.agentSourceReview.actor===p.user,'image handoff requires the exact explicit owner-reviewed agent source');
- const key=digest({namespace:'qc.reviewed-roof-import.v1',company:p.company,quoteId});
- const id=`${key.slice(0,8)}-${key.slice(8,12)}-8${key.slice(13,16)}-a${key.slice(17,20)}-${key.slice(20,32)}`;
+ const id=reviewedHandoffImportId(p.company,quoteId);
  const sourceName=`Intelligence candidate ${p.fingerprint} ${p.jobId} ${p.jobRevision+1} ${p.source}`;
  const lines=p.lines.map((l,i)=>{
   const value=l.physical.value;ensure(typeof value==='number'&&Number.isFinite(value)&&value>0&&['m2','m','each'].includes(l.physical.unit)&&isUuid(l.componentId),'physical transfer quantity');

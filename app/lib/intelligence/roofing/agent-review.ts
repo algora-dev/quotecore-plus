@@ -8,6 +8,7 @@ import type {CanonicalRoof,RoofSource} from './canonical-review';
 import {currentAgent,candidateGroups} from '../owner-pilot/estimating-agent';
 import {activeJobSource,currentSourceHash,currentSourceKind} from '../owner-pilot/job-sources';
 import {calibrationReadyForHandoff,pdfSourceFrame} from '../owner-pilot/agent-calibration';
+import {currentRoofFootprint,roofTransferIssue} from '../owner-pilot/image-scale-evidence';
 import {agentCandidateRoof} from './agent-candidate';
 import {digest} from '../policy/approval';
 import {ensure,record,hash,id,integer,text,choice} from '../contracts/validation';
@@ -48,7 +49,8 @@ function currentCandidate(s:State){
   source='scan';page=s.plan.page;
   // Whole plan includes its native-PDF render frame when one is present.
   // A changed crop/rotation/page-to-image map therefore invalidates review.
-  inputs={source:s.source,plan:s.plan,scan,calibration:s.calibration,scanCalibration:s.scanCalibration??null,dossier:s.dossier??null,...(s.imagePitchCorrection?{imagePitchCorrection:s.imagePitchCorrection}:{})};
+  const footprint=currentRoofFootprint(s,page);
+  inputs={source:s.source,plan:s.plan,scan,calibration:s.calibration,scanCalibration:s.scanCalibration??null,dossier:s.dossier??null,...(footprint?{footprint}:{}),...(s.imagePitchCorrection?{imagePitchCorrection:s.imagePitchCorrection}:{})};
  }else{
   const p=s.pdfEvidence;ensure(kind==='pdf'&&p&&s.source&&p.document.sourceHash===sourceHash&&p.document.page===(s.pdfNativePage??s.plan?.page)&&a.page===p.document.page,'current agent measurement source');
   ensure(s.dossier&&s.dossier.sourceHash===sourceHash,'current drawing evidence');
@@ -70,8 +72,12 @@ function eligibleCandidate(s:State){
  if(s.jobSources)ensure(s.jobSources.activeId!==null&&s.jobSources.activeId===s.jobSources.primaryId,'review the selected primary measurement source');
  if(source==='pdf'){
   const p=s.pdfEvidence!,ids=p.document.roofProposal?undefined:a.group===null?undefined:candidateGroups(p.document)[a.group]?.ids;
+  const issue=roofTransferIssue(s,source,ids);
+  if(issue)throw Error(issue);
   ensure(calibrationReadyForHandoff(p.document,p.agentCalibration,ids)&&['corroborated','derived','owner-scale','owner-points'].includes(p.agentCalibration!.method),'confirmed current calibration required before review');
  }else if(source==='scan'){
+  const issue=roofTransferIssue(s,source);
+  if(issue)throw Error(issue);
   const bound=s.scanCalibration;
   ensure(bound&&s.plan&&s.calibration&&bound.sourceHash===snapshot.sourceHash&&bound.imageHash===s.plan.hash&&bound.page===s.plan.page&&Number.isSafeInteger(bound.version)&&bound.version>=1&&['verified','owner-confirmed'].includes(bound.status),'confirmed current image calibration required before review');
  }
