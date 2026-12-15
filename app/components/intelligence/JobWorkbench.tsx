@@ -184,7 +184,8 @@ export function JobWorkbench(props:JobWorkbenchProps){
  // accepted scan. The server can recover that geometry without another trace.
  const scaleTarget=imageScaleTargetId(s),retainedScan=currentPageScan(s);
  const detectedScale=image?imageScaleEvidenceForState(s):null;
- const reviewDetectedScale=current&&a.stage==='review'&&detectedScale?.origin==='view-observations'&&!scaleReady&&!!detectedScale.views.some(view=>view.spans.length);
+ const reviewDetectedScale=current&&a.stage==='review'&&detectedScale?.origin==='view-observations'&&scanCal?.status!=='owner-confirmed'&&!!detectedScale.views.some(view=>view.spans.length);
+ const quickScale=reviewDetectedScale&&!!imageReview?.canConfirmDetectedScale&&!!retainedScan&&!!s.source&&!!s.plan&&a.extraction==='image';
  const footprintRequest=current&&kind==='pdf'&&s.source&&sourcePage&&!footprint&&!retryPdf&&!s.attempts.some(attempt=>attempt.state==='running')&&
   processing?.status!=='running'&&(a.stage==='image'||a.stage==='review')&&(!candidate||coverageIssue)&&!s.pdfEvidence?.selection&&(!s.pdfEvidence?.agentCalibration||image)
   ?{sourceHash:s.source.hash,page:sourcePage}:null;
@@ -265,7 +266,15 @@ export function JobWorkbench(props:JobWorkbenchProps){
    <QcButton size="sm" variant="ghost" disabled={locked} onClick={()=>{chooseStage('materials');setMaterialsTab('list');void openPicker('covering');}}>{coveringLine?'Change covering':'Match covering'}</QcButton>
   </div>}
 
-  {activeHubTab==='overview'&&!focus&&<>{footprintAction}{scaleAnalysis}</>}
+  {activeHubTab==='overview'&&!focus&&<>{footprintAction}{scaleAnalysis}
+   {quickScale&&<ImageScaleEvidenceReview state={s} busy={locked} open={props.openPlan} command={command} compact canApply
+     planAreaM2={null} onManual={()=>navigate('calibrate')}/>}
+   {image&&retainedScan?.geometry.faces.some(face=>face.pitch===null)&&candidate?.faces.some(face=>face.pitch===null)&&
+    <section className="qc-intel-spec-banner" aria-label="Roof pitch review">
+     <p>{retainedScan.drawingPitches?.length?'Pitch evidence is ready to check.':'Check the roof pitches to calculate sloped area.'}</p>
+     <QcButton disabled={locked} onClick={()=>navigate('edit_geometry')}>Review pitches</QcButton>
+    </section>}
+  </>}
   {retryPdf&&<section className="qc-owner-card" aria-label="Saved PDF recovery">
    <h3>Roof measurements are missing</h3>
    <p>Your PDF is saved. Retry the native measurement tools without uploading it again or using another AI request. Check the roof view and its scale before using any measurements.</p>
@@ -277,7 +286,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
     {(!footprint||activeHubTab!=='overview')&&drawingTools}
    </div>
   </div>}
-  {reviewDetectedScale&&!footprint&&activeHubTab!=='calibration'&&<div className="qc-owner-actions">
+  {reviewDetectedScale&&!footprint&&activeHubTab!=='calibration'&&!(quickScale&&activeHubTab==='overview')&&<div className="qc-owner-actions">
    <QcButton variant="primary" disabled={locked} onClick={()=>chooseStage('calibration')}>{imageReview?.canConfirmDetectedScale?'Review and use detected scale':'Inspect detected scale'}</QcButton>
   </div>}
   {savedRoofFallback}
@@ -366,7 +375,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
    {focus==='choose_group'&&(nativePdf&&groups.length?<GroupChooser document={nativePdf} busy={locked} open={props.openSource} selected={a?.group??null} choose={group=>void command('agent-select-group',{group},true)}/>:<p>No selectable roof groups have been extracted from this source. Inspect the retained drawing or use the existing drawing tools.</p>)}
    {focus==='choose_layer'&&<section className="qc-owner-card"><h3>Choose the source CAD layer</h3><p>Only the selected native layer will supply candidate geometry.</p><label>CAD layer<select className="qc-owner-input" value={layer} disabled={locked} onChange={e=>setLayer(e.target.value)}><option value="">Select a layer</option>{Object.entries(s.structured?.document?.layers??{}).filter(([,count])=>count>0).map(([name,count])=><option key={name} value={name}>{name} · {count} entities</option>)}</select></label><QcButton variant="primary" disabled={locked||!layer} onClick={()=>void command('agent-select-layer',{layer},true)}>Inspect this layer</QcButton></section>}
    {focus==='edit_scope'&&<JobScopeEditor state={s} candidate={candidate} current={current&&primaryActive&&!!prepared} busy={locked} focusRequirement={scopeRequirement} saveRequested={scope=>command('job-scope',{scope},true)} saveDecision={decision=>command('agent-scope-decision',{decision},true)}/> }
-   {focus==='edit_geometry'&&(image&&s.source&&s.plan?<ImagePitchEditor state={s} busy={locked} save={correction=>command('agent-image-pitches',{correction},true)}/>:nativePdf?.roofProposal?<RoofSkeletonReview document={nativePdf} dossier={s.dossier} correction={s.pdfEvidence?.proposalCorrection} calibrationOverride={cal} open={props.openSource} busy={locked} save={correction=>void command('agent-correct',{correction},true)}/>:s.structured?.document?.basis==='planar-linework'?<section className="qc-owner-card"><h3>Reconstruct the selected CAD roof</h3><PlanarReconstruction model={s.structured} busy={locked} save={planes=>void command('agent-model-planes',{planes},true)}/></section>:<section className="qc-owner-card"><h3>Drawing correction</h3><p>Use the existing drawing workspace to correct this source geometry or add the missing source evidence.</p><QcButton disabled={locked} onClick={props.advanced}>Open drawing tools</QcButton></section>)}
+   {focus==='edit_geometry'&&(image&&s.source&&s.plan?<ImagePitchEditor state={s} busy={locked} open={props.openPlan} save={correction=>command('agent-image-pitches',{correction},true)}/>:nativePdf?.roofProposal?<RoofSkeletonReview document={nativePdf} dossier={s.dossier} correction={s.pdfEvidence?.proposalCorrection} calibrationOverride={cal} open={props.openSource} busy={locked} save={correction=>void command('agent-correct',{correction},true)}/>:s.structured?.document?.basis==='planar-linework'?<section className="qc-owner-card"><h3>Reconstruct the selected CAD roof</h3><PlanarReconstruction model={s.structured} busy={locked} save={planes=>void command('agent-model-planes',{planes},true)}/></section>:<section className="qc-owner-card"><h3>Drawing correction</h3><p>Use the existing drawing workspace to correct this source geometry or add the missing source evidence.</p><QcButton disabled={locked} onClick={props.advanced}>Open drawing tools</QcButton></section>)}
   </div>}
 
   {/* Measurements and 3D share one selection and load only on demand */}

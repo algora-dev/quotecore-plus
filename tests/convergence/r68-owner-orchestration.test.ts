@@ -191,6 +191,16 @@ async function upload(kind:'image'|'pdf'|'dxf'|'reference',bytes:Buffer,n=1){
 }
 async function imageJob(dimension=true){reset();ai();imageProvider(dimension);const file=await upload('image',png());await command('file-primary',{fileId:file.id});await command('agent-start',{mode:'agent',consent:true});return file;}
 async function confirmImage(metres=10){const s=h.job.state;return command('agent-image-calibrate',{calibration:{sourceHash:s.source.hash,imageHash:s.plan.hash,page:s.plan.page,confirmed:true,points:[{x:100,y:100},{x:200,y:100}],metres}});}
+async function confirmPitches(){
+ const s=h.job.state,scan=s.attempts.find((attempt:Data)=>attempt.scan?.imageHash===s.plan.hash)?.scan;
+ assert(scan?.geometry.faces.every((face:Data)=>face.pitch===null));
+ const pitch=Math.atan(.5)*180/Math.PI;
+ await command('agent-image-pitches',{correction:{
+  sourceHash:s.source.hash,imageHash:s.plan.hash,page:s.plan.page,scanId:scan.requestId,confirmed:true,
+  evidence:'Two matched slopes in the reference elevation.',
+  faces:scan.geometry.faces.map((_:Data,index:number)=>({faceId:'scan-face-'+(index+1),pitch})),
+ }});
+}
 const measured=()=>h.job.state.estimatingAgent.prepared.estimate.lines[0].physical.value as number;
 const near=(a:number,b:number)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
 async function finishJob(){for(let i=0;i<100;i++){if(h.job.state.jobSources?.processing?.status==='review')return;const result=await command('job-next');assert.equal(result.renderRequest,undefined,'This fixture must finish using retained native/image work');}throw Error('Single-job preparation did not finish');}
@@ -206,7 +216,7 @@ function rememberProduct(index:number){
 }
 async function ambiguousImage(){
  await imageJob();h.rows[0].name='Longrun steel A';h.rows.push({...h.rows[0],id:'66666666-6666-4666-8666-666666666666',name:'Longrun steel B'});
- await command('agent-next');await command('agent-next');assert.equal(h.job.state.estimatingAgent.stage,'audit');
+ await command('agent-next');await confirmPitches();await command('agent-next');assert.equal(h.job.state.estimatingAgent.stage,'audit');
  const option=h.job.state.estimatingAgent.componentOptions.find((o:Data)=>o.requirement==='covering');assert.equal(option.items.length,2);return option;
 }
 async function checkRequest(){const packet=(await command('get')).jobReview;const task=packet.tasks.find((t:Data)=>t.kind==='business'&&t.status!=='resolved');assert(task);return {packet,request:{packetFingerprint:packet.fingerprint,taskId:task.id,actionId:'acknowledge_check'}};}
@@ -216,7 +226,9 @@ test('image intake makes one Sol medium ScanAssist claim, prepares provisional n
  assert.equal(h.claims,1);assert.equal(h.providerCalls,1);assert.equal(h.job.revision,initial+2);
  assert.equal(h.job.state.attempts[0].state,'completed');assert.equal(h.job.state.scanCalibration.status,'provisional');
  assert.equal(h.job.state.estimatingAgent.stage,'cost');assert.equal(h.job.state.attempts[0].scan.sourceHash,file.hash);
- await untilReview();const before=measured();near(before,80*Math.sqrt(1.25));
+ await untilReview();assert.equal(h.job.state.estimatingAgent.prepared.estimate,null);
+ assert.equal((await command('get')).jobReview.tasks.find((task:Data)=>task.id==='geometry:pitch').status,'held');
+ await confirmPitches();await untilReview();const before=measured();near(before,80*Math.sqrt(1.25));
  const beforeGeometry=JSON.stringify(h.job.state.attempts[0].scan.geometry);
  await assert.rejects(command('roof-cost-agent-preview'),/confirmed current image calibration/);
  await confirmImage(20);await untilReview();near(measured(),before*4);assert.equal(JSON.stringify(h.job.state.attempts[0].scan.geometry),beforeGeometry);
@@ -232,7 +244,7 @@ test('image without any readable dimension retains geometry and offers a known-s
  await imageJob(false);await command('agent-next');assert.equal(h.job.state.estimatingAgent.stage,'review');assert.equal(h.job.state.calibration,null);
  const scan=JSON.stringify(h.job.state.attempts[0].scan);assert.equal(h.job.state.estimatingAgent.prepared,undefined);
  const review=(await command('get')).jobReview,task=review.tasks.find((t:Data)=>t.id==='calibration:image');assert.equal(task.status,'held');assert(task.actions.some((a:Data)=>a.kind==='calibrate'));
- await command('agent-next');assert.equal(h.providerCalls,1);await confirmImage();await untilReview();near(measured(),80*Math.sqrt(1.25));
+ await command('agent-next');assert.equal(h.providerCalls,1);await confirmImage();await confirmPitches();await untilReview();near(measured(),80*Math.sqrt(1.25));
  assert.equal(JSON.stringify(h.job.state.attempts[0].scan),scan);assert.equal(h.claims,1);assert.equal(h.job.state.scanCalibration.status,'owner-confirmed');
 });
 
@@ -536,7 +548,7 @@ test('a recovered PDF worker failure leaves an advisory after image fallback, wh
  await command('register',{kind:'png',size:image.length,hash:hash(image),page:1});await finishJob();
  let packet=(await command('get')).jobReview;assert.equal(packet.tasks.find((t:Data)=>t.id==='calibration:image').status,'held');
  const recovered=packet.tasks.find((t:Data)=>t.id===`source:${file.id}`);assert.equal(recovered.status,'needs-review');assert.match(recovered.reason,/Current measurements are available/);
- await confirmImage();await untilReview();packet=(await command('get')).jobReview;assert.equal(packet.counts.held,0);assert.equal(packet.tasks.find((t:Data)=>t.id===`source:${file.id}`).status,'needs-review');
+ await confirmImage();await confirmPitches();await untilReview();packet=(await command('get')).jobReview;assert.equal(packet.counts.held,0);assert.equal(packet.tasks.find((t:Data)=>t.id===`source:${file.id}`).status,'needs-review');
  const preview=(await command('roof-cost-agent-preview')).agentReviewPreview;assert.equal(preview.source,'scan');await command('roof-cost-agent-confirm',{fingerprint:preview.fingerprint,approved:true});
  assert.equal(h.providerCalls,1);assert.equal(h.claims,1);assert.equal(h.job.state.agentRoofReview.sourceHash,file.hash);assert.equal(h.workerRequests.length,1);
 });
@@ -552,7 +564,7 @@ test('real CAD dispatcher inventories layers, selects the native roof layer and 
 });
 
 test('review capture still rejects an unexpected storage mutation rather than relaxing exact saved-state verification',async()=>{
- await imageJob();await command('agent-next');await confirmImage();await untilReview();
+ await imageJob();await command('agent-next');await confirmImage();await confirmPitches();await untilReview();
  const preview=(await command('roof-cost-agent-preview')).agentReviewPreview;h.tamperNextSave=true;
  await assert.rejects(command('roof-cost-agent-confirm',{fingerprint:preview.fingerprint,approved:true}),/candidate review write not verified/);
  assert.match(h.job.state.title,/changed unexpectedly by storage/);assert.equal(h.claims,1);

@@ -1,12 +1,13 @@
 'use client';
 
-import {useEffect, useId, useMemo, useRef, useState} from 'react';
+import {useId, useMemo, useState} from 'react';
 import type {Calibration, Plan, Point, Scan, State} from '@/app/lib/intelligence/owner-pilot/core';
 import {currentPageScan} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
 import {imageRoofReview, imageScaleEvidenceForState, type ImageScaleEvidence} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
 import {layoutRoofLabels} from '@/app/lib/intelligence/structured-geometry/roof-review-display';
 import {QcButton} from '../ui/v2/QcButton';
-import {readRetainedPlanImage, type SharedPlanPreviewState} from './native-plan-preview';
+import {DrawingEvidenceDetail} from './DrawingEvidenceDetail';
+import {useRetainedDrawingImage, type SharedPlanPreviewState} from './native-plan-preview';
 import {footprintOverlay, type FootprintOverlay, type FootprintPage} from './PdfFootprintReview';
 import {RoofSvgLabels} from './RoofSvgLabels';
 import {useRoofSvgViewport} from './useRoofSvgViewport';
@@ -15,6 +16,7 @@ type Props = {
   state: State;
   busy: boolean;
   canApply: boolean;
+  compact?: boolean;
   planAreaM2: number | null;
   footprint?: FootprintOverlay | null;
   open: () => Promise<string>;
@@ -64,7 +66,7 @@ export function ImageScaleEvidenceReview(props: Props) {
   return <RetainedImageReview key={key} {...props} plan={plan}/>;
 }
 
-function RetainedImageReview({state, plan, open, busy, canApply, planAreaM2, command, onManual, footprint}: Props & {plan: Plan}) {
+function RetainedImageReview({state, plan, open, busy, canApply, planAreaM2, command, onManual, footprint, compact}: Props & {plan: Plan}) {
   const source = state.source!;
   const scan = currentPageScan(state);
   const evidence = useMemo(() => imageScaleEvidenceForState(state), [state]);
@@ -74,43 +76,14 @@ function RetainedImageReview({state, plan, open, busy, canApply, planAreaM2, com
   const accepted = applied?.status === 'owner-confirmed' || applied?.status === 'verified';
   const selected = evidence?.views.find(view => view.id === evidence.selectedViewId);
   const selectedSpan = selected?.spans.find(span => matchesSpan(evidence?.calibration ?? null, span));
-  const canConfirm = canApply && review.canConfirmDetectedScale && !accepted && source.kind !== 'image' && evidence?.origin === 'view-observations' &&
+  const canConfirm = canApply && review.canConfirmDetectedScale && applied?.status !== 'owner-confirmed' && source.kind !== 'image' && evidence?.origin === 'view-observations' &&
     (evidence.status === 'provisional' || evidence.status === 'verified') && !!selected && !!selectedSpan && !!scan;
   const identity = {sourceHash: source.hash, imageHash: plan.hash, page: plan.page, scanId: scan?.requestId};
   const saved = applied?.status === 'owner-confirmed' ? state.calibration : null;
   const manual = saved && !selected?.spans.some(span => matchesSpan(saved, span)) ? saved : null;
   const heading = manual ? 'Your saved scale' : review.scaleIssue || review.scaleRestriction ? 'Scale for review only' :
-    accepted ? 'Roof scale confirmed' : canConfirm ? 'Check the roof scale' : 'Drawing scale';
-  const openRef = useRef({open, plan});
-  openRef.current = {open, plan};
-  const [attempt, setAttempt] = useState(0);
-  const [preview, setPreview] = useState<'loading' | 'failed' | {url: string}>('loading');
-  useEffect(() => {
-    const controller = new AbortController();
-    let url = '';
-    const timeout = setTimeout(() => {controller.abort(); setPreview('failed');}, 30000);
-    void (async () => {
-      try {
-        const {open, plan} = openRef.current;
-        const link = await open();
-        if (controller.signal.aborted) return;
-        const blob = await readRetainedPlanImage(link, plan, controller.signal);
-        if (controller.signal.aborted) return;
-        url = URL.createObjectURL(blob);
-        setPreview({url});
-      } catch {
-        if (!controller.signal.aborted) setPreview('failed');
-      } finally {
-        clearTimeout(timeout);
-      }
-    })();
-    return () => {
-      controller.abort();
-      clearTimeout(timeout);
-      if (url) URL.revokeObjectURL(url);
-    };
-    // The parent remounts this preview when the source, hash, page or dimensions change.
-  }, [attempt]);
+    canConfirm ? 'Check the roof scale' : accepted ? 'Roof scale confirmed' : 'Drawing scale';
+  const {preview, retry} = useRetainedDrawingImage(open, plan);
 
   return <section className="qc-owner-card" aria-label="Image scale evidence">
     <div className="qc-owner-head">
@@ -132,14 +105,20 @@ function RetainedImageReview({state, plan, open, busy, canApply, planAreaM2, com
       <div role="status" className="qc-intel-canvas-loading"><div className="qc-intel-spinner" aria-hidden="true"/>Loading drawing page {plan.page}…</div>
     </div> : preview === 'failed' ? <div className="qc-owner-warning" role="status">
       The saved page image could not be verified. Check the preview before relying on its markings.{' '}
-      <QcButton disabled={busy} onClick={() => {setPreview('loading'); setAttempt(value => value + 1);}}>Retry preview</QcButton>
+      <QcButton disabled={busy} onClick={retry}>Retry preview</QcButton>
     </div> : <>
-      <ScaleCanvas plan={plan} scan={scan} evidence={evidence} manual={manual} background={preview.url} footprint={footprint}
-        partial={!!review.coverageIssue}
-        approval={canConfirm ? {
-          span:selectedSpan, busy,
-          apply:() => void command('agent-image-scale-confirm', {...identity, viewId:selected.id, confirmed:true}),
-        } : null}/>
+      {canConfirm && <div className="qc-owner-actions" style={{alignItems:'center'}}>
+        <DrawingEvidenceDetail plan={plan} background={preview.url} a={selectedSpan.a} b={selectedSpan.b}
+          label={`Roof scale evidence · ${distance(selectedSpan)}`}/>
+        <QcButton variant="primary" disabled={busy}
+          onClick={() => void command('agent-image-scale-confirm', {...identity, viewId:selected.id, confirmed:true})}>
+          Confirm roof scale{ratio(selected) ? ' · ' + ratio(selected) : ''}
+        </QcButton>
+      </div>}
+      {!compact && (canConfirm ? <details>
+        <summary>Inspect full drawing and other scale marks</summary>
+        <ScaleCanvas plan={plan} scan={scan} evidence={evidence} manual={manual} background={preview.url} footprint={footprint} partial={!!review.coverageIssue}/>
+      </details> : <ScaleCanvas plan={plan} scan={scan} evidence={evidence} manual={manual} background={preview.url} footprint={footprint} partial={!!review.coverageIssue}/> )}
       {evidence?.origin === 'view-observations' && selectedSpan && !review.scaleIssue && !review.scaleRestriction && <details>
         <summary>How the roof scale was checked</summary>
         <p>{accepted ? applied.reason : evidence.reason}</p>
@@ -156,7 +135,7 @@ export function PdfFootprintDrawing({page, preview}: {page: FootprintPage; previ
       <QcButton disabled={preview.busy} onClick={preview.retry}>Retry preview</QcButton></p>}
     {preview.busy && !preview.url && <p role="status">Loading the saved PDF…</p>}
     <ScaleCanvas plan={{hash:page.sourceHash, page:page.page, width:page.width, height:page.height}}
-      evidence={null} manual={null} background={preview.url} footprint={footprintOverlay(page)} approval={null} pdf/>
+      evidence={null} manual={null} background={preview.url} footprint={footprintOverlay(page)} pdf/>
   </>;
 }
 
@@ -200,10 +179,9 @@ function marksForPage(evidence: ImageScaleEvidence | null, manual: Calibration |
   return marks;
 }
 
-function ScaleCanvas({plan, scan, evidence, background, manual, approval, footprint, partial, pdf}: {
+function ScaleCanvas({plan, scan, evidence, background, manual, footprint, partial, pdf}: {
   plan: Pick<Plan,'hash'|'page'|'width'|'height'>; scan?: Scan; evidence: ImageScaleEvidence | null; background: string; manual: Calibration | null;
   footprint?: FootprintOverlay | null; partial?: boolean; pdf?: boolean;
-  approval: {span: Span; busy: boolean; apply: () => void} | null;
 }) {
   const helpId = useId();
   const viewport = useRoofSvgViewport({x:0, y:0, width:plan.width, height:plan.height}, `${plan.hash}:${plan.page}`);
@@ -212,13 +190,6 @@ function ScaleCanvas({plan, scan, evidence, background, manual, approval, footpr
   const faces = scan?.geometry.faces ?? [];
   const marks = useMemo(() => marksForPage(evidence, manual, footprint), [evidence, manual, footprint]);
   const active = marks.find(mark => mark.id === selected);
-  // A zoomed floor bar must never look like the span being approved for the roof.
-  const target = approval && marks.find(mark => mark.span === approval.span);
-  const onScreen = (point: Point) => {
-    const {x, y, width, height} = viewport.view;
-    return point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height;
-  };
-  const showingTarget = target && visible && (!active || target === active) && onScreen(target.a) && onScreen(target.b);
   const focus = (id: string) => {
     const mark = marks.find(item => item.id === id);
     const points = mark ? [mark.a, mark.b] : footprint && (id === 'full' || id === 'addition') ? footprint[id] : faces.flatMap(face => face.points);
@@ -252,16 +223,6 @@ function ScaleCanvas({plan, scan, evidence, background, manual, approval, footpr
   </QcButton>;
 
   return <>
-    {approval && target && <><p>Applying this scale recalculates the saved measurements with native tools. It uses no additional AI request.</p>
-    <div className="qc-owner-actions">
-      {showingTarget ? <>
-        <QcButton variant="primary" disabled={approval.busy} onClick={approval.apply}>Use highlighted roof scale</QcButton>
-        <QcButton size="sm" onClick={() => focus(target.id)}>Zoom to {distance(approval.span)}</QcButton>
-      </> : <>
-        <span>Show the marked {distance(approval.span)} before applying it.</span>
-        <QcButton variant="primary" onClick={() => focus(target.id)}>Show roof scale</QcButton>
-      </>}
-    </div></>}
     <div className="qc-owner-actions" aria-label="Drawing controls">
       <QcButton size="sm" aria-label="Zoom in on drawing" onClick={() => viewport.zoom(1.4)}>+</QcButton>
       <QcButton size="sm" aria-label="Zoom out of drawing" onClick={() => viewport.zoom(1/1.4)}>−</QcButton>

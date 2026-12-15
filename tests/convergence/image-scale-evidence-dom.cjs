@@ -32,7 +32,8 @@ window.render=(mode='provisional')=>{
   const observations=bindImageScaleObservations(source,plan,{views:[{...roof,notToScale:mode==='conflict'},floor]});
   const validation=mode==='verified'?validateImageScaleGraphics(source,plan,observations,new Uint8Array(window.pixels),plan.renderFrame):null;
   const proof=buildImageScaleEvidence(source,plan,scan,observations,validation);
-  const saved = mode==='legacy'||mode==='offline'?scan:{...scan,scaleEvidence:proof};
+  const saved = mode==='legacy'||mode==='offline'?scan:{...scan,scaleEvidence:proof,
+    ...(mode==='pitch'?{drawingPitches:[{view:'Front elevation',kind:'elevation',a:{x:71,y:70},b:{x:171,y:177},degrees:47}]}:{})};
   const state={...initialState('Synthetic job','Roof covering'),source,plan,
     attempts:[{id:'scan',state:'completed',sourcePage:mode==='stale'?2:3,scan:saved}],
     estimatingAgent:{version:1,revision:1,sourceHash:source.hash,extraction:'image',page:3,stage:'review',mode:'agent',group:null,receipts:[]}};
@@ -43,7 +44,7 @@ window.render=(mode='provisional')=>{
     state.pdfEvidence={document:{sourceHash:source.hash,page:plan.page,width:plan.renderFrame.width,height:plan.renderFrame.height,
       schemaVersion:1,paths:[],candidateCount:0,omitted:{},engine:'synthetic',truncated:false},
       agentCalibration:{sourceHash:source.hash,page:3,denominator:60,status:'owner-confirmed',method:'owner-scale',version:1}};
-  } else if (mode==='manual') {
+  } else if (mode==='manual'||mode==='pitch') {
     state.calibration={points:[{x:52,y:52},{x:252,y:52}],metres:6};
     state.scanCalibration={...identity,version:2,status:'owner-confirmed',reason:'Saved manual scale'};
   } else if (mode==='verified'||mode==='provisional') {
@@ -120,36 +121,36 @@ async function main() {
     query('button[aria-label^="Inspect Lower floor"][aria-label$="dimension"]').click();
     await wait(() => svg.getAttribute('viewBox') !== initial);
     assert.match(document.body.textContent,/A \(420, 602\), B \(580, 602\)/);
-    assert.equal(button(/^Use highlighted roof scale/),undefined);
-    button(/^Show roof scale/).click();
-    await wait(() => button(/^Use highlighted roof scale/));
-    assert.match(document.body.textContent,/A \(300, 340\), B \(380, 340\)/);
+    assert.ok(button(/^Confirm roof scale/));
+    const roofDetail = query('svg[aria-label="Roof scale evidence · 3 m bar"]');
+    assert.equal(roofDetail.querySelector('line').getAttribute('x1'),'300');
+    assert.equal(roofDetail.querySelector('line').getAttribute('x2'),'380');
     button(/^Fit page$/).click();
     await wait(() => svg.getAttribute('viewBox') === initial);
     button(/^Hide highlights$/).click();
     await wait(() => !query('[data-scale-span]'));
     assert.ok(svg.querySelector('image'));
-    assert.equal(button(/^Use highlighted roof scale/),undefined);
+    assert.ok(button(/^Confirm roof scale/));
     button(/^Show highlights$/).click();
     await wait(() => query('[data-scale-span]'));
     assert.equal(window.calls.length,0);
     const binding = {sourceHash:'a'.repeat(64),imageHash:window.pngHash,page:3,scanId:'scan-3'};
-    button(/^Use highlighted roof scale/).click();
+    button(/^Confirm roof scale/).click();
     await wait(() => window.calls.length === 1);
     assert.deepEqual(JSON.parse(JSON.stringify(window.calls[0])),{action:'agent-image-scale-confirm',fields:{...binding,viewId:'roof',confirmed:true}});
 
     window.render('verified');
-    await wait(() => document.body.textContent.includes('Roof scale confirmed'));
-    assert.equal(button(/^Use highlighted roof scale/),undefined);
+    await wait(() => button(/^Confirm roof scale/));
+    assert.ok(query('svg[aria-label="Roof scale evidence · 3 m bar"]'));
     assert.equal(button(/^Find scale evidence/),undefined);
     window.render('manual');
     await wait(() => query('[data-scale-kind="manual"]'));
     assert.equal(query('[data-scale-endpoint="manual:1"]').getAttribute('cx'),'252');
-    assert.equal(button(/^Use highlighted roof scale/),undefined);
+    assert.equal(button(/^Confirm roof scale/),undefined);
     assert.equal(button(/^Find scale evidence/),undefined);
     window.render('conflict');
     await wait(() => document.body.textContent.includes('marked as not to scale'));
-    assert.equal(button(/^Use highlighted roof scale/),undefined);
+    assert.equal(button(/^Confirm roof scale/),undefined);
     assert.ok(button(/^Set scale manually/));
     window.render('stale');
     await wait(() => !query('[data-scale-roof]'));
@@ -185,10 +186,31 @@ async function main() {
     await wait(() => window.calls.length===3);
     assert.deepEqual(JSON.parse(JSON.stringify(window.calls[2])),{action:'agent-image-scale-evidence',fields:{...binding,scanId:'recover-3',consent:true}});
     await wait(() => query('[aria-label="Job review views"] [aria-current="page"]')?.textContent.includes('Calibration'));
-    window.unmount();
     assert.equal(revoked.length,2);
+    window.render('pitch');
+    button(/^Results$/).click();
+    await wait(() => button(/^Review pitches$/));
+    button(/^Review pitches$/).click();
+    const pitchChoice = () => query('select[aria-label="Choose a drawing pitch for face 1"]');
+    await wait(pitchChoice);
+    assert.ok(query('svg[aria-label="Roof plan with numbered faces"]'));
+    assert.ok(query('svg[aria-label="Front elevation pitch evidence on page 3"]'));
+    assert.ok(button(/^Confirm pitches/).disabled);
+    assert.equal(window.calls.length,3);
+    pitchChoice().value = '47';
+    pitchChoice().dispatchEvent(new window.Event('change',{bubbles:true}));
+    await wait(() => button(/^Confirm pitches/)?.disabled === false);
+    button(/^Confirm pitches/).click();
+    await wait(() => window.calls.length === 4);
+    const pitchCall = JSON.parse(JSON.stringify(window.calls[3]));
+    assert.equal(pitchCall.action,'agent-image-pitches');
+    const {evidence,faces,...pitchBinding} = pitchCall.fields.correction;
+    assert.deepEqual(pitchBinding,{...binding,confirmed:true});
+    assert.deepEqual(faces,[{faceId:'scan-face-1',pitch:47}]);
+    assert.match(evidence,/Page 3, Front elevation: approx. 47°/);
+    window.unmount();
     assert.deepEqual(errors,[]);
-    console.log('PASS: rendered workbench, retained PNG, source-bound scale marks, zoom, original-page comparison, review states, command consent, preview recovery and cleanup.');
+    console.log('PASS: rendered workbench, retained PNG, source-bound scale marks, zoom, original-page comparison, review states, command consent, preview recovery, scoped pitch confirmation and cleanup.');
   } finally {
     window.close();
   }

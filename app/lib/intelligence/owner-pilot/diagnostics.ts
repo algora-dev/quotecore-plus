@@ -12,6 +12,7 @@ operations.add('agent-pdf-footprint');
 operations.add('agent-retry-native');
 const failureCategories=new Set<string>([
  ...workerFailureCategories,
+ 'footprint_unresolved',
  'scan_incomplete','scan_provider_failure','scan_refusal','scan_invalid_geometry','scan_invalid_response',
  'scan_duplicate_receipt','scan_model_mismatch','scan_unexpected_action','scan_invalid_provenance',
  'triage_incomplete','triage_provider_failure','triage_refusal','triage_invalid_choice','triage_invalid_response',

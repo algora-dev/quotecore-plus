@@ -746,7 +746,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(!page||body.page!==page)throw Error('Choose the current saved roof page.');
    if(s.pdfEvidence?.document.page===page&&s.pdfEvidence.document.sourceHash===sourceHash&&s.pdfEvidence.document.footprintProposal)return {job:row};
    const document=await extractPdfPaths(await agentSourceBytes(a,row),sourceHash,page,trace,true,65000);
-   if(!document.footprintProposal)throw Error('The native tools could not establish a separate proposed roof outline on this page. The saved drawing and measurements are available.');
+   if(!document.footprintProposal)throw Object.assign(Error('The native tools could not establish a separate proposed roof outline on this page. The saved drawing and measurements are available.'),{category:'footprint_unresolved'});
    const history=[...(s.pdfEvidenceHistory??[]),...(s.pdfEvidence?[s.pdfEvidence]:[])];
    if(history.length>10||JSON.stringify(history).length>1500000)throw Error('Evidence history limit; create a separate job');
    const next={...invalidateAgentReview(s),pdfEvidence:{document},pdfNativePage:page,pdfEvidenceHistory:history};

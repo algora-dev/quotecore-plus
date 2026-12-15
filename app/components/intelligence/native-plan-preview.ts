@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
+import type {Plan} from '@/app/lib/intelligence/owner-pilot/core';
 import type {PdfPaths} from '@/app/lib/intelligence/structured-geometry/pdf-evidence';
 import {MAX_PDF} from '@/app/lib/intelligence/owner-pilot/core';
 
@@ -182,4 +183,38 @@ export function useSharedPlanPreview(
   }
   setAttempt(n=>n+1);
  }};
+}
+
+export function useRetainedDrawingImage(open: () => Promise<string>, plan: Pick<Plan, 'hash' | 'page' | 'width' | 'height'>) {
+  const openRef = useRef({open, plan});
+  openRef.current = {open, plan};
+  const [attempt, setAttempt] = useState(0);
+  const [preview, setPreview] = useState<'loading' | 'failed' | {url: string}>('loading');
+  useEffect(() => {
+    const controller = new AbortController();
+    let url = '';
+    const timeout = setTimeout(() => {controller.abort(); setPreview('failed');}, 30000);
+    void (async () => {
+      try {
+        const {open, plan} = openRef.current;
+        const link = await open();
+        if (controller.signal.aborted) return;
+        const blob = await readRetainedPlanImage(link, plan, controller.signal);
+        if (controller.signal.aborted) return;
+        url = URL.createObjectURL(blob);
+        setPreview({url});
+      } catch {
+        if (!controller.signal.aborted) setPreview('failed');
+      } finally {
+        clearTimeout(timeout);
+      }
+    })();
+    return () => {
+      controller.abort();
+      clearTimeout(timeout);
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [attempt, plan.hash, plan.page, plan.width, plan.height]);
+
+  return {preview, retry: () => {setPreview('loading'); setAttempt(value => value + 1);}};
 }

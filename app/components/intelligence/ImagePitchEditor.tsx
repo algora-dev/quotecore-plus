@@ -1,33 +1,161 @@
 'use client';
-import {useState} from 'react';
+
+import {useState, type MouseEvent} from 'react';
 import {QcButton} from '../ui/v2/QcButton';
-import type {State} from '@/app/lib/intelligence/owner-pilot/core';
+import type {Plan, Point, State} from '@/app/lib/intelligence/owner-pilot/core';
 import {currentPageScan} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
 import {applyImagePitchCorrection} from '@/app/lib/intelligence/owner-pilot/image-corrections';
 import {imageRoofReview} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
+import {readDrawingPitchObservations, type DrawingPitchObservation} from '@/app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
+import {DrawingEvidenceDetail} from './DrawingEvidenceDetail';
+import {useRetainedDrawingImage} from './native-plan-preview';
+import {useRoofSvgViewport} from './useRoofSvgViewport';
 
-/** Owner evidence changes the native derived candidate. The original model
- * response remains immutable and can be restored with blank overrides. */
-export function ImagePitchEditor({state,busy,save}:{state:State;busy:boolean;save:(correction:Record<string,unknown>)=>Promise<unknown>}){
- const source=state.source!,plan=state.plan!,scan=currentPageScan(state);
- if(!source||!plan||!scan)return <p>A retained image interpretation is required before editing its roof pitches.</p>;
- return <PitchFields key={`${source.hash}:${plan.hash}:${plan.page}:${scan.requestId}:${state.imagePitchCorrection?.version??0}`} state={state} busy={busy} save={save}/>;
+type Props = {
+  state: State;
+  busy: boolean;
+  open: () => Promise<string>;
+  save: (correction: Record<string, unknown>) => Promise<unknown>;
+};
+
+export function ImagePitchEditor(props: Props) {
+  const {state} = props;
+  const {source, plan} = state;
+  const scan = currentPageScan(state);
+  if (!source || !plan || !scan) return <p>Open a retained roof scan before editing its pitches.</p>;
+  return <PitchFields key={`${source.hash}:${plan.hash}:${plan.page}:${scan.requestId}:${state.imagePitchCorrection?.version ?? 0}`} {...props}/>;
 }
-function PitchFields({state,busy,save}:{state:State;busy:boolean;save:(correction:Record<string,unknown>)=>Promise<unknown>}){
- const source=state.source!,plan=state.plan!,scan=currentPageScan(state)!,effective=applyImagePitchCorrection(source,plan,scan,state.imagePitchCorrection);
- const [values,setValues]=useState(effective.geometry.faces.map(f=>f.pitch===null?'':String(f.pitch))),[evidence,setEvidence]=useState(''),[confirmed,setConfirmed]=useState(false);
- const {pitchIssue,coverageIssue,pitchEvidence}=imageRoofReview(state);
- const confirmAll=new Set(pitchEvidence.map(item=>item.degrees)).size>1;
- const valid=values.every(value=>value.trim()?Number.isFinite(Number(value))&&Number(value)>=0&&Number(value)<=75:!confirmAll);
- const faces=values.flatMap((value,index)=>value.trim()&&(confirmAll||Number(value)!==scan.geometry.faces[index].pitch)?[{faceId:`scan-face-${index+1}`,pitch:Number(value)}]:[]);
- return <section className="qc-owner-card"><h3>Review image roof pitches</h3>
-  {pitchIssue&&<p className="qc-owner-warning">{pitchIssue}</p>}
-  <p>Use the labelled pitch from the original drawing or another verified job document. Face numbers match the plan and 3D review. {coverageIssue?'Changes apply only to the scanned faces. Use Digital Takeoff to trace missing areas.':'Saving recalculates the native roof areas and prices.'}</p>
-  <p>{confirmAll?'Confirm the pitch of every face against the source.':'Leave a field blank to use its original scan value.'} The original interpretation remains saved.</p>
-  <div className="qc-owner-grid">{scan.geometry.faces.map((face,index)=><label key={index}>Face {index+1} · {face.name} · pitch (degrees)<input className="qc-owner-input" type="number" min="0" max="75" step="any" disabled={busy} value={values[index]} placeholder={face.pitch===null?'Unknown':String(face.pitch)} onChange={e=>{const value=e.target.value;setValues(old=>old.map((v,i)=>i===index?value:v));setConfirmed(false);}}/></label>)}</div>
-  {!valid&&<p role="alert" className="qc-owner-warning">{confirmAll?'Enter a supported pitch from 0 to 75 degrees for every face.':'Enter a supported pitch from 0 to 75 degrees, or leave the field blank.'}</p>}
-  <label>Where the pitch is shown<input className="qc-owner-input" maxLength={1000} disabled={busy} value={evidence} placeholder="For example: roof plan page 4, pitch note beside Face 2" onChange={e=>{setEvidence(e.target.value);setConfirmed(false);}}/></label>
-  <label className="qc-owner-check"><input type="checkbox" checked={confirmed} disabled={busy||!valid||!evidence.trim()} onChange={e=>setConfirmed(e.target.checked)}/>I checked these pitches against the job's source information.</label>
-  <div className="qc-owner-actions"><QcButton disabled={busy} onClick={()=>{setValues(scan.geometry.faces.map(f=>f.pitch===null?'':String(f.pitch)));setConfirmed(false);}}>Restore original scan pitches</QcButton><QcButton variant="primary" disabled={busy||!valid||!confirmed||!evidence.trim()} onClick={()=>void save({sourceHash:source.hash,imageHash:plan.hash,page:plan.page,scanId:scan.requestId,confirmed:true,evidence:evidence.trim(),faces})}>Apply pitches and recalculate</QcButton></div>
- </section>;
+
+function PitchFields({state, busy, open, save}: Props) {
+  const source = state.source!, plan = state.plan!, scan = currentPageScan(state)!;
+  const effective = applyImagePitchCorrection(source, plan, scan, state.imagePitchCorrection);
+  const [values, setValues] = useState(effective.geometry.faces.map(face => face.pitch === null ? '' : String(face.pitch)));
+  const [manual, setManual] = useState<DrawingPitchObservation[]>([]);
+  const [measuring, setMeasuring] = useState(false);
+  const [evidence, setEvidence] = useState('');
+  const {pitchIssue, coverageIssue, pitchEvidence} = imageRoofReview(state);
+  const confirmAll = new Set(pitchEvidence.map(item => item.degrees)).size > 1;
+  const readings = [...(scan.drawingPitches ?? []), ...manual];
+  const {preview, retry} = useRetainedDrawingImage(open, plan);
+  const background = typeof preview === 'object' ? preview.url : '';
+  const choices = background ? [...new Set(readings.map(item => item.degrees))] : [];
+  const valid = values.every(value => value.trim() ? Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 75 : !confirmAll);
+  const faces = values.flatMap((value, index) => value.trim() && (confirmAll || Number(value) !== scan.geometry.faces[index].pitch)
+    ? [{faceId:`scan-face-${index + 1}`,pitch:Number(value)}] : []);
+  const cited = background ? readings.filter(item => faces.some(face => face.pitch === item.degrees)) : [];
+  const citedDegrees = new Set(cited.map(item => item.degrees));
+  const needsReference = faces.some(face => !citedDegrees.has(face.pitch)) || !faces.length;
+  const citations = [...new Set(cited.map(item => `Page ${plan.page}, ${item.view}: ${item.kind === 'elevation' ? 'approx. ' : ''}${item.degrees}° (image endpoints ${Math.round(item.a.x)},${Math.round(item.a.y)} to ${Math.round(item.b.x)},${Math.round(item.b.y)})`))];
+  const reference = [evidence.trim(), ...citations.filter(citation => !evidence.includes(citation))].filter(Boolean).join('; ');
+  const change = (index: number, value: string) => setValues(old => old.map((prior, i) => i === index ? value : prior));
+
+  return <section className="qc-owner-card" aria-label="Review roof pitches">
+    <h3>Review roof pitches</h3>
+    {pitchIssue && <p className="qc-owner-warning">{pitchIssue}</p>}
+    <p>Check the marked slopes against the drawing and assign a pitch to each matching roof face. Confirmed pitches update sloped areas and other pitch-dependent quantities.</p>
+    {coverageIssue && <p>Pitch changes apply to the faces shown in the scan.</p>}
+    {preview === 'loading' && <p role="status">Loading the saved drawing…</p>}
+    {preview === 'failed' && <p role="status">Drawing preview unavailable. <QcButton size="sm" onClick={retry}>Retry preview</QcButton></p>}
+    {!!background && !!readings.length && <div className="qc-owner-grid" aria-label="Drawing pitch evidence">
+      {readings.map((item, index) => <div key={index}>
+        <strong>{item.kind === 'elevation' ? '≈' : ''}{item.degrees}° · {item.view}</strong>
+        <DrawingEvidenceDetail plan={plan} background={background} a={item.a} b={item.b}
+          label={`${item.view} pitch evidence on page ${plan.page}`} box={item.kind === 'printed'}/>
+      </div>)}
+    </div>}
+    <div className="qc-owner-actions">
+      <QcButton size="sm" disabled={busy} onClick={() => setMeasuring(!measuring)}>{measuring ? 'Close drawing tool' : 'Measure a pitch on the drawing'}</QcButton>
+    </div>
+    {measuring && background && <MarkSlope plan={plan} background={background} busy={busy} onAdd={item => {
+      setManual(old => [...old.slice(-2), {...item, view:`Owner-marked elevation ${old.length + 1}`}]);
+      setMeasuring(false);
+    }}/>}
+    {!!background && <FaceMap plan={plan} background={background} faces={scan.geometry.faces}/>}
+    <div className="qc-owner-grid">{scan.geometry.faces.map((face, index) => <div key={index}>
+      <label>Face {index + 1} · {face.name} · pitch (°)
+        <input className="qc-owner-input" type="number" min="0" max="75" step="any"
+          disabled={busy} value={values[index]} placeholder={face.pitch === null ? 'Unknown' : String(face.pitch)}
+          onChange={event => change(index, event.target.value)}/>
+      </label>
+      {!!choices.length && <select className="qc-owner-input" aria-label={`Choose a drawing pitch for face ${index + 1}`}
+        disabled={busy} value={choices.some(value => String(value) === values[index]) ? values[index] : ''}
+        onChange={event => change(index, event.target.value)}>
+        <option value="">Choose a drawing pitch</option>
+        {choices.map(value => <option key={value} value={value}>{value}°</option>)}
+      </select>}
+    </div>)}</div>
+    {!valid && <p role="alert" className="qc-owner-warning">{confirmAll ? 'Enter a pitch from 0 to 75 degrees for every face.' : 'Enter a pitch from 0 to 75 degrees or leave the face unresolved.'}</p>}
+    {state.imagePitchCorrection && <details><summary>Saved pitch reference</summary><p>{state.imagePitchCorrection.evidence}</p></details>}
+    {needsReference && <label>Pitch reference
+      <input className="qc-owner-input" maxLength={1000} disabled={busy} value={evidence}
+        placeholder="For example, a pitch note on page 2" onChange={event => setEvidence(event.target.value)}/>
+    </label>}
+    {reference.length > 1000 && <p role="alert">Shorten the pitch reference before saving.</p>}
+    <div className="qc-owner-actions">
+      {state.imagePitchCorrection && <QcButton disabled={busy} onClick={() => setValues(scan.geometry.faces.map(face => face.pitch === null ? '' : String(face.pitch)))}>
+        Restore original pitch entries
+      </QcButton>}
+      <QcButton variant="primary" disabled={busy || !valid || (!faces.length && !state.imagePitchCorrection?.faces.length) ||
+          (needsReference && !evidence.trim()) || reference.length > 1000}
+        onClick={() => void save({sourceHash:source.hash,imageHash:plan.hash,page:plan.page,scanId:scan.requestId,confirmed:true,evidence:reference,faces})}>
+        Confirm pitches and recalculate
+      </QcButton>
+    </div>
+  </section>;
+}
+
+function MarkSlope({plan,background,busy,onAdd}: {plan: Plan; background: string; busy: boolean; onAdd: (value: DrawingPitchObservation) => void}) {
+  const viewport = useRoofSvgViewport({x:0,y:0,width:plan.width,height:plan.height}, plan.hash);
+  const [marks, setMarks] = useState<Point[]>([]);
+  const reading = marks.length === 2 ? readDrawingPitchObservations([{view:'Marked elevation',kind:'elevation',a:marks[0],b:marks[1],printedDegrees:null}], plan)[0] : undefined;
+  function mark(event: MouseEvent<SVGSVGElement>) {
+    if (busy) return;
+    const transform = event.currentTarget.getScreenCTM();
+    if (!transform) return;
+    const {x, y} = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
+    if (x < 0 || y < 0 || x > plan.width || y > plan.height) return;
+    setMarks(current => current.length === 1 ? [...current, {x,y}] : [{x,y}]);
+  }
+  return <div>
+    <p>Pick two points on one straight eave-to-ridge line in a square-on elevation or section. Use the longest clear span.</p>
+    <div className="qc-owner-actions">
+      <QcButton size="sm" aria-label="Zoom in" onClick={() => viewport.zoom(1.5)}>+</QcButton>
+      <QcButton size="sm" aria-label="Zoom out" onClick={() => viewport.zoom(1 / 1.5)}>−</QcButton>
+      <QcButton size="sm" onClick={viewport.reset}>Fit page</QcButton>
+      <QcButton size="sm" disabled={!marks.length} onClick={() => setMarks([])}>Clear points</QcButton>
+    </div>
+    <svg ref={viewport.ref} {...viewport.handlers} role="group" aria-label="Mark a slope on the original drawing" tabIndex={0}
+      className="qc-owner-plan" viewBox={viewport.viewBox} style={{width:'100%',height:'min(65vw, 420px)',touchAction:'none',cursor:'crosshair'}}
+      onClick={mark}>
+      <image href={background} width={plan.width} height={plan.height} preserveAspectRatio="none"/>
+      {marks.length === 2 && <line x1={marks[0].x} y1={marks[0].y} x2={marks[1].x} y2={marks[1].y}
+        stroke="#c2410c" strokeWidth={3} vectorEffect="non-scaling-stroke"/>}
+      {marks.map((point, index) => <circle key={index} cx={point.x} cy={point.y} r={viewport.view.width / 145} fill="#c2410c"/>)}
+    </svg>
+    <div className="qc-owner-actions">
+      {marks.length === 2 && <p role="status">{reading ? `Estimated pitch ≈${reading.degrees}°` : 'Choose a longer, sloping line.'}</p>}
+      {reading && <QcButton disabled={busy} onClick={() => onAdd(reading)}>Use as a pitch option</QcButton>}
+    </div>
+  </div>;
+}
+
+function FaceMap({plan, background, faces}: {plan: Plan; background: string; faces: {name:string;points:Point[]}[]}) {
+  const points = faces.flatMap(face => face.points);
+  const left = Math.min(...points.map(point => point.x)), top = Math.min(...points.map(point => point.y));
+  const width = Math.max(...points.map(point => point.x)) - left, height = Math.max(...points.map(point => point.y)) - top;
+  const pad = Math.max(width, height) * 0.07;
+  return <svg role="img" aria-label="Roof plan with numbered faces" viewBox={`${left - pad} ${top - pad} ${width + pad * 2} ${height + pad * 2}`}
+    style={{width:'100%',height:210}}>
+    <image href={background} width={plan.width} height={plan.height} preserveAspectRatio="none"/>
+    {faces.map((face, index) => {
+      const x = face.points.reduce((sum, point) => sum + point.x, 0) / face.points.length;
+      const y = face.points.reduce((sum, point) => sum + point.y, 0) / face.points.length;
+      return <g key={index}><title>Face {index + 1} · {face.name}</title>
+        <polygon points={face.points.map(point => `${point.x},${point.y}`).join(' ')} fill="#047857" fillOpacity={0.25}
+          stroke="#047857" strokeWidth={1.5} vectorEffect="non-scaling-stroke"/>
+        <text x={x} y={y} textAnchor="middle" dominantBaseline="middle" fontSize={Math.max(width, height) / 20}
+          fill="#111827" stroke="white" strokeWidth={3} paintOrder="stroke" vectorEffect="non-scaling-stroke">{index + 1}</text>
+      </g>;
+    })}
+  </svg>;
 }

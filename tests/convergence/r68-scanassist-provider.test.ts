@@ -14,7 +14,7 @@ const response=(overrides:Record<string,unknown>={})=>({id:'resp_image_1',model:
 
 test('new image recovery uses the same Sol medium Responses contract and the existing geometry schema',()=>{
  const r=scanAssistRequest(ctx,png);assert.equal(r.model,'gpt-6.2-sol');assert.equal(r.reasoning.effort,'medium');assert.equal(r.store,false);assert.equal(r.text.format.strict,true);assert.equal(r.input[0].content[1].type,'input_image');
- assert.equal(JSON.stringify(r).includes('private-customer-name.pdf'),false);assert.equal('tools' in r,false);assert.deepEqual(r.text.format.schema.required,['faces','edges','notes','dimension','scaleEvidence','roofCoverage']);
+ assert.equal(JSON.stringify(r).includes('private-customer-name.pdf'),false);assert.equal('tools' in r,false);assert.deepEqual(r.text.format.schema.required,['faces','edges','notes','dimension','scaleEvidence','roofCoverage','drawingPitches']);
  assert.throws(()=>scanAssistRequest(ctx,'https://untrusted.example/image.png'),/PNG/);
 });
 
@@ -86,4 +86,41 @@ test('server adapter verifies both retained byte hashes before one mocked reques
   await assert.rejects(()=>server.requestScanAssistCandidate(bound,Buffer.from([...image,0]),original,record,client),/bytes changed/);
   await assert.rejects(()=>server.requestScanAssistCandidate(bound,image,Buffer.from('different'),record,client),/bytes changed/);assert.equal(calls,1);
  }finally{hooks.deregister();}
+});
+
+test('takes pitch readings from the drawing, without supplying pitches to native quantities', async () => {
+ const {applyImagePitchCorrection, prepareImagePitchCorrection} = await import('../../app/lib/intelligence/owner-pilot/image-corrections');
+ const {initialState,measure} = await import('../../app/lib/intelligence/owner-pilot/core');
+ const context = {...ctx, plan:{...ctx.plan,width:2384,height:1684}};
+ // Vector endpoints from the front elevation and elevation B of the verified PDF.
+ const elevation = (view:string,a:{x:number;y:number},b:{x:number;y:number}) => ({view,kind:'elevation',a,b,printedDegrees:null});
+ const front = elevation('Front elevation',{x:109.94,y:173.74},{x:187.1,y:112.06});
+ const side = elevation('Elevation B',{x:1208.78,y:172.96},{x:1305.08,y:119.5});
+ const output = [{type:'message',content:[{type:'output_text',text:JSON.stringify({
+  ...geometry,faces:[{...geometry.faces[0],pitch:40},{name:'Side roof',pitch:34,points:[{x:110,y:10},{x:210,y:10},{x:210,y:110},{x:110,y:110}]}],
+  drawingPitches:[front,side,{...front,a:front.b,b:front.a},
+   elevation('Outside frame',{x:-1,y:30},{x:90,y:70}),
+   elevation('Vertical',{x:20,y:100},{x:20,y:200}),
+   elevation('Too short',{x:10,y:40},{x:12,y:42}),
+   {view:'Printed pitch',kind:'printed',a:{x:10,y:10},b:{x:40,y:20},printedDegrees:32}],
+ })}]}];
+ const {scan} = parseScanAssistResponse(context,response({output}),record);
+ assert.deepEqual(scan.drawingPitches?.map(item=>item.degrees),[38.6,29,32]);
+ assert.equal(applyImagePitchCorrection(context.source,context.plan,scan).geometry.faces[0].pitch,null);
+ const job = {...initialState('Drawing pitch review','Roof covering'),source:context.source,plan:context.plan,attempts:[{
+  id:'scan-1',started:record.at,state:'completed' as const,sourceHash:context.source.hash,imageHash:context.plan.hash,sourcePage:context.plan.page,scan,
+ }]};
+ const request = {sourceHash:context.source.hash,imageHash:context.plan.hash,page:context.plan.page,scanId:scan.requestId,
+  confirmed:true,evidence:'Front elevation and Elevation B, page 4, checked slopes',faces:[{faceId:'scan-face-1',pitch:38.6},{faceId:'scan-face-2',pitch:29}]};
+ assert.throws(()=>prepareImagePitchCorrection(job,{...request,confirmed:false},'actor',record.at),/confirm the current/);
+ assert.throws(()=>prepareImagePitchCorrection(job,{...request,page:3},'actor',record.at),/confirm the current/);
+ const confirmation=prepareImagePitchCorrection(job,request,'actor',record.at);
+ const corrected=applyImagePitchCorrection(context.source,context.plan,scan,confirmation).geometry;
+ assert.deepEqual(corrected.faces.map(face=>face.pitch),[38.6,29]);
+ assert.deepEqual(scan.geometry.faces.map(face=>face.pitch),[null,null]);
+ const calibration={points:[{x:10,y:10},{x:110,y:10}],metres:10};
+ assert.equal(measure(scan.geometry,calibration).surface,null);
+ const area=measure(corrected,calibration);
+ assert.equal(area.plan,200);
+ assert.ok(Math.abs(area.surface!-(100/Math.cos(38.6*Math.PI/180)+100/Math.cos(29*Math.PI/180)))<1e-6);
 });
