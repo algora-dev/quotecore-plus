@@ -35,6 +35,7 @@ function PitchFields({state, busy, open, save}: Props) {
   const [manual, setManual] = useState<DrawingPitchObservation[]>([]);
   const [measuring, setMeasuring] = useState(false);
   const [evidence, setEvidence] = useState('');
+  const [selectedFace, setSelectedFace] = useState<number | null>(null);
   const {pitchIssue, coverageIssue, pitchEvidence} = imageRoofReview(state);
   const confirmAll = new Set(pitchEvidence.map(item => item.degrees)).size > 1;
   const readings = [...(scan.drawingPitches ?? []), ...manual];
@@ -76,6 +77,16 @@ function PitchFields({state, busy, open, save}: Props) {
   const citations = [...new Set(references.filter(item => item !== null))];
   const reference = [evidence.trim(), ...citations.filter(citation => !evidence.includes(citation))].filter(Boolean).join('; ');
   const change = (index: number, value: string) => setEdits(old => ({...old, [index]: value}));
+  const selected = selectedFace === null ? null : {
+    number: selectedFace + 1,
+    name: scan.geometry.faces[selectedFace].name,
+    pitch: mapPitches[selectedFace],
+    suggestion: suggestions[selectedFace],
+    readings: readings.flatMap(item => {
+      const match = item.faceMatches?.find(match => match.faceNumber === selectedFace + 1);
+      return match ? [{item, match}] : [];
+    }),
+  };
 
   return <section className="qc-owner-card" aria-label="Review roof pitches">
     <h3>Review roof pitches</h3>
@@ -84,7 +95,22 @@ function PitchFields({state, busy, open, save}: Props) {
     {coverageIssue && <p>Pitch changes apply to the faces shown in the scan.</p>}
     {preview === 'loading' && <p role="status">Loading the saved drawing…</p>}
     {preview === 'failed' && <p role="status">Drawing preview unavailable. <QcButton size="sm" onClick={retry}>Retry preview</QcButton></p>}
-    {!!background && <FaceMap plan={plan} background={background} faces={scan.geometry.faces} pitches={mapPitches}/>}
+    {!!background && <FaceMap plan={plan} background={background} faces={scan.geometry.faces} pitches={mapPitches}
+      selectedFace={selectedFace} onSelect={setSelectedFace}/>}
+    {!!background && selected && <section className="qc-owner-card" aria-label="Selected face pitch evidence" aria-live="polite">
+      <h4 className="font-semibold">Face {selected.number} · {selected.name}</h4>
+      <p>{selected.pitch.degrees === null ? 'Needs checking' : `${selected.pitch.degrees}° · ${selected.pitch.status === 'saved' ? 'Saved' : 'Pending confirmation'}`}</p>
+      {selected.suggestion.conflicts && <p>Linked drawing readings differ. Check the evidence before choosing a pitch.</p>}
+      {selected.suggestion.degrees !== undefined && selected.suggestion.preferred &&
+        selected.suggestion.degrees !== selected.suggestion.preferred.degrees &&
+        <p>Grouped at {selected.suggestion.degrees}° with nearby estimates.</p>}
+      {selected.readings.length ? <ul className="grid gap-2">
+        {selected.readings.map(({item, match}, index) => <li key={index}>
+          <strong>{item.view} · {item.kind === 'elevation' ? '≈' : ''}{item.degrees}°{match.inferred ? ' · Inferred' : ''}</strong>
+          <p>{match.reason}</p>
+        </li>)}
+      </ul> : <p>No drawing reading is linked to this face.</p>}
+    </section>}
     {!!background && !!readings.length && <div className="qc-owner-grid" aria-label="Drawing pitch evidence">
       {readings.map((item, index) => <div key={index}>
         <strong>{item.kind === 'elevation' ? '≈' : ''}{item.degrees}° · {item.view}</strong>
@@ -177,11 +203,13 @@ type FaceMapPitch = {
   status: 'needs-checking' | 'pending' | 'saved';
 };
 
-function FaceMap({plan, background, faces, pitches}: {
+function FaceMap({plan, background, faces, pitches, selectedFace, onSelect}: {
   plan: Plan;
   background: string;
   faces: {name: string; points: Point[]}[];
   pitches: FaceMapPitch[];
+  selectedFace: number | null;
+  onSelect: (index: number) => void;
 }) {
   const points = faces.flatMap(face => face.points);
   const left = Math.min(...points.map(point => point.x)), top = Math.min(...points.map(point => point.y));
@@ -205,16 +233,25 @@ function FaceMap({plan, background, faces, pitches}: {
       </li>)}
     </ul>
     {pending && <small>Dashed pitch outlines are pending confirmation.</small>}
-    <svg role="img" aria-label="Top-down roof plan by pitch" viewBox={`${left - pad} ${top - pad} ${width + pad * 2} ${height + pad * 2}`}
+    <p>Select a face to see its pitch evidence.</p>
+    <svg role="group" aria-label="Top-down roof plan by pitch" viewBox={`${left - pad} ${top - pad} ${width + pad * 2} ${height + pad * 2}`}
       style={{width: '100%', height: 'clamp(220px, 48vw, 380px)'}}>
       <image href={background} width={plan.width} height={plan.height} preserveAspectRatio="none"/>
       {faces.map((face, index) => {
         const pitch = pitches[index];
         const color = pitch.degrees === null ? uncheckedColor : colors.get(pitch.degrees);
+        const selected = selectedFace === index;
         return <polygon key={index} data-pitch-face={index + 1} data-pitch-status={pitch.status}
+          role="button" tabIndex={0} aria-label={`Review pitch for face ${index + 1} · ${face.name}`} aria-pressed={selected}
           points={face.points.map(point => `${point.x},${point.y}`).join(' ')}
-          fill={color} fillOpacity={pitch.degrees === null ? 0.24 : 0.52} stroke="#475569" strokeWidth={1.5}
-          strokeDasharray={pitch.status === 'saved' ? undefined : '5 3'} vectorEffect="non-scaling-stroke"/>;
+          fill={color} fillOpacity={pitch.degrees === null ? 0.24 : 0.52} stroke={selected ? '#0f172a' : '#475569'}
+          strokeWidth={selected ? 3 : 1.5} strokeDasharray={pitch.status === 'saved' ? undefined : '5 3'}
+          vectorEffect="non-scaling-stroke" className="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
+          onClick={() => onSelect(index)} onKeyDown={event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            onSelect(index);
+          }}/>;
       })}
       {faces.map((face, index) => {
         const {degrees, status} = pitches[index];
@@ -224,7 +261,7 @@ function FaceMap({plan, background, faces, pitches}: {
         return <g key={index}>
           <title>Face {index + 1} · {face.name} · {caption}</title>
           <text x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize={Math.max(width, height) / 23}
-            fontWeight={700} fill="#111827" stroke="white" strokeWidth={3} paintOrder="stroke" vectorEffect="non-scaling-stroke">
+            pointerEvents="none" fontWeight={700} fill="#111827" stroke="white" strokeWidth={3} paintOrder="stroke" vectorEffect="non-scaling-stroke">
             {index + 1} · {pitchLabel}
           </text>
         </g>;

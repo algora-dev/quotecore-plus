@@ -213,6 +213,22 @@ async function main() {
     assert.equal(new Set([...map.querySelectorAll('polygon')].map(item => item.getAttribute('fill'))).size,3);
     assert.match(map.closest('figure').textContent,/pending confirmation/);
     assert.match(document.body.textContent,/Inferred from Elevation on A/);
+    const inferredMarker = map.querySelector('[data-pitch-face="3"]');
+    inferredMarker.dispatchEvent(new window.MouseEvent('click',{bubbles:true}));
+    const detail = () => query('[aria-label="Selected face pitch evidence"]');
+    await wait(detail);
+    assert.equal(inferredMarker.getAttribute('aria-pressed'),'true');
+    assert.match(detail().textContent,/Face 3 · Rear roof/);
+    assert.match(detail().textContent,/29° · Pending confirmation/);
+    assert.match(detail().textContent,/Elevation on A · ≈29\.3° · Inferred/);
+    assert.match(detail().textContent,/The valleys align with the assumed ridge/);
+    const unknownMarker = map.querySelector('[data-pitch-face="4"]');
+    unknownMarker.dispatchEvent(new window.KeyboardEvent('keydown',{key:' ',bubbles:true,cancelable:true}));
+    await wait(() => detail().textContent.includes('Face 4'));
+    assert.equal(inferredMarker.getAttribute('aria-pressed'),'false');
+    assert.equal(unknownMarker.getAttribute('aria-pressed'),'true');
+    assert.match(detail().textContent,/Needs checking.*No drawing reading is linked/);
+
     assert.ok(query('svg[aria-label="Front elevation pitch evidence on page 3"]'));
     assert.equal(pitchChoice().value,'47');
     assert.match(document.body.textContent,/front gable lines up with the plan ridge/);
