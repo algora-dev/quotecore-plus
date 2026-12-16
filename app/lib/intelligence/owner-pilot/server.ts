@@ -23,6 +23,7 @@ import {PAGE_TRIAGE_PROMPT_VERSION} from './page-triage-provider';
 import {buildRoofReview} from '../structured-geometry/roof-review-view';
 import {derivePerimeterFeatures} from '../structured-geometry/roof-perimeter-features';
 import {deriveDownpipeRuns,drawingOutletNotes,saveDownpipeDraft} from '../structured-geometry/downpipe-review';
+import {carryReviewAcrossDrainageEdit} from './drainage-review-revision';
 import {defaultDrainageRule,parseDrainageRule} from './drainage-rule';
 import {buildTakeoffCanvas} from './takeoff-canvas';
 import {prepareSavedRoofReview} from './saved-roof-review';
@@ -33,8 +34,9 @@ import {AgentDecisionError} from './estimating-agent';
 import {readVisibleBusinessRules,readCurrentBusinessRules,prepareBusinessMemory,decisionBusinessMemory,makeBusinessPreference,parseBusinessPreference,isBusinessPreference,businessPreferenceSlot,preferredStockProfile,stockPreferenceDismissed,dismissJobStockSettings,dropDismissedInheritedStock,BUSINESS_PREFERENCE_PREFIX,PROFILE_PRICES_PREFIX} from './business-memory';
 import {executeQuoteEditReview} from './quote-edit-review.server';
 import {requestIntelligenceNativeAccess,freshIntelligenceNativeAccess} from './native-access.server';
-import {openNativeWorkspace,completeNativeQuotation,nativeWorkspaceRuleSnapshot,readLinkedWorkspaces,retryNativeWorkspaceDrawings,mintNativeWorkspacePlanImageUpload,commitNativeWorkspacePlanImageUpload,type WorkspacePlanFiles} from './native-workspace.server';
+import {openNativeWorkspace,completeNativeQuotation,syncWorkspaceDraftMeasurements,nativeWorkspaceRuleSnapshot,readLinkedWorkspaces,retryNativeWorkspaceDrawings,mintNativeWorkspacePlanImageUpload,commitNativeWorkspacePlanImageUpload,type WorkspacePlanFiles} from './native-workspace.server';
 import {deleteIntelligenceJobSafely,findRetainedPageImageAsset,resolveSelectedPlanSelection} from './native-workspace-helpers';
+import {attachDraftMeasurement} from './attach-measurement.server';
 import {editDraftMeasurement,readDraftView} from './unassigned-measurements.server';
 import {parseQuoteCompletionIntent,isCurrentReviewedCompletion,validateCompletionRevision} from './quote-completion-intent';
 import {QUOTE_TEMPLATE_COLUMNS,bindQuoteTemplatePreference,type QuoteTemplate} from './quote-preferences';
@@ -544,7 +546,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   });
  }
  if(action==='native-workspace-measurements'){
-  if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','quoteId','revision','operation','measurementId','version','value','fingerprint'].includes(k)))throw Error('Invalid Job Space measurement request.');
+  if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','quoteId','revision','operation','measurementId','version','value','fingerprint','libraryId','confirmed'].includes(k)))throw Error('Invalid Job Space measurement request.');
   const scope={jobId:row.id,companyId:a.company,quoteId:uuid(body.quoteId)};
   const reading=body.operation==='read';
   const {client,access}=await requestIntelligenceNativeAccess('p1');
@@ -561,13 +563,16 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   };
   const canEdit=await check();
   const packet=await reviewPacket(a,row);
+  let attachment:Awaited<ReturnType<typeof attachDraftMeasurement>>|undefined;
   if(!reading){
    current(row,body.revision);
    idle(row);
-   await editDraftMeasurement(a.db,scope,a.user,row,packet,body,async()=>{await check();});
+   if(body.operation==='attach')attachment=await attachDraftMeasurement(a.db,scope,a.user,row,packet,body,async()=>{await check();},access.permissionRevision);
+   else if(body.operation==='sync')await syncWorkspaceDraftMeasurements(a.db,access,row,scope.quoteId,{packet,check:async()=>{await check();}});
+   else await editDraftMeasurement(a.db,scope,a.user,row,packet,body,async()=>{await check();});
   }
   const {view}=await readDraftView(a.db,scope,a.user,row,packet);
-  return {measurements:{...view,editable:view.editable&&canEdit}};
+  return {measurements:{...view,editable:view.editable&&canEdit},...(attachment?{attachment}:{})};
  }
  const completionRetry=action==='roof-cost-complete'&&isCurrentReviewedCompletion(row,a.user,{revision:body.revision,source:body.source,fingerprint:body.fingerprint,approved:body.approved});
  if(!completionRetry)current(row,body.revision);
@@ -753,13 +758,29 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
  }
  if(typeof action==='string'&&action.startsWith('job-')){
   if(!agentEnabled())throw Error('Single-job intelligence is not enabled');idle(row);
+  if(action==='job-adopt-drainage-rule'){
+   if(body.approved!==true||s.archivedAt||!buildRoofReview(s,{conditionalPreview:false}))throw Error('Review a retained roof and choose to apply the downpipe rule.');
+   if(s.drainageRule)return {job:row};
+   const context=memoryContext(a),rulesForJob=await visibleRules(a);
+   const memory=prepareBusinessMemory(rulesForJob.filter(r=>r.record.subject===BUSINESS_PREFERENCE_PREFIX+'drainage'),context);
+   if(memory.conflicts.length)throw Error('Resolve the conflicting downpipe rules in Teach Intelligence.');
+   const drainageRule=memory.preferences.drainage??{rule:defaultDrainageRule,origin:null};
+   const agent=currentAgent(s);
+   const drainageReviewRevision=carryReviewAcrossDrainageEdit(s,row.revision);
+   const nextAgent=agent&&(agent.revision===row.revision||drainageReviewRevision&&agent.revision===s.roofCostReview?.jobRevision)
+    ? {...agent,revision:row.revision+1}:s.estimatingAgent;
+   return {job:await save(a,row,{...s,drainageRule,drainageReviewRevision,estimatingAgent:nextAgent})};
+  }
   if(action==='job-save-downpipe-draft'){
-   const view=buildRoofReview(s),rule=s.drainageRule?.rule;
+   const view=buildRoofReview(s,{conditionalPreview:false}),rule=s.drainageRule?.rule;
    if(s.archivedAt||!view||!rule?.enabled)throw Error('Open Measurements on a job with downpipe suggestions enabled.');
    const runs=deriveDownpipeRuns(view,derivePerimeterFeatures(view),rule,drawingOutletNotes(s,view).map(note=>note.excerpt));
    const downpipeDrafts=saveDownpipeDraft(s.downpipeDrafts??[],runs,body.draft);
    const agent=currentAgent(s);
-   return {job:await save(a,row,{...s,downpipeDrafts,...(agent?{estimatingAgent:{...agent,revision:row.revision+1}}:{})})};
+   const drainageReviewRevision=carryReviewAcrossDrainageEdit(s,row.revision);
+   const nextAgent=agent&&(agent.revision===row.revision||drainageReviewRevision&&agent.revision===s.roofCostReview?.jobRevision)
+    ? {...agent,revision:row.revision+1}:s.estimatingAgent;
+   return {job:await save(a,row,{...s,downpipeDrafts,drainageReviewRevision,estimatingAgent:nextAgent})};
   }
   const processing=s.jobSources?.processing;
   if(action==='job-scope'){

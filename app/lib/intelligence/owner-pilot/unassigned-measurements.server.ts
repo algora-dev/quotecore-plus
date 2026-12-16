@@ -3,6 +3,8 @@ import type {SupabaseClient} from '@supabase/supabase-js';
 import {ensure} from '../contracts/validation';
 import {buildMeasurementPlan,changeMeasurement,checkedMeasurement,eligibleMeasurementRoof,
  type MeasurementRow,type MeasurementScope,type MeasurementStore,type MeasurementJob} from './unassigned-measurements';
+import {attachedMeasurements} from './measurement-attachments.server';
+import type {HeldMeasurementItem,MeasurementReviewStatus} from './measurement-observations';
 import type {ReviewTaskPacket} from './review-tasks';
 import {reviewedHandoffImportId,parseReviewedHandoffName} from '../roofing/reviewed-handoff';
 
@@ -49,16 +51,16 @@ export function draftMeasurementPlan(scope:MeasurementScope,job:MeasurementJob,p
 
 export type DraftMeasurementView={
  id:string;version:number;label:string;unit:'m2'|'m'|'each';value:number;original:number;basis:string;source:string;
- calibration:string;scope:'applicable'|'unknown';groupCount:number;status:'current'|'changed'|'held'|'reviewed';
+ reviewStatus:MeasurementReviewStatus;calibration:string;scope:'applicable'|'unknown';groupCount:number;status:'current'|'changed'|'held'|'reviewed';
  incoming?:{value:number;source:string;fingerprint:string;unit:'m2'|'m'|'each'};
 };
-export type DraftView={rows:DraftMeasurementView[];revision:number;editable:boolean;held:number};
+export type DraftView={rows:DraftMeasurementView[];revision:number;editable:boolean;held:number;heldItems?:HeldMeasurementItem[]};
 const sourceLabel=(e:MeasurementRow['entry_inputs']['evidence'])=>e.sourceName+(e.page?' · page '+e.page:'')+' · '+e.sourceHash.slice(0,10);
 
 /** Only a committed, linked native product takes over editing. A staged
  * review, even after a lost response, is never a permanent edit lock. */
-export async function transferredMeasurements(db:SupabaseClient,scope:MeasurementScope,userId:string){
- const result=new Set<string>();
+export async function transferredMeasurements(db:SupabaseClient,scope:MeasurementScope,userId:string,stored?:MeasurementRow[]){
+ const result=await attachedMeasurements(db,scope,stored);
  const importId=reviewedHandoffImportId(scope.companyId,scope.quoteId);
  const session=await db.from('quote_measurement_imports').select('source_name')
   .eq('id',importId).eq('quote_id',scope.quoteId).eq('company_id',scope.companyId).eq('user_id',userId).maybeSingle();
@@ -93,7 +95,7 @@ export async function readDraftView(
  const q=quote.data,editable=q.status==='draft'&&q.entry_mode==='manual'&&q.measurement_system==='metric'
   &&q.acceptance_token==null&&q.accepted_at==null&&q.declined_at==null&&q.withdrawn_at==null;
  const plan=draftMeasurementPlan(scope,job,packet,new Set());
- const transferred=stored.length?await transferredMeasurements(db,scope,userId):new Set<string>();
+ const transferred=stored.length?await transferredMeasurements(db,scope,userId,stored):new Set<string>();
  const rows:DraftMeasurementView[]=[];
  for(const row of stored){
   const {evidence:e,version}=row.entry_inputs;
@@ -105,9 +107,9 @@ export async function readDraftView(
   if(transferred.has(e.requirement))status='reviewed';
   rows.push({id:row.id,version,label:e.label,value:row.measurement_value,original:e.measured,unit:e.unit,basis:e.basis,
    source:sourceLabel(e),calibration:e.calibrationStatus+' · v'+e.calibrationVersion,groupCount:e.groups.length,
-   scope:e.scope,status,...(incoming?{incoming}:{})});
+   scope:e.scope,status,reviewStatus:e.reviewStatus??(e.requirement==='fixings'||e.requirement==='labour'?'held':'confirmed'),...(incoming?{incoming}:{})});
  }
- const view:DraftView={rows,editable,revision:job.revision,held:plan.held};
+ const view:DraftView={rows,editable,revision:job.revision,held:plan.held,heldItems:plan.heldItems};
  return {view,store,stored,plan};
 }
 

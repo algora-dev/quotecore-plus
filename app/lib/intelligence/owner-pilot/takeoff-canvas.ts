@@ -16,7 +16,7 @@ type Point = {x:number;y:number};
 type Mark = {type:'area'|'line'|'point';points:Point[];value:number;entry:IntelligenceMark};
 
 export function buildTakeoffCanvas(state:State,raster:Raster) {
-  const view = buildRoofReview(state);
+  const view = buildRoofReview(state,{conditionalPreview:false});
   if (!view || view.sourceHash!==raster.sourceHash || view.page!==raster.page || view.original.kind==='none') return null;
   const original = view.original;
   const imageScan = view.method==='image-scan';

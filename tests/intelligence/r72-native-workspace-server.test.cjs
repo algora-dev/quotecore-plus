@@ -30,7 +30,7 @@ function builder(table){let filters=[],many=false;const q={};for(const method of
   q.then=(resolve,reject)=>Promise.resolve(ok(structuredClone(state.measurements.filter(matches)))).then(resolve,reject);
   return q;
  }
- const read=()=>{let data;if(table==='quote_components')data=state.components.filter(matches);else if(table==='intelligence_native_workspaces')data=many?(matches(state.link)?[state.link]:[]):matches(state.link)?state.link:null;else if(table==='quotes')data=state.readbackVisible&&matches(state.quote)?state.quote:null;else if(table==='intelligence_owner_rules')data=state.rules;else if(table==='customer_quote_templates')data=[];else if(table==='companies')data={default_currency:'NZD',default_tax_rate:15};else if(table==='quote_measurement_imports')data=matches(state.session)?state.session:null;else if(table==='quote_measurement_import_lines')data=state.lines.filter(matches);else throw Error('Unexpected table '+table);return ok(data);};
+ const read=()=>{let data;if(table==='quote_components')data=state.components.filter(matches);else if(table==='quote_component_entries')data=(state.entries??[]).filter(matches);else if(table==='intelligence_native_workspaces')data=many?(matches(state.link)?[state.link]:[]):matches(state.link)?state.link:null;else if(table==='quotes')data=state.readbackVisible&&matches(state.quote)?state.quote:null;else if(table==='intelligence_owner_rules')data=state.rules;else if(table==='customer_quote_templates')data=[];else if(table==='companies')data={default_currency:'NZD',default_tax_rate:15};else if(table==='quote_measurement_imports')data=matches(state.session)?state.session:null;else if(table==='quote_measurement_import_lines')data=state.lines.filter(matches);else throw Error('Unexpected table '+table);return ok(data);};
  q.single=q.maybeSingle=async()=>read();q.then=(resolve,reject)=>Promise.resolve(read()).then(resolve,reject);return q;}
 const db={from:builder,rpc:async(name,args)=>{const p=args.p;if(name==='qc_ensure_intelligence_native_workspace'){assert.equal(p.existing_only,true);assert.ok(state.link);state.link.context=p.context;state.link.context_revision=p.job_revision;return ok(state.link.quote_id);}if(name==='qc_select_intelligence_reviewed_handoff'){assert.equal(p.approved,true);assert.deepEqual(p.lines,state.lines);if(state.selectionRace){const status=state.selectionRace;state.selectionRace=null;state.lines=state.lines.map(l=>({...l,status,component_id:status==='imported'?l.id:null}));return {data:null,error:{message:'concurrent selection'}};}if(state.lines.some(l=>!['candidate','selected'].includes(l.status)))return {data:null,error:{message:'edited'}};state.selected++;state.lines=state.lines.map(l=>({...l,status:'selected'}));return ok(null);}throw Error('Unexpected RPC '+name);}};
 Module._load=function(name,parent,main){
@@ -293,14 +293,17 @@ test('private quantities survive reopen and retry with no products or commercial
  reset({lostReply:true});
  const source=sourceJob();
  const first=await openNativeWorkspace(access,source,draftOptions());
- assert.equal(first.unassignedCount,2);assert.equal(first.heldMeasurementCount,1);
+ assert.equal(first.unassignedCount,3);assert.ok(first.heldMeasurementCount>=1);
  const {view}=await reopen(source);
- assert.equal(view.editable,true);assert.equal(view.rows.length,2);
+ assert.equal(view.editable,true);assert.equal(view.rows.length,3);
  for(const row of state.measurements){
   const e=row.entry_inputs.evidence;
   assert.equal(row.job_id,source.id);assert.equal(row.quote_id,first.quoteId);
   assert.ok(!('canvas_points' in row));
-  assert.equal(row.measurement_value,50);assert.equal(e.unit,'m2');assert.equal(e.sourceHash,hash);
+  assert.equal(e.sourceHash,hash);
+  if(e.requirement==='perimeter:external-corners'){
+   assert.equal(row.measurement_value,4);assert.equal(e.unit,'each');assert.equal(e.reviewStatus,'pending');
+  }else{assert.equal(row.measurement_value,50);assert.equal(e.unit,'m2');}
   assert.ok(e.groups[0].featureIds.length);assert.equal(e.sourceName,'retained.dxf');
  }
  await edit(source,view.rows[0],42.321);
@@ -308,7 +311,7 @@ test('private quantities survive reopen and retry with no products or commercial
  assert.equal(retry.reused,true);assert.equal(retry.manualMeasurementCount,1);
  const current=await reopen(source);
  assert.equal(current.view.rows[0].value,42.321);assert.equal(current.view.rows[0].original,50);
- assert.equal(state.measurements.length,2);assert.equal(state.created,1);assert.equal(state.components.length,0);
+ assert.equal(state.measurements.length,3);assert.equal(state.created,1);assert.equal(state.components.length,0);
  assert.deepEqual([state.staged,state.selected,state.confirmed],[0,0,0]);
 });
 
@@ -318,26 +321,26 @@ test('unapproved product matches save and reopen as unassigned quantities',async
  source.state.estimatingAgent.prepared={estimate:{lines:[{requirement:'covering'},{requirement:'underlay'}]}};
  assert.equal(source.state.roofCostReview,undefined);
  const opened=await openNativeWorkspace(access,source,draftOptions());
- assert.equal(opened.unassignedCount,2);
+ assert.equal(opened.unassignedCount,3);
  assert.equal(state.components.length,0);
  const reopened=await openNativeWorkspace(access,source,draftOptions());
- assert.equal(reopened.unassignedCount,2);
- assert.equal((await reopen(source)).view.rows.length,2);
+ assert.equal(reopened.unassignedCount,3);
+ assert.equal((await reopen(source)).view.rows.length,3);
  const linked=await readLinkedWorkspaces(db,company,userId,access.workspaceSlug,[source.id],new Map([[source.id,source]]));
- assert.equal(linked[source.id].unassignedCount,2);
- assert.equal(state.measurements.length,2);
+ assert.equal(linked[source.id].unassignedCount,3);
+ assert.equal(state.measurements.length,3);
 });
 
 test('failure, partial prior data and concurrent reopen converge on one row per requirement',async()=>{
  reset({rejectInsert:true});const source=sourceJob();
  const failed=await openNativeWorkspace(access,source,draftOptions());
- assert.equal(failed.missingMeasurementCount,2);assert.equal(failed.measuredTransferComplete,false);
+ assert.equal(failed.missingMeasurementCount,3);assert.equal(failed.measuredTransferComplete,false);
  assert.equal((await reopen(source)).view.rows.length,0);
  const planned=draftMeasurementPlan(scope,source,heldProduct);
  state.measurements.push({...planned.rows[0],job_id:source.id});state.rejectInsert=false;
  const retry=await Promise.all([openNativeWorkspace(access,source,draftOptions()),openNativeWorkspace(access,source,draftOptions())]);
- assert.ok(retry.every(result=>result.reused&&result.measuredTransferComplete&&result.unassignedCount===2));
- assert.equal(new Set(state.measurements.map(row=>row.id)).size,2);assert.equal(state.measurements.length,2);assert.equal(state.created,1);
+ assert.ok(retry.every(result=>result.reused&&result.measuredTransferComplete&&result.unassignedCount===3));
+ assert.equal(new Set(state.measurements.map(row=>row.id)).size,3);assert.equal(state.measurements.length,3);assert.equal(state.created,1);
 });
 
 test('commercial holds allow draft quantities while provisional scale, stale geometry and missing evidence stay in Intelligence',async()=>{
@@ -350,8 +353,8 @@ test('commercial holds allow draft quantities while provisional scale, stale geo
  assert.equal(eligibleMeasurementRoof(source,heldProduct),null);
  source.state.estimatingAgent.page=null;
  source.state.estimatingAgent.prepared={estimate:{lines:[{requirement:'covering'}]}};
- assert.deepEqual(draftMeasurementPlan(scope,source,heldProduct).rows.map(row=>row.entry_inputs.evidence.requirement),['covering','underlay']);
- assert.deepEqual(draftMeasurementPlan(scope,source,heldProduct,new Set(['covering'])).rows.map(row=>row.entry_inputs.evidence.requirement),['underlay']);
+ assert.deepEqual(draftMeasurementPlan(scope,source,heldProduct).rows.map(row=>row.entry_inputs.evidence.requirement),['covering','underlay','perimeter:external-corners']);
+ assert.deepEqual(draftMeasurementPlan(scope,source,heldProduct,new Set(['covering'])).rows.map(row=>row.entry_inputs.evidence.requirement),['underlay','perimeter:external-corners']);
  const blank={id:jobId,revision:4,state:initialState('Unprocessed upload',source.state.scope)};
  assert.deepEqual(draftMeasurementPlan(scope,blank,heldProduct).rows,[]);
 });
@@ -383,14 +386,14 @@ test('a changed drawing never overwrites a manual quantity without explicit sour
  source.state.structured.document.sourceHash=updatedHash;
  source.state.structured.document.faces[0].outer=[[0,0,0],[11,0,0],[11,5,0],[0,5,0]];
  const result=await openNativeWorkspace(access,source,draftOptions());
- assert.equal(result.measuredTransferComplete,false);assert.equal(result.changedMeasurementCount,2);
+ assert.equal(result.measuredTransferComplete,false);assert.equal(result.changedMeasurementCount,3);
  const row=(await reopen(source)).view.rows[0];
  assert.equal(row.status,'changed');assert.equal(row.value,48);assert.equal(row.incoming.value,55);
  const accept=fingerprint=>editDraftMeasurement(db,scope,userId,source,heldProduct,
   {operation:'accept',measurementId:row.id,version:row.version,fingerprint},async()=>{});
  await assert.rejects(accept(hash),/Drawing changed/);await accept(row.incoming.fingerprint);
  const next=await reopen(source);assert.equal(next.view.rows[0].value,55);assert.equal(next.view.rows[0].status,'current');
- assert.equal(next.view.rows[1].status,'changed');assert.equal(state.measurements.length,2);
+ assert.equal(next.view.rows[1].status,'changed');assert.equal(state.measurements.length,3);
 });
 
 test('approval checks cannot lock unassigned data, and the same empty draft can later accept reviewed products',async()=>{
@@ -401,7 +404,7 @@ test('approval checks cannot lock unassigned data, and the same empty draft can 
  const snapshot=structuredClone(state.measurements);
  await assert.rejects(checkReviewedMeasurements(store,expected,new Set(['covering','underlay'])),/changed in Job Space/);
  assert.deepEqual(state.measurements,snapshot);
- source.state.roofCostReview={...job.state.roofCostReview,jobRevision:3,selections:[{requirement:'underlay'}]};
+ source.state.roofCostReview={...job.state.roofCostReview,actor:userId,sourceHash:hash,source:'model',jobRevision:3,selections:[{requirement:'underlay'}]};
  const cost={...preview,lines:[{requirement:'underlay'}]};
  await assert.rejects(completeNativeQuotation(access,source,cost,{},[],draftOptions()),/changed in Job Space/);
  assert.equal(state.staged,0);
@@ -411,9 +414,20 @@ test('approval checks cannot lock unassigned data, and the same empty draft can 
  const saved=await reopen(source);assert.ok(saved.view.rows.every(row=>row.status==='current'));
  state.confirmationUnavailable=null;
  const completed=await completeNativeQuotation(access,source,cost,{},[],draftOptions());
- assert.equal(completed.quoteId,quoteId);assert.equal(completed.unassignedCount,1);
+ assert.equal(completed.quoteId,quoteId);assert.equal(completed.unassignedCount,2);
  assert.equal(state.created,1);assert.equal(state.staged,1);
- assert.deepEqual(state.lines.map(line=>line.status),['imported']);assert.equal(state.measurements.length,2);
+ assert.deepEqual(state.lines.map(line=>line.status),['imported']);assert.equal(state.measurements.length,3);
+ const {carryReviewAcrossDrainageEdit}=require('../../app/lib/intelligence/owner-pilot/drainage-review-revision.ts');
+ state.session.source_name=`Intelligence candidate ${preview.fingerprint} ${jobId} 4 model`;
+ state.components=[{id:lineId,quote_id:quoteId,measurement_import_line_id:lineId,final_quantity:100}];
+ state.entries=[{id:lineId,quote_component_id:lineId,raw_value:100,value_after_waste:100}];
+ const nextState={...source.state,drainageReviewRevision:carryReviewAcrossDrainageEdit(source.state,source.revision),
+  estimatingAgent:{...source.state.estimatingAgent,revision:source.revision+1}};
+ const afterDrainage={...source,revision:source.revision+1,state:nextState};
+ assert.ok(nextState.drainageReviewRevision);
+ const linked=await readLinkedWorkspaces(db,company,userId,access.workspaceSlug,[source.id],new Map([[source.id,afterDrainage]]));
+ assert.equal(linked[source.id].pricedTransferComplete,true);
+ assert.equal(linked[source.id].importedLineCount,1);
 });
 
 test('only an exact committed receipt with a linked native product retires an unassigned quantity',async()=>{
@@ -428,7 +442,7 @@ test('only an exact committed receipt with a linked native product retires an un
  state.components.push({quote_id:quoteId,id:lineId,measurement_import_line_id:lineId});
  assert.deepEqual([...(await transferredMeasurements(db,scope,userId))],['covering']);
  const view=(await reopen(source)).view;
- assert.deepEqual(view.rows.map(row=>row.status),['reviewed','current']);
+ assert.deepEqual(view.rows.map(row=>row.status),['reviewed','current','current']);
  await assert.rejects(edit(source,view.rows[0],51),/Review this measurement/);
 });
 

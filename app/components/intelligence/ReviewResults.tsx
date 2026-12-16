@@ -8,17 +8,17 @@ import {
 import type { ReviewStage } from '@/app/lib/intelligence/owner-pilot/review-stages';
 import type { ReviewTaskPacket } from '@/app/lib/intelligence/owner-pilot/review-tasks';
 
-export function useReviewLayout(workspace: string | undefined, packet: ReviewTaskPacket | null, firstJob?: boolean) {
+export function useReviewLayout(workspace: string | undefined, packet: ReviewTaskPacket | null) {
   const keys = reviewLayoutKeys(workspace, packet?.actorId, packet?.jobId);
-  const [layout, setLayout] = useState(() => defaultReviewLayout(firstJob));
+  const [layout, setLayout] = useState(defaultReviewLayout);
   const [notice, setNotice] = useState('');
   useEffect(() => {
     if (!keys) return;
     let saved: ReviewLayout | null = null;
     try { saved = readReviewLayout(sessionStorage.getItem(keys.job)); } catch {}
     try { saved ??= readReviewLayout(localStorage.getItem(keys.personal)); } catch {}
-    setLayout(saved ?? defaultReviewLayout(firstJob));
-  }, [keys?.job, firstJob]);
+    setLayout(saved ?? defaultReviewLayout());
+  }, [keys?.job]);
 
   function update(next: ReviewLayout) {
     setLayout(next);
@@ -84,15 +84,14 @@ type Props = {
 /** Cards link to the existing editors. Only cheap evidence is expanded here.
  * Required findings and unpriced quantities live outside these controls. */
 export function ReviewResults({ controls, candidate, sections, open, packet }: Props) {
-  const { layout, change, toggle } = controls;
-  const minimal = layout.depth === 'Minimal';
+  const { layout, toggle } = controls;
+  const detailed = layout.depth === 'Detailed';
   const modules = reviewModules(layout, candidate);
   return (
     <section aria-label="Result sections" className="qc-review-modules">
-      {modules.filter(module => !minimal || module.pinned).map(module => {
+      {modules.map(module => {
         const content = sections[module.id];
         const checks = packet?.tasks.filter(t => t.status !== 'resolved' && module.tasks.some(kind => kind === t.kind) && t.id !== 'estimate:review').length;
-        const detailed = layout.depth === 'Detailed';
         return (
           <article key={module.id} className="qc-owner-card qc-review-module">
             <div className="qc-owner-head">
@@ -114,10 +113,6 @@ export function ReviewResults({ controls, candidate, sections, open, packet }: P
           </article>
         );
       })}
-      {minimal && <div className="qc-owner-actions">
-        <QcButton onClick={() => change('Detailed')}>Show all details</QcButton>
-        <QcButton onClick={() => open('quote')}>Go to quote actions</QcButton>
-      </div>}
     </section>
   );
 }

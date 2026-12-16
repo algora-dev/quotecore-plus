@@ -8,7 +8,7 @@ const number=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:3});
 /** A grouping is an editable view of the original native features. Quantities
  * are never copied into the mutation, so a later calibration cannot preserve
  * old numeric values by accident. */
-export function MeasurementGroups({roof,saved,busy,materialPurchaseActive=false,save}:{roof:CanonicalRoof;saved?:MeasurementGroupState;busy:boolean;materialPurchaseActive?:boolean;save:(change:Record<string,unknown>)=>Promise<unknown>}){
+export function MeasurementGroups({roof,saved,busy,materialPurchaseActive=false,save,detailed=false}:{roof:CanonicalRoof;detailed?:boolean;saved?:MeasurementGroupState;busy:boolean;materialPurchaseActive?:boolean;save:(change:Record<string,unknown>)=>Promise<unknown>}){
  const review=useMemo(()=>measurementReview(roof,saved),[roof,saved]);
  const [chosen,setChosen]=useState(''),[selected,setSelected]=useState<string[]>([]),[label,setLabel]=useState(''),[editing,setEditing]=useState<string|undefined>(),[allowanceBasis,setBasis]=useState<'per-feature'|'per-group'>('per-feature'),[wasteType,setWasteType]=useState<'library'|MeasurementWaste['type']>('library'),[wasteValue,setWasteValue]=useState('');
  const requirement=review.requirements.find(r=>r.id===chosen)??review.requirements.find(r=>r.quantity.unit==='m')??review.requirements[0];
@@ -20,7 +20,7 @@ export function MeasurementGroups({roof,saved,busy,materialPurchaseActive=false,
  const clear=()=>{setSelected([]);setLabel('');setEditing(undefined);setWasteType('library');setWasteValue('');setBasis('per-feature');};
  const change=(operation:string,fields:Record<string,unknown>={})=>save({sourceHash:review.sourceHash,topologyFingerprint:review.topologyFingerprint,revision:review.revision,operation,...fields});
  const edit=(group:ResolvedMeasurementGroup)=>{setSelected(group.featureIds);setLabel(group.label);setEditing(group.automatic?undefined:group.id);setBasis(group.allowanceBasis);setWasteType(group.waste?.type??'library');setWasteValue(group.waste?String(group.waste.value):'');};
- return <details className="qc-owner-card"><summary><strong>Individual measurements and allowances</strong> · {review.requirements.reduce((n,r)=>n+r.features.length,0)} source entries</summary>
+ return <details open={detailed} className="qc-owner-card"><summary><strong>Individual measurements and allowances</strong> · {review.requirements.reduce((n,r)=>n+r.features.length,0)} source entries</summary>
   <p>Each measured length or face is retained. Group entries for pricing, or apply an allowance to each original measurement. Changing scale recalculates the measurements in every group.</p>
   {labour&&<p>Labour uses measured work. Material allowances do not increase labour quantities.</p>}
   {sheetCovering&&<p className="qc-owner-warning">The active sheet plan supplies the covering quantity. Group allowances remain saved for measured-area pricing and are not added again to purchased sheets. Labour uses the measured roof area.</p>}

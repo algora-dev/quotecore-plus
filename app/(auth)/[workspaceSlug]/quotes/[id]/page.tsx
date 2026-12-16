@@ -8,7 +8,7 @@ import { getSignedUrl, getSignedUrls } from '@/app/lib/storage/helpers';
 import { BUCKETS } from '@/app/lib/storage/buckets';
 import { loadTakeoffMeasurements } from './takeoff/actions';
 import { loadCompanyEntitlements } from '@/app/lib/billing/entitlements';
-import { NativeWorkspaceSource } from '@/app/components/intelligence/NativeWorkspaceSource';
+import { loadNativeWorkspaceSource } from '@/app/components/intelligence/NativeWorkspaceSource';
 
 export default async function QuoteBuilderPage({
   params,
@@ -35,7 +35,7 @@ export default async function QuoteBuilderPage({
   // join the parallel batch (owner 2026-10-02: they ran sequentially after
   // it, which was the visible blank gap while opening a quote).
   const supabase = await createSupabaseServerClient();
-  const [roofAreas, roofAreaEntries, components, libraryComponents, entries, takeoffData, ent, collections, companyRes, planFileRes] = await Promise.all([
+  const [roofAreas, roofAreaEntries, components, libraryComponents, entries, takeoffData, ent, collections, companyRes, planFileRes, intelligenceSource] = await Promise.all([
     loadQuoteRoofAreas(id),
     loadAllRoofAreaEntriesForQuote(id),
     loadQuoteComponents(id),
@@ -57,6 +57,7 @@ export default async function QuoteBuilderPage({
       .order('uploaded_at', { ascending: false })
       .limit(1)
       .maybeSingle(),
+    loadNativeWorkspaceSource({quoteId:id,companyId:quote.company_id,workspaceSlug}),
   ]);
   
   console.log('[QuoteBuilderPage] Loaded components:', components.length, components.map(c => c.name));
@@ -99,9 +100,8 @@ export default async function QuoteBuilderPage({
   }));
 
   return (
-    <>
-    <NativeWorkspaceSource quoteId={id} companyId={quote.company_id} workspaceSlug={workspaceSlug}/>
     <QuoteBuilder
+      intelligenceSource={intelligenceSource}
       quote={quote}
       initialRoofAreas={roofAreas}
       initialRoofAreaEntries={roofAreaEntries}
@@ -120,6 +120,5 @@ export default async function QuoteBuilderPage({
       takeoffData={takeoffData}
       isOverStorage={ent.isOverStorage}
     />
-    </>
   );
 }

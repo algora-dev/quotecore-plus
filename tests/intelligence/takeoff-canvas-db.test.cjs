@@ -33,7 +33,9 @@ test('Takeoff seed and native saves preserve existing work, edited marks and del
    CREATE TABLE public.quote_roof_areas(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),quote_id uuid,label text,sort_order int,
      calc_pitch_degrees numeric,computed_sqm numeric,final_value_sqm numeric);
    CREATE TABLE public.quote_roof_area_entries(quote_roof_area_id uuid,width_m numeric,length_m numeric,sqm numeric,sort_order int,source text,page_id uuid,pitch_degrees numeric);
-   CREATE TABLE public.quote_components(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),quote_id uuid);
+   CREATE TABLE public.quote_components(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),quote_id uuid,quote_roof_area_id uuid,measurement_import_line_id uuid);
+   CREATE TABLE public.quote_measurement_imports(id uuid PRIMARY KEY,quote_id uuid,company_id uuid,user_id uuid,source_name text);
+   CREATE TABLE public.quote_measurement_import_lines(id uuid PRIMARY KEY,import_id uuid,component_id uuid,status text);
    CREATE TABLE public.quote_component_entries(id uuid PRIMARY KEY);
   `);
   await db.exec(read('supabase/migrations/20260708160000_rpc_v8_entry_inputs.sql'));
@@ -61,9 +63,15 @@ test('Takeoff seed and native saves preserve existing work, edited marks and del
   await db.query('update takeoff_sessions set version=0 where quote_id=$1',[quote]);
   const session=await one('select id from takeoff_sessions where quote_id=$1',[quote]);
   await db.query('insert into takeoff_pages(quote_id,session_id,page_order,image_storage_path) values ($1,$2,1,$3)',[quote,session.id,imagePath]);
+  const area=id(18),item=id(17),importId=id(19),pricedLine=id(20);
+  await db.query("insert into quote_roof_areas(id,quote_id,label) values ($1,$2,'Main Roof')",[area,quote]);
+  await db.query('insert into quote_components values ($1,$2,$3,$4)',[item,quote,area,pricedLine]);
+  assert.equal((await seedCall(seed)).rows[0].result,'existing-takeoff');
+  await db.query('insert into quote_measurement_imports values ($1,$2,$3,$4,$5)',[importId,quote,company,owner,`Intelligence candidate ${'f'.repeat(64)} ${job} 7 scan`]);
+  await db.query("insert into quote_measurement_import_lines values ($1,$2,$3,'imported')",[pricedLine,importId,item]);
   assert.equal((await seedCall(seed)).rows[0].result,'imported');
   assert.equal((await seedCall(seed)).rows[0].result,'already-imported');
-  assert.equal((await one('select count(*)::int n from quote_components')).n,0);
+  assert.deepEqual((await db.query('select id from quote_components')).rows,[{id:id(17)}]);
   const page=await one('select id,scale_calibration,intelligence_import from takeoff_pages');
   assert.deepEqual(page.intelligence_import,receipt);
   assert.equal(page.scale_calibration[0].scale,.02);

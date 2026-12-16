@@ -1,6 +1,6 @@
 /** Presentation only. Review layout must never enter the job, cost fingerprint,
  * component memory, or a customer document. */
-export const REVIEW_DEPTHS = ['Minimal', 'Standard', 'Detailed'] as const;
+export const REVIEW_DEPTHS = ['Standard', 'Detailed'] as const;
 export type ReviewDepth = typeof REVIEW_DEPTHS[number];
 
 export const REVIEW_MODULES = [
@@ -12,18 +12,19 @@ export const REVIEW_MODULES = [
 export type ReviewModule = typeof REVIEW_MODULES[number]['id'];
 export type ReviewLayout = { version: 1; depth: ReviewDepth; pinned: ReviewModule[]; collapsed: ReviewModule[] };
 
-export function defaultReviewLayout(firstJob = false): ReviewLayout {
-  return { version: 1, depth: firstJob ? 'Minimal' : 'Standard', pinned: [], collapsed: [] };
+export function defaultReviewLayout(): ReviewLayout {
+  return { version: 1, depth: 'Standard', pinned: [], collapsed: [] };
 }
 
 export function readReviewLayout(value: string | null): ReviewLayout | null {
   try {
     if (!value) return null;
     const parsed = JSON.parse(value);
-    if (parsed?.version !== 1 || !REVIEW_DEPTHS.includes(parsed.depth)) return null;
+    const depth = parsed?.depth === 'Minimal' ? 'Standard' : parsed?.depth;
+    if (parsed?.version !== 1 || !REVIEW_DEPTHS.includes(depth)) return null;
     const ids = (list: unknown): ReviewModule[] => Array.isArray(list)
       ? Array.from(new Set<ReviewModule>(list.filter(id => REVIEW_MODULES.some(m => m.id === id)))) : [];
-    return { version: 1, depth: parsed.depth, pinned: ids(parsed.pinned), collapsed: ids(parsed.collapsed) };
+    return { version: 1, depth, pinned: ids(parsed.pinned), collapsed: ids(parsed.collapsed) };
   } catch { return null; }
 }
 

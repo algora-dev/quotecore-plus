@@ -256,7 +256,7 @@ export function JobReadiness({
               <ul aria-label="Suggested checks" className="qc-owner-form">{r.suggested.map(row)}</ul>
             </details>}
             {r.recorded.length > 0 && (
-              <details ref={recorded} className="qc-owner-recorded-checks">
+              <details ref={recorded} open={expanded} className="qc-owner-recorded-checks">
                 <summary style={{ fontSize: 13 }}>
                   Excluded &amp; dismissed items ({r.recorded.length})
                 </summary>

@@ -17,6 +17,7 @@ type Props = {
   busy: boolean;
   canApply: boolean;
   compact?: boolean;
+  detailed?: boolean;
   planAreaM2: number | null;
   footprint?: FootprintOverlay | null;
   open: () => Promise<string>;
@@ -66,7 +67,7 @@ export function ImageScaleEvidenceReview(props: Props) {
   return <RetainedImageReview key={key} {...props} plan={plan}/>;
 }
 
-function RetainedImageReview({state, plan, open, busy, canApply, planAreaM2, command, onManual, footprint, compact}: Props & {plan: Plan}) {
+function RetainedImageReview({state, plan, open, busy, canApply, planAreaM2, command, onManual, footprint, compact, detailed}: Props & {plan: Plan}) {
   const source = state.source!;
   const scan = currentPageScan(state);
   const evidence = useMemo(() => imageScaleEvidenceForState(state), [state]);
@@ -115,11 +116,11 @@ function RetainedImageReview({state, plan, open, busy, canApply, planAreaM2, com
           Confirm roof scale{ratio(selected) ? ' · ' + ratio(selected) : ''}
         </QcButton>
       </div>}
-      {!compact && (canConfirm ? <details>
+      {!compact && (canConfirm ? <details open={detailed}>
         <summary>Inspect full drawing and other scale marks</summary>
-        <ScaleCanvas plan={plan} scan={scan} evidence={evidence} manual={manual} background={preview.url} footprint={footprint} partial={!!review.coverageIssue}/>
-      </details> : <ScaleCanvas plan={plan} scan={scan} evidence={evidence} manual={manual} background={preview.url} footprint={footprint} partial={!!review.coverageIssue}/> )}
-      {evidence?.origin === 'view-observations' && selectedSpan && !review.scaleIssue && !review.scaleRestriction && <details>
+        <ScaleCanvas detailed={detailed} plan={plan} scan={scan} evidence={evidence} manual={manual} background={preview.url} footprint={footprint} partial={!!review.coverageIssue}/>
+      </details> : <ScaleCanvas detailed={detailed} plan={plan} scan={scan} evidence={evidence} manual={manual} background={preview.url} footprint={footprint} partial={!!review.coverageIssue}/> )}
+      {evidence?.origin === 'view-observations' && selectedSpan && !review.scaleIssue && !review.scaleRestriction && <details open={detailed}>
         <summary>How the roof scale was checked</summary>
         <p>{accepted ? applied.reason : evidence.reason}</p>
       </details>}
@@ -129,12 +130,12 @@ function RetainedImageReview({state, plan, open, busy, canApply, planAreaM2, com
 
 /** A PDF footprint can stand on its own when no image scan was produced.
  * Keep the original PDF frame separate from all retained pixel geometry. */
-export function PdfFootprintDrawing({page, preview}: {page: FootprintPage; preview: SharedPlanPreviewState}) {
+export function PdfFootprintDrawing({page, preview, detailed}: {page: FootprintPage; preview: SharedPlanPreviewState; detailed?: boolean}) {
   return <>
     {preview.error && <p className="qc-owner-warning" role="status">{preview.error}{' '}
       <QcButton disabled={preview.busy} onClick={preview.retry}>Retry preview</QcButton></p>}
     {preview.busy && !preview.url && <p role="status">Loading the saved PDF…</p>}
-    <ScaleCanvas plan={{hash:page.sourceHash, page:page.page, width:page.width, height:page.height}}
+    <ScaleCanvas detailed={detailed} plan={{hash:page.sourceHash, page:page.page, width:page.width, height:page.height}}
       evidence={null} manual={null} background={preview.url} footprint={footprintOverlay(page)} pdf/>
   </>;
 }
@@ -179,9 +180,9 @@ function marksForPage(evidence: ImageScaleEvidence | null, manual: Calibration |
   return marks;
 }
 
-function ScaleCanvas({plan, scan, evidence, background, manual, footprint, partial, pdf}: {
+function ScaleCanvas({plan, scan, evidence, background, manual, footprint, partial, pdf, detailed}: {
   plan: Pick<Plan,'hash'|'page'|'width'|'height'>; scan?: Scan; evidence: ImageScaleEvidence | null; background: string; manual: Calibration | null;
-  footprint?: FootprintOverlay | null; partial?: boolean; pdf?: boolean;
+  footprint?: FootprintOverlay | null; partial?: boolean; pdf?: boolean; detailed?: boolean;
 }) {
   const helpId = useId();
   const viewport = useRoofSvgViewport({x:0, y:0, width:plan.width, height:plan.height}, `${plan.hash}:${plan.page}`);
@@ -279,7 +280,7 @@ function ScaleCanvas({plan, scan, evidence, background, manual, footprint, parti
     {active && <div aria-live="polite">
       <strong>{active.title}</strong>
       {active.span?.agrees != null && <p>{active.span.agrees ? 'The marked length agrees with the scale printed for this view.' : 'The marked length conflicts with the scale printed for this view.'}</p>}
-      <details><summary>Exact endpoints on page {plan.page}</summary>
+      <details open={detailed}><summary>Exact endpoints on page {plan.page}</summary>
         {pdf ? <p>PDF points from the bottom left. A ({number(active.a.x)}, {number(plan.height-active.a.y)}), B ({number(active.b.x)}, {number(plan.height-active.b.y)}).</p> :
           <p>Pixels from the top left of the {plan.width} × {plan.height} image. A ({active.a.x}, {active.a.y}), B ({active.b.x}, {active.b.y}).</p>}
         {active.span && <p>{active.span.label} · {number(active.span.pixels)} px marked

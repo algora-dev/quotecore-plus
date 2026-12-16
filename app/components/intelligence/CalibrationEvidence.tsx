@@ -13,7 +13,7 @@ export type CalibrationEvidenceProps={
  document:PdfPaths;state:State;ids?:string[];openSource?:()=>Promise<string>;onCorrect?:()=>void;busy?:boolean;
  /** Keep mounted between review tools. First request is lazy; once requested,
   * its image survives tool changes. Replacement/unmount aborts and revokes it. */
- active?:boolean;
+ active?:boolean;detailed?:boolean;
  /** The same retained page raster can be embedded by an offline review. */
  background?:string;
  /** Job-scoped shared preview owned by JobWorkbench; child never revokes it. */
@@ -23,7 +23,7 @@ const number=(n:number,digits=2)=>n.toLocaleString(undefined,{maximumFractionDig
 const mm=(metres:number)=>`${number(metres*1000)} mm`;
 const difference=(value:number|null)=>value===null?'Scale not applied':Math.abs(value)<.1?'<0.1 mm difference':`${value>0?'+':''}${number(value,1)} mm difference`;
 
-export function CalibrationEvidence({document:p,state,ids,openSource,onCorrect,busy=false,active=true,background:embedded='',sharedPreview}:CalibrationEvidenceProps){
+export function CalibrationEvidence({document:p,state,ids,openSource,onCorrect,busy=false,active=true,detailed=false,background:embedded='',sharedPreview}:CalibrationEvidenceProps){
  const proof=useMemo(()=>buildCalibrationEvidence(p,state,ids),[p,state,ids?.join('|')]);
  const binding=JSON.stringify([p.sourceHash,p.page,p.width,p.height,p.coordinateFrame??null]),callbacks=useRef({openSource});callbacks.current={openSource};
  const [requested,setRequested]=useState(active?binding:''),[attempt,setAttempt]=useState(0);
@@ -58,13 +58,13 @@ export function CalibrationEvidence({document:p,state,ids,openSource,onCorrect,b
   {proof.validSource&&<>
    {previewError&&<p role="status" className="qc-owner-warning">{previewError} <QcButton size="sm" disabled={previewBusy} onClick={retryPreview}>Retry preview</QcButton></p>}
    {!canOpen&&!embedded&&!usesShared&&<p>The original source image is not available in this view. Source-coordinate observations are shown without a background.</p>}
-   <CalibrationEvidenceCanvas key={binding} document={p} proof={proof} background={image} loading={previewBusy}/>
+   <CalibrationEvidenceCanvas detailed={detailed} key={binding} document={p} proof={proof} background={image} loading={previewBusy}/>
   </>}
-  {proof.warnings.length>0&&<details><summary>Source evidence notes ({proof.warnings.length})</summary>{proof.warnings.map(warning=><p key={warning}>{warning}</p>)}</details>}
+  {proof.warnings.length>0&&<details open={detailed}><summary>Source evidence notes ({proof.warnings.length})</summary>{proof.warnings.map(warning=><p key={warning}>{warning}</p>)}</details>}
  </section>;
 }
 
-function CalibrationEvidenceCanvas({document:p,proof,background,loading=false}:{document:PdfPaths;proof:CalibrationProof;background:string;loading?:boolean}){
+function CalibrationEvidenceCanvas({document:p,proof,background,loading=false,detailed}:{document:PdfPaths;detailed:boolean;proof:CalibrationProof;background:string;loading?:boolean}){
  const helpId=useId(),[selected,setSelected]=useState(''),[showObserved,setShowObserved]=useState(false);
  const viewport=useRoofSvgViewport({x:0,y:0,width:p.width,height:p.height},`${p.sourceHash}:${p.page}:${p.width}:${p.height}`);
  const used=proof.spans.filter(span=>span.used),observed=proof.spans.filter(span=>!span.used),visible=proof.spans.filter(span=>span.used||showObserved||selected===span.id),activeSpan=proof.spans.find(span=>span.id===selected),activeMark=proof.scaleMarks.find(mark=>mark.id===selected);
@@ -99,9 +99,9 @@ function CalibrationEvidenceCanvas({document:p,proof,background,loading=false}:{
    {loading&&!background&&<div role="status" className="qc-intel-canvas-loading"><div className="qc-intel-spinner" aria-hidden="true"/><span>Loading drawing page {p.page}…</span></div>}
   </div>
   <p id={helpId}>Select a dimension or printed scale to zoom to its source. Drag to pan; scroll or pinch to zoom. Arrows pan, + / − zoom, Home fits the page.{!background?' The original image is not currently displayed.':''}</p>
-  {activeSpan&&<div aria-live="polite"><p><strong>{activeSpan.source==='owner'?'Your supplied span':`Printed ${mm(activeSpan.printedMetres)}`}</strong>{activeSpan.measuredMetres!==null?` · Native distance at 1:${number(proof.denominator!)}: ${number(activeSpan.measuredMetres*1000,4)} mm · ${difference(activeSpan.differenceMm)}`:''}</p><details><summary>Exact source endpoints and comparison</summary><p>PDF points (bottom-left origin): A ({number(activeSpan.a[0],8)}, {number(activeSpan.a[1],8)}), B ({number(activeSpan.b[0],8)}, {number(activeSpan.b[1],8)}).</p><p>{activeSpan.source==='native'?`Dimension stroke ${activeSpan.ref}; end marks ${activeSpan.tickRefs.join(', ')}.`:'These endpoints were provided by you.'}</p>{activeSpan.differenceMm!==null&&<p>Signed difference: {number(activeSpan.differenceMm,8)} mm ({number(activeSpan.differencePercent!,6)}%). The native comparison tolerance for this span is ±{number(activeSpan.toleranceMm)} mm.</p>}</details></div>}
+  {activeSpan&&<div aria-live="polite"><p><strong>{activeSpan.source==='owner'?'Your supplied span':`Printed ${mm(activeSpan.printedMetres)}`}</strong>{activeSpan.measuredMetres!==null?` · Native distance at 1:${number(proof.denominator!)}: ${number(activeSpan.measuredMetres*1000,4)} mm · ${difference(activeSpan.differenceMm)}`:''}</p><details open={detailed}><summary>Exact source endpoints and comparison</summary><p>PDF points (bottom-left origin): A ({number(activeSpan.a[0],8)}, {number(activeSpan.a[1],8)}), B ({number(activeSpan.b[0],8)}, {number(activeSpan.b[1],8)}).</p><p>{activeSpan.source==='native'?`Dimension stroke ${activeSpan.ref}; end marks ${activeSpan.tickRefs.join(', ')}.`:'These endpoints were provided by you.'}</p>{activeSpan.differenceMm!==null&&<p>Signed difference: {number(activeSpan.differenceMm,8)} mm ({number(activeSpan.differencePercent!,6)}%). The native comparison tolerance for this span is ±{number(activeSpan.toleranceMm)} mm.</p>}</details></div>}
   {activeMark&&<p aria-live="polite">{activeMark.text} is highlighted at its retained native text bounds on page {p.page}. {activeMark.used?'Independent nearby dimensions corroborate this ratio.':'This printed ratio is an observation; it does not independently establish the scale.'}</p>}
   <p>Orange endpoint markers identify the dimensions used for the saved calibration. Other observations are grey. Evidence applies to this source page and roof region; it does not establish scale for other pages.</p>
-  {observed.length>0&&<details open={!used.length}><summary>Other observed dimensions ({observed.length})</summary><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,240px),1fr))',gap:10,marginTop:10}}>{observed.map(row)}</div></details>}
+  {observed.length>0&&<details open={detailed||!used.length}><summary>Other observed dimensions ({observed.length})</summary><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,240px),1fr))',gap:10,marginTop:10}}>{observed.map(row)}</div></details>}
  </>;
 }

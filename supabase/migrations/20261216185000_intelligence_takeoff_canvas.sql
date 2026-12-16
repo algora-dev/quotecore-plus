@@ -51,8 +51,26 @@ BEGIN
     OR (page.id IS NOT NULL AND (page.image_storage_path IS DISTINCT FROM path
       OR page.scale_calibration IS NOT NULL OR page.calibration_metadata IS NOT NULL OR page.ai_scan_result IS NOT NULL))
     OR EXISTS (SELECT 1 FROM public.quote_takeoff_measurements WHERE quote_id=quote)
-    OR EXISTS (SELECT 1 FROM public.quote_roof_areas WHERE quote_id=quote)
-    OR EXISTS (SELECT 1 FROM public.quote_components WHERE quote_id=quote)
+    -- Keep genuine Takeoff areas protected. The reviewed handoff can also
+    -- create an otherwise empty shell that only groups priced entries.
+    OR EXISTS (
+      SELECT 1 FROM public.quote_roof_areas a WHERE a.quote_id=quote
+      AND NOT (
+        a.final_value_sqm IS NULL AND a.calc_pitch_degrees IS NULL
+        AND NOT EXISTS (SELECT 1 FROM public.quote_roof_area_entries e WHERE e.quote_roof_area_id=a.id)
+        AND EXISTS (SELECT 1 FROM public.quote_components c WHERE c.quote_id=quote AND c.quote_roof_area_id=a.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM public.quote_components c WHERE c.quote_id=quote AND c.quote_roof_area_id=a.id
+          AND NOT EXISTS (
+            SELECT 1 FROM public.quote_measurement_import_lines l
+            JOIN public.quote_measurement_imports i ON i.id=l.import_id
+            WHERE l.id=c.measurement_import_line_id AND l.component_id=c.id AND l.status='imported'
+              AND i.quote_id=quote AND i.company_id=company AND i.user_id=owner_id
+              AND i.source_name ~ ('^Intelligence candidate [a-f0-9]{64} '||job::text||' [0-9]+ (pdf|scan|model)$')
+          )
+        )
+      )
+    )
   THEN RETURN 'existing-takeoff'; END IF;
 
   IF jsonb_typeof(body) IS DISTINCT FROM 'array' OR jsonb_array_length(body) NOT BETWEEN 1 AND 1500 THEN

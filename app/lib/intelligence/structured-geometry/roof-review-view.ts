@@ -12,16 +12,24 @@ import {planDefaults,planSuggestions,restorePlanReview,solveCommonEaves} from '.
 import {reconstruct} from './reconstruct';
 import {roofProposalReview} from './roof-proposal-review';
 import {faceLabelPoint,roofProposalPhysicalHeld} from './roof-proposal-consistency';
-import {imageScanReview} from './image-scan-review';
+import {imageScanReview, type ImageDiagnostics, type ImagePreview} from './image-scan-review';
 
 export type RoofReviewSelection={kind:'face'|'edge';id:string;sourceHash:string;page?:number;groupId?:string};
 export type RoofReviewFace={id:string;label:string;ring:XY[];holes:XY[][];labelPoint:XY;sourceRefs:string[];projected:number|null;gross:number|null;pitch:number|null;groups:string[];issues:string[]};
-export type RoofReviewEdge={id:string;label:string;a:XY;b:XY;faces:string[];kind:string;projected:number|null;physical:number|null;observedPhysical:number|null;sourceRefs:string[];issues:string[]};
-export type RoofReviewGroup={id:string;label:string;faceIds:string[];document:GeometryDocument|null;datum:'source'|'evidenced'|'relative'|'unconfirmed';reason:string;meshEdges:Record<string,string>};
+export type RoofReviewEdge={id:string;label:string;a:XY;b:XY;faces:string[];kind:string;projected:number|null;physical:number|null;observedPhysical:number|null;joinGapMm?:number;sourceRefs:string[];issues:string[]};
+export type RoofReviewGroup = {
+  id:string; label:string; faceIds:string[]; document:GeometryDocument|null;
+  datum:'source'|'evidenced'|'relative'|'unconfirmed'|'preview-assumed';
+  reason:string; meshEdges:Record<string,string>;
+  // The preview is display-only. Perimeter, drainage and stock planning read document.
+  preview?: ImagePreview;
+  diagnostics?: ImageDiagnostics;
+};
 export type RoofReviewView={
  sourceHash:string;page?:number;sourceName:string;method:'native-pdf'|'native-model'|'image-scan';
  frame:string;scaleStatus:string;provisional:boolean;faces:RoofReviewFace[];edges:RoofReviewEdge[];groups:RoofReviewGroup[];
  issues:string[];unresolvedLines:{a:XY;b:XY;label:string}[];observations:{page:number;excerpt:string}[];
+ drawingNotes?:string[];
  boundaryProvenance?:NonNullable<ReturnType<typeof proposalBoundaryProvenance>>;
  precisionRecovery?:import('./roof-proposal-continuity').PrecisionRecoveryReceipt;
  original:{kind:'pdf';document:PdfPaths}|{kind:'image';hash:string;width:number;height:number;retainedPlan:boolean}|{kind:'none'};
@@ -56,7 +64,7 @@ function proposalView(s:State,p:PdfPaths):RoofReviewView{
  v.frame='Original PDF points, bottom-left origin';v.provisional=r.calibrationStatus==='provisional';
  v.scaleStatus=scale===null?'Scale required':`${v.provisional?'Provisional working scale':r.calibrationStatus==='owner-confirmed'?'Owner-confirmed scale':'Corroborated scale'} 1:${(scale*72/.0254).toLocaleString(undefined,{maximumFractionDigits:3})}`;
  v.faces=r.consistency.faces.map(f=>{const m=r.faceMeasurements.find(x=>x.face===f.face);return {id:`proposal-${f.face+1}`,label:`F${f.face+1}`,ring:f.shape,holes:[],labelPoint:faceLabelPoint(f.shape),sourceRefs:r.proposal.outlineRefs,projected:m?.projected??null,gross:m?.surface??null,pitch:m?.pitch??null,groups:[],issues:unique([...(f.pitch===null?['Pitch missing']:[]),...(f.downhill===null?['Fall direction missing']:[]),...f.reviewEdges.flatMap(id=>r.consistency.edges.find(e=>e.id===id)?.issues??[])])};});
- v.edges=r.edges.map((e,i)=>{const audit=r.consistency.edges[i],held=roofProposalPhysicalHeld(r.consistency,i);return {id:audit.id,label:audit.id,a:e.a,b:e.b,faces:e.faces.map(f=>`proposal-${f+1}`),kind:e.kind,projected:e.projected,physical:held?null:e.physical,observedPhysical:e.physical,sourceRefs:audit.sourceRefs,issues:[...audit.issues,...(r.consistency.scopeConflict?['Roof scope conflict; physical quantity held']:[])]};});
+ v.edges=r.edges.map((e,i)=>{const audit=r.consistency.edges[i],held=roofProposalPhysicalHeld(r.consistency,i);return {id:audit.id,label:audit.id,a:e.a,b:e.b,faces:e.faces.map(f=>`proposal-${f+1}`),kind:e.kind,projected:e.projected,physical:held?null:e.physical,observedPhysical:e.physical,...(audit.gap>1e-6?{joinGapMm:audit.gap*1000}:{}),sourceRefs:audit.sourceRefs,issues:[...audit.issues,...(r.consistency.scopeConflict?['Roof scope conflict; physical quantity held']:[])]};});
  const toPlan=(point:Vec):XY=>[point[0]/scale!,point[1]/scale!];
  if(r.placement&&scale!==null){
   v.groups=r.placement.groupResults.map((g,i)=>group(g.id,r.placement!.groups===1?'Supported roof planes':`Connected roof group ${i+1}`,g.faceIds,g.result.document,'relative',r.placement!.groups>1?'Local relative datum only. Its height relative to the other roof groups is unconfirmed.':'Relative heights from source fall arrows; no surveyed elevation.',v.edges,toPlan));
@@ -88,7 +96,7 @@ function addNativeGroup(v:RoofReviewView,id:string,label:string,plan:GeometryDoc
   const matching=scene?measured.edges.filter(x=>x.faces.every(f=>e.faces.includes(f))&&((Math.hypot(x.a[0]-e.a[0],x.a[1]-e.a[1])<1e-6&&Math.hypot(x.b[0]-e.b[0],x.b[1]-e.b[1])<1e-6)||(Math.hypot(x.b[0]-e.a[0],x.b[1]-e.a[1])<1e-6&&Math.hypot(x.a[0]-e.b[0],x.a[1]-e.b[1])<1e-6))):[];
   const gap=lift?.gaps.find(g=>g.faces.every(f=>e.faces.includes(f))&&((Math.hypot(g.a[0]-e.a[0],g.a[1]-e.a[1])<1e-6&&Math.hypot(g.b[0]-e.b[0],g.b[1]-e.b[1])<1e-6)||(Math.hypot(g.b[0]-e.a[0],g.b[1]-e.a[1])<1e-6&&Math.hypot(g.a[0]-e.b[0],g.a[1]-e.b[1])<1e-6)));
   const known=matching.length===1&&matching[0].faces.length===e.faces.length,observed=known?matching[0].physical:null,physical=metric&&!gap&&known?observed:null;
-  v.edges.push({id:`E${v.edges.length+1}`,label:`E${v.edges.length+1}`,a,b,faces:e.faces,kind:known?matching[0].kind:'uncertain',projected:metric?e.projected:null,physical,observedPhysical:observed,sourceRefs:unique(e.faces.flatMap(id=>plan.faces.find(f=>f.id===id)?.sourceRefs??[])),issues:[...(gap?[`Shared elevation mismatch ${(gap.maxGap*1000).toFixed(3)} mm; physical length held`]:[]),...(!known?['Physical edge classification not established']:[]),...(!metric?['This source group has no confirmed scale association']:[])]});
+  v.edges.push({id:`E${v.edges.length+1}`,label:`E${v.edges.length+1}`,a,b,faces:e.faces,kind:known?matching[0].kind:'uncertain',projected:metric?e.projected:null,physical,observedPhysical:observed,...(metric&&gap?{joinGapMm:gap.maxGap*1000}:{}),sourceRefs:unique(e.faces.flatMap(id=>plan.faces.find(f=>f.id===id)?.sourceRefs??[])),issues:[...(gap?[`Shared elevation mismatch ${(gap.maxGap*1000).toFixed(3)} mm; physical length held`]:[]),...(!known?['Physical edge classification not established']:[]),...(!metric?['This source group has no confirmed scale association']:[])]});
  }
  v.groups.push(group(id,label,plan.faces.map(f=>f.id),scene,datum,reason,v.edges,toPlan));
 }
@@ -134,7 +142,7 @@ function modelView(s:State):RoofReviewView{
  addNativeGroup(v,'native-model','Native model surfaces',doc,lift,doc.basis==='planar-linework'?'evidenced':'source',doc.basis==='planar-linework'?'Only explicitly reconstructed planes have height.':'Native source elevations; roof completeness and semantics still need review.',asXY);
  v.issues.push(...analyse(lift?.document??doc).issues);return finalize(v);
 }
-function imageView(s:State):RoofReviewView|null{
+function imageView(s: State, conditionalPreview: boolean): RoofReviewView | null {
  if(!s.source||!s.plan)return null;const scan=currentPageScan(s);if(!scan)return null;
  const geometry=currentImageCandidate(s.source,s.plan,scan,s.imagePitchCorrection).geometry,binding=s.scanCalibration;
  const currentCalibration=!binding||binding.sourceHash===s.source.hash&&binding.imageHash===s.plan.hash&&binding.page===s.plan.page;
@@ -143,21 +151,36 @@ function imageView(s:State):RoofReviewView|null{
  v.frame='Retained image pixels; original orientation';v.provisional=!!m&&binding?.status==='provisional';v.scaleStatus=!m?'Image scale required':v.provisional?'Provisional image working scale':binding?.status==='verified'?'Source-correlated image calibration':'Owner-confirmed image calibration';
  v.faces=geometry.faces.map((f,i)=>{const ring=f.points.map(p=>[p.x,-p.y] as XY);return {id:`scan-face-${i+1}`,label:`F${i+1}`,ring,holes:[],labelPoint:faceLabelPoint(ring),sourceRefs:[`Current scan ${scan.requestId}: ${f.name}`],projected:m?.faces[i].plan??null,gross:m?.faces[i].surface??null,pitch:f.pitch,groups:[],issues:f.pitch===null?['Pitch missing']:[]};});
  v.edges=geometry.edges.map((e,i)=>({id:`scan-edge-${i+1}`,label:`E${i+1}`,a:[e.points[0].x,-e.points[0].y],b:[e.points[1].x,-e.points[1].y],faces:[],kind:e.kind,projected:m?Math.hypot(e.points[0].x-e.points[1].x,e.points[0].y-e.points[1].y)*m.scale:null,physical:null,observedPhysical:null,sourceRefs:[`Current scan ${scan.requestId}: edge ${i+1}`],issues:['Image edge length is projected only; physical edge association is unconfirmed']}));
- const review=m?imageScanReview(s):null;
+ const review = m ? imageScanReview(s,{conditionalPreview}) : null;
  // For image scans the native scene's own boundary edges are visual evidence.
  // They are not silently substituted for separately interpreted scan quantities.
  const supported=review?.groupResults.filter(g=>g.document)??[];
  for(const g of supported){const nativeEdges=analyse(g.document!).edges;for(const [i,e] of nativeEdges.entries()){const a:XY=[e.a[0]/m!.scale,e.a[1]/m!.scale],b:XY=[e.b[0]/m!.scale,e.b[1]/m!.scale],number=v.edges.filter(e=>e.id.startsWith('native-scan-edge-')).length+1;v.edges.push({id:`native-scan-edge-${g.id}-${i+1}`,label:`N${number}`,a,b,faces:e.faces,kind:e.kind,projected:e.projected,physical:null,observedPhysical:e.physical,sourceRefs:e.faces.flatMap(id=>v.faces.find(f=>f.id===id)?.sourceRefs??[]),issues:['Native candidate boundary from the common-eave hypothesis; not an approved scan quantity']});}}
  const reason='Common relative eave is a modelling hypothesis. Its height relative to other groups is unconfirmed; concealed roofs and lower levels are not inferred.';
- v.groups=review?.groupResults.length?review.groupResults.map((g,i)=>group(g.id,review.groupResults.length===1?'Current image roof candidate':`Image roof group ${i+1}`,g.faceIds,g.document,'unconfirmed',g.reason??reason,v.edges,q=>[q[0]/m!.scale,q[1]/m!.scale])):[group('image-candidate','Current image roof candidate',v.faces.map(f=>f.id),null,'unconfirmed',reason,v.edges,asXY)];
+ v.drawingNotes = geometry.notes;
+ v.groups = review?.groupResults.length ? review.groupResults.map((g,i) => {
+   const label = review.groupResults.length === 1 ? 'Current image roof candidate' : `Image roof group ${i+1}`;
+   const toPlan = (q:Vec): XY => [q[0]/m!.scale,q[1]/m!.scale];
+   const item = group(g.id,label,g.faceIds,g.document,g.datum,g.reason??reason,v.edges,toPlan);
+   if (conditionalPreview) item.diagnostics = {supportedFaceIds:g.supportedFaceIds,failedJoins:g.failedJoins};
+   if (g.preview) {
+     item.preview = g.preview;
+     // Only link a projected mesh segment to a unique original scan stroke.
+     // This temporary incidence map never appends or modifies measured edges.
+     const strokes = v.edges.filter(e => e.id.startsWith('scan-edge-')).map(e => ({...e,faces:g.faceIds}));
+     item.meshEdges = sceneEdgeMap(g.preview.document,strokes,toPlan);
+   }
+   return item;
+ }) : [group('image-candidate','Current image roof candidate',v.faces.map(f=>f.id),null,'unconfirmed',reason,v.edges,asXY)];
  v.issues=[...geometry.notes,...(review?.reason?[review.reason]:[]),...(review?.groupResults.flatMap(g=>g.reason?[g.reason]:[])??[]),...(!m?['Confirm a source dimension to establish image measurements.']:[]),...(v.provisional?['The current image scale is provisional. Confirm it before final estimate approval.']:[]),...(!currentCalibration?['Saved scale belongs to a different image or page; measurements are held.']:[]),'Image interpretation cannot establish unseen roof surfaces or their elevations.'];return finalize(v);
 }
 /** Selects only evidence bound to the active source. Stale extraction never
  * becomes a roof preview merely because it remains in a saved job. */
-export function buildRoofReview(s:State):RoofReviewView|null{
- const agent=currentAgent(s);if(agent&&'extraction' in agent&&agent.extraction==='image')return imageView(s);
+export function buildRoofReview(s: State, {conditionalPreview = true} = {}): RoofReviewView | null {
+ const agent = currentAgent(s);
+ if (agent && 'extraction' in agent && agent.extraction === 'image') return imageView(s,conditionalPreview);
  const p=s.pdfEvidence?.document;
  if(p&&p.sourceHash===s.source?.hash&&p.page===(s.pdfNativePage??s.plan?.page))return p.roofProposal?proposalView(s,p):exactPdfView(s,p);
  if(s.structured?.document&&s.structured.document.sourceHash===s.structured.source.hash&&s.structured.document.format===s.structured.source.format)return modelView(s);
- return imageView(s);
+ return imageView(s,conditionalPreview);
 }

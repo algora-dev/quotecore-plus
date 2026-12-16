@@ -45,7 +45,7 @@ export function requirementReview(roof:CanonicalRoof,history:readonly ScopeDecis
   if(id==='covering'||id==='underlay'||id==='labour'||id==='fixings')quantity=roof.quantities.find(x=>x.basis==='gross-surface'&&x.value!==null)??null;
   if(id==='penetrations')quantity=roof.quantities.find(x=>x.basis==='opening-count'&&x.value!==null)??null;
   if(id==='ridge'||id==='hip'||id==='valley'||id==='barge'||id==='gutter'||id==='fascia'){
-   const kinds:string[]=id==='fascia'?['eave-candidate','rake-candidate']:[id==='barge'?'rake-candidate':id==='gutter'?'eave-candidate':id];
+   const kinds:string[]=id==='fascia'?['eave-candidate','gutter','rake-candidate','barge']:id==='barge'?['rake-candidate','barge']:id==='gutter'?['eave-candidate','gutter']:[id];
    const es=roof.edges.filter(e=>kinds.includes(e.kind));
    const known=es.filter(e=>e.physical!==null);if(known.length)partial={basis:'physical-length',unit:'m',value:known.reduce((n,e)=>n+e.physical!,0),features:known.map(e=>e.id)};
    // Keep measured plan runs visible when no physical length qualifies. This

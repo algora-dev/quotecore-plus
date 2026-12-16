@@ -1,12 +1,26 @@
 'use client';
-import {useEffect,useState} from 'react';
+import {useEffect,useState,type ReactNode} from 'react';
 import type {DraftView,DraftMeasurementView} from '@/app/lib/intelligence/owner-pilot/unassigned-measurements.server';
+import {compatibleMeasurementComponent,measurementComponentSnapshot} from '@/app/lib/intelligence/owner-pilot/measurement-component';
+import type {ComponentLibraryRow,QuoteComponentRow,QuoteComponentEntryRow} from '@/app/lib/types';
+import {formatCurrency} from '@/app/lib/currency/currencies';
 import {QcButton} from '../ui/v2/QcButton';
+import {QcInput,QcSelect} from '../ui/v2/QcField';
+import {QcStatusBadge} from '../ui/v2/QcSurface';
 
-type Props={quoteId:string;jobId:string;sources:{id:string;name:string}[]};
+export type IntelligenceSource={jobId:string;sources:{id:string;name:string}[];sourceReview:ReactNode};
+type Builder={
+ library:ComponentLibraryRow[];currency:string;disabled:boolean;
+ onComponentAttached:(component:QuoteComponentRow,entries:QuoteComponentEntryRow[])=>void;
+};
+type Props=IntelligenceSource&{quoteId:string;builder?:Builder};
+type Attachment={component:QuoteComponentRow;entries:QuoteComponentEntryRow[]};
+type Result={measurements?:DraftView;attachment?:Attachment;url?:string;error?:string};
+type Change={operation:'sync'}|{operation:'edit'|'accept';row:DraftMeasurementView}
+ |{operation:'attach';row:DraftMeasurementView;product:ComponentLibraryRow;confirmed:boolean};
 const unit=(value:string)=>value==='m2'?'m²':value;
 const amount=(value:number,u:string)=>value.toLocaleString(undefined,{maximumFractionDigits:4})+' '+unit(u);
-type Result={measurements?:DraftView;url?:string;error?:string};
+const reviewLabels={confirmed:'Confirmed','projected-only':'Projected only',pending:'Pending review',held:'Held'};
 
 async function request(body:Record<string,unknown>,signal?:AbortSignal){
  const response=await fetch('/api/intelligence-owner',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},signal,body:JSON.stringify(body)});
@@ -15,11 +29,53 @@ async function request(body:Record<string,unknown>,signal?:AbortSignal){
  return result;
 }
 
-export function UnassignedMeasurements({quoteId,jobId,sources}:Props){
+function AttachmentControls({row,builder,busy,onAttach}:{
+ row:DraftMeasurementView;builder:Builder;busy:boolean;
+ onAttach:(product:ComponentLibraryRow,confirmed:boolean)=>void;
+}){
+ const [libraryId,setLibraryId]=useState('');
+ const [confirmation,setConfirmation]=useState('');
+ const options=builder.library.filter(product=>compatibleMeasurementComponent(row.unit,product));
+ const product=options.find(item=>item.id===libraryId);
+ const snapshot=product?measurementComponentSnapshot(product):'';
+ const needsConfirmation=row.reviewStatus!=='confirmed'||row.scope==='unknown';
+ const confirmed=!!snapshot&&confirmation===snapshot;
+ if(!options.length)return <p>No active {unit(row.unit)} component is available. Check the component library or use the product review in Intelligence.</p>;
+ return <div className="space-y-2">
+  <label className="grid max-w-lg gap-1 font-medium">Component for {row.label}
+   <QcSelect value={libraryId} disabled={busy} className="min-w-0 text-base md:text-sm"
+    onChange={event=>{setLibraryId(event.target.value);setConfirmation('');}}>
+    <option value="">Choose a matching component…</option>
+    {options.map(item=><option key={item.id} value={item.id}>{item.name}{item.sku?' · '+item.sku:''}</option>)}
+   </QcSelect>
+  </label>
+  {product&&<>
+   <p className="text-sm text-slate-700">
+    {product.pricing_strategy&&product.pricing_strategy!=='per_unit'
+     ?'Material '+(product.pack_price==null?'price missing':formatCurrency(product.pack_price,builder.currency)+' per pack')
+     :'Material '+formatCurrency(product.default_material_rate,builder.currency)+' per '+unit(row.unit)}
+    {' · Labour '+formatCurrency(product.default_labour_rate,builder.currency)+' per '+unit(row.unit)}
+    {product.default_waste_type==='percent'?' · '+product.default_waste_percent+'% waste'
+     :product.default_waste_type&&product.default_waste_type!=='none'?' · '+amount(product.default_waste_fixed,row.unit)+' waste':' · No waste'}
+   </p>
+   {needsConfirmation&&<label className="flex min-h-11 items-center gap-2 rounded-lg bg-orange-50 px-3 py-2">
+    <input type="checkbox" className="size-5 shrink-0" disabled={busy} checked={confirmed}
+     onChange={event=>setConfirmation(event.target.checked?snapshot:'')}/>
+    I checked {amount(row.value,row.unit)} for {row.label} and confirm this quantity for pricing with {product.name}.
+   </label>}
+   <QcButton variant="primary" disabled={busy||(needsConfirmation&&!confirmed)}
+    onClick={()=>onAttach(product,confirmed)}>Attach {amount(row.value,row.unit)} to quote</QcButton>
+  </>}
+ </div>;
+}
+
+export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,builder}:Props){
  const [view,setView]=useState<DraftView>();
  const [message,setMessage]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const [drafts,setDrafts]=useState<Record<string,string>>({});
  const [reload,setReload]=useState(0);
+ const [activeId,setActiveId]=useState('');
+ const editable=builder&&view?.editable&&!builder.disabled;
  useEffect(()=>{
   const controller=new AbortController();
   setBusy(true);setError('');setMessage('');
@@ -38,59 +94,114 @@ export function UnassignedMeasurements({quoteId,jobId,sources}:Props){
   }catch(err){setError(err instanceof Error?err.message:'Could not open the retained file.');}
   finally{setBusy(false);}
  }
- async function save(row:DraftMeasurementView,operation:'edit'|'accept'){
-  if(!view||busy)return;
+ async function save(change:Change){
+  if(!builder||!view||!editable||busy)return;
   setBusy(true);setError('');setMessage('');
   try{
+   const {operation}=change;
    const result=await request({action:'native-workspace-measurements',id:jobId,quoteId,operation,revision:view.revision,
-    measurementId:row.id,version:row.version,...(operation==='accept'?{fingerprint:row.incoming?.fingerprint}:{value:Number(drafts[row.id])})});
-   const updated=result.measurements?.rows.find(item=>item.id===row.id);
-   if(!result.measurements||!updated||updated.version!==row.version+1)throw Error('Save was not confirmed. Reload the saved values.');
-   setView(result.measurements);
+    ...(operation==='sync'?{}:{measurementId:change.row.id,version:change.row.version}),
+    ...(operation==='attach'?{libraryId:change.product.id,confirmed:change.confirmed,value:change.row.value,fingerprint:measurementComponentSnapshot(change.product)}
+     :operation==='accept'?{fingerprint:change.row.incoming?.fingerprint}:operation==='edit'?{value:Number(drafts[change.row.id])}:{})});
+   const fresh=result.measurements;
+   if(!fresh)throw Error('Save was not confirmed. Reload the saved values.');
+   if(operation==='sync'){
+    const added=fresh.rows.filter(r=>!view.rows.some(old=>old.id===r.id)).length;
+    setMessage(added?'Added '+added+' missing measurement'+(added===1?'':'s')+'. Saved edits and quote totals are unchanged.'
+     :'No missing measurements. Saved edits and quote totals are unchanged.');
+    setActiveId('');
+   }else{
+    const updated=fresh.rows.find(item=>item.id===change.row.id);
+    if(!updated||updated.version!==change.row.version+1)throw Error('Save was not confirmed. Reload the saved values.');
+    if(operation==='attach'){
+     const saved=result.attachment;
+     if(updated.status!=='reviewed'||!saved||saved.component.id!==updated.id||saved.component.quote_id!==quoteId
+       ||!Array.isArray(saved.entries)||saved.entries.some(entry=>entry.quote_component_id!==saved.component.id)){
+      throw Error('Attachment was not confirmed. Reload Quote Builder to check the saved items.');
+     }
+     builder.onComponentAttached(saved.component,saved.entries);
+     setActiveId('');
+     setMessage(saved.component.name+' added to '+(saved.component.component_type==='extra'?'Extras':'Whole job')+'. Quote totals updated.');
+    }else setMessage(updated.label+' saved at '+amount(updated.value,updated.unit)+'. Quote totals are unchanged.');
+   }
+   setView(fresh);
    setDrafts(previous=>Object.fromEntries(Object.entries(previous).filter(([id])=>{
-    const current=view.rows.find(item=>item.id===id),fresh=result.measurements?.rows.find(item=>item.id===id);
-    return id!==row.id&&fresh?.status==='current'&&fresh.version===current?.version;
+    const current=view.rows.find(item=>item.id===id),next=fresh.rows.find(item=>item.id===id);
+    return next?.status==='current'&&next.version===current?.version;
    })));
-   setMessage(updated.label+' saved at '+amount(updated.value,updated.unit)+'. Quote totals are unchanged.');
   }catch(err){setError(err instanceof Error?err.message:'Save was not confirmed.');}
   finally{setBusy(false);}
  }
- return <div className="mt-3 space-y-3" data-qc-ui="v2">
+ return <div className="mb-4 space-y-3 text-sm text-slate-800" data-qc-ui="v2">
+  {sourceReview}
   {!!sources.length&&<details>
-   <summary className="cursor-pointer font-medium">Retained drawings and files ({sources.length})</summary>
+   <summary className="cursor-pointer py-2 font-medium">Retained drawings and files ({sources.length})</summary>
    <div className="mt-2 flex flex-wrap gap-2">{sources.map(source=><QcButton key={source.id} size="sm" disabled={busy} onClick={()=>void openSource(source.id)}>{source.name} ↗</QcButton>)}</div>
   </details>}
-  <section aria-label="Unassigned measurements" aria-busy={busy} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
-   <h3 className="font-semibold">Unassigned measurements</h3>
-   <p className="text-sm text-slate-600">Private to this job. These quantities stay out of the customer quote and totals. Choose products in Intelligence when you are ready to review an estimate.</p>
-   {!view&&!error&&<p role="status">Checking saved quantities…</p>}
-   {view&&!view.rows.length&&<p>No unassigned measurements saved yet. Open the source review to check the drawing or confirm its scale.</p>}
-   {!!view?.held&&<p>{view.held} requested items still need source or measurement checks in Intelligence.</p>}
-   {view?.rows.map(row=>{
-    const value=drafts[row.id]??String(row.value),n=Number(value);
-    const valid=Number.isFinite(n)&&n>0&&n<=1e8&&Number(n.toFixed(4))===n&&n!==row.value&&(row.unit!=='each'||Number.isInteger(n));
-    return <article key={row.id} className="space-y-2 border-t border-slate-200 pt-3">
-     <strong>{row.label} · {amount(row.value,row.unit)}</strong>
-     <p className="text-xs text-slate-600">{row.source} · {row.calibration} · {row.basis.replaceAll('-',' ')} · {row.groupCount} measurement groups</p>
-     {row.scope==='unknown'&&<p>Scope still needs confirmation.</p>}
-     {row.value!==row.original&&<p>Edited in Job Space. Original measurement {amount(row.original,row.unit)}.</p>}
-     {row.status==='held'&&<p>Saved from a previous drawing or scope. Check the active source in Intelligence before editing.</p>}
-     {row.status==='reviewed'&&<p>Transferred to a product. Edit its quantity in the builder. This is the saved source record.</p>}
-     {row.status==='changed'&&row.incoming&&<div className="space-y-2">
-      <p>The new drawing or calculation gives {amount(row.incoming.value,row.incoming.unit)} from {row.incoming.source}. Your saved amount is unchanged.</p>
-      {view.editable&&<QcButton size="sm" disabled={busy} onClick={()=>void save(row,'accept')}>Replace saved value with {amount(row.incoming.value,row.incoming.unit)}</QcButton>}
-     </div>}
-     {view.editable&&row.status==='current'&&<div className="flex flex-wrap items-end gap-3">
-      <label className="grid gap-1 text-sm font-medium">{row.label} ({unit(row.unit)})
-       <input className="w-40 rounded-lg border border-slate-300 px-3 py-2 text-base md:text-sm" type="number" inputMode="decimal" step={row.unit==='each'?1:.0001} min={row.unit==='each'?1:.0001}
-        disabled={busy} value={value} onChange={e=>setDrafts({...drafts,[row.id]:e.target.value})}/>
-      </label>
-      <QcButton disabled={busy||!valid} onClick={()=>void save(row,'edit')}>Save measurement</QcButton>
-     </div>}
-    </article>;
-   })}
-   {message&&<p role="status">{message}</p>}
-   {error&&<div role="alert"><p>{error}</p><QcButton disabled={busy} onClick={()=>{setDrafts({});setReload(n=>n+1);}}>Reload saved values</QcButton></div>}
-  </section>
+  <details className="rounded-xl border border-slate-200 bg-white px-4">
+   <summary className="cursor-pointer py-4 font-semibold">Measurements from Intelligence{view?' ('+view.rows.length+')':''}</summary>
+   <section aria-label="Measurements from Intelligence" aria-busy={busy} className="space-y-3 pb-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+     <p className="max-w-2xl text-slate-600">{editable
+      ?'Sync missing measurements from the saved job. Only attaching a component changes the quote.'
+      :'These are private source records. Review and attach measurements in an editable Quote Builder draft.'}</p>
+     {editable&&<QcButton disabled={busy} onClick={()=>void save({operation:'sync'})}>Sync measurements</QcButton>}
+    </div>
+    {!view&&!error&&<p role="status">Checking saved quantities…</p>}
+    {view&&!view.rows.length&&<p>No measurements saved yet. Check the drawing and its scale in Intelligence.</p>}
+    {message&&<p role="status" className="font-medium">{message}</p>}
+    {view?.rows.map(row=>{
+     const value=drafts[row.id]??String(row.value),n=Number(value),changed=n!==row.value;
+     const valid=Number.isFinite(n)&&n>0&&n<=1e8&&Number(n.toFixed(4))===n&&(row.unit!=='each'||Number.isInteger(n));
+     const expanded=row.id===activeId,reviewed=row.status==='reviewed';
+     return <article key={row.id} className="space-y-2 border-t border-slate-200 pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+       <strong>{row.label} · {amount(row.value,row.unit)}</strong>
+       <div className="flex flex-wrap items-center gap-2">
+        <QcStatusBadge tone={reviewed?'success':row.status==='current'&&row.reviewStatus==='confirmed'?'info':'warning'}>
+         {reviewed?'Reviewed':row.status==='held'?'Source held':row.status==='changed'?'Source changed':reviewLabels[row.reviewStatus]}
+        </QcStatusBadge>
+        {editable&&row.status==='current'&&<QcButton size="sm" aria-expanded={expanded} disabled={busy}
+         onClick={()=>setActiveId(expanded?'':row.id)}>{expanded?'Close':row.reviewStatus==='held'?'Edit measurement':'Review and attach'}</QcButton>}
+       </div>
+      </div>
+      <p className="break-words text-xs text-slate-600">{row.source} · {row.calibration} · {row.basis.replaceAll('-',' ')} · {row.groupCount} measurement group{row.groupCount===1?'':'s'}</p>
+      {row.value!==row.original&&<p>Edited in Job Space. Original measurement {amount(row.original,row.unit)}.</p>}
+      {reviewed&&<p>Attached to a product. Edit the priced quantity in Quote Builder.</p>}
+      {row.status==='held'&&<p>Check the current drawing and scope in Intelligence before editing.</p>}
+      {row.status==='changed'&&row.incoming&&<div className="space-y-2">
+       <p>The current source gives {amount(row.incoming.value,row.incoming.unit)} from {row.incoming.source}. Your saved amount is unchanged.</p>
+       {editable&&<QcButton size="sm" disabled={busy} onClick={()=>void save({operation:'accept',row})}>Replace saved value with {amount(row.incoming.value,row.incoming.unit)}</QcButton>}
+      </div>}
+      {builder&&editable&&row.status==='current'&&expanded&&<>
+       {row.reviewStatus==='projected-only'&&<p>Plan projection only. Check the installed length, including the effect of pitch.</p>}
+       {row.reviewStatus==='pending'&&<p>Check the measured scope and any missing runs before pricing.</p>}
+       {row.reviewStatus==='held'&&<p>This reference stays out of pricing. Review the product and its calculation in Intelligence.</p>}
+       {row.scope==='unknown'&&<p>Confirm that this work belongs in the quote.</p>}
+       <div className="flex flex-wrap items-end gap-3">
+        <label className="grid gap-1 font-medium">{row.label} ({unit(row.unit)})
+         <QcInput className="w-40 text-base md:text-sm" type="number" inputMode={row.unit==='each'?'numeric':'decimal'}
+          step={row.unit==='each'?1:.0001} min={row.unit==='each'?1:.0001} max={1e8}
+          disabled={busy} value={value} onChange={e=>setDrafts({...drafts,[row.id]:e.target.value})}/>
+        </label>
+        <QcButton disabled={busy||!valid||!changed} onClick={()=>void save({operation:'edit',row})}>Save measurement</QcButton>
+       </div>
+       {!valid?<p>Enter a positive {row.unit==='each'?'whole count':'quantity with up to four decimal places'}.</p>
+        :changed?<p>Save your edited quantity before attaching a component.</p>
+        :row.reviewStatus!=='held'&&<AttachmentControls key={row.version} row={row} builder={builder} busy={busy}
+          onAttach={(product,confirmed)=>void save({operation:'attach',row,product,confirmed})}/>}
+      </>}
+     </article>;
+    })}
+    {view?.heldItems?.map(item=><p key={item.key} className="border-t border-slate-200 pt-3">
+     <strong>{item.label} · {item.value===0?amount(0,item.unit):unit(item.unit)} · Held</strong> — {item.reason}
+    </p>)}
+    {!!view?.held&&<p>{view.held} requested items still need source or measurement checks in Intelligence.</p>}
+   </section>
+  </details>
+  {error&&<div role="alert" className="space-y-2"><p>{error}</p>
+   <QcButton disabled={busy} onClick={()=>{setDrafts({});setActiveId('');setReload(n=>n+1);}}>Reload saved values</QcButton>
+   {builder&&<QcButton disabled={busy} onClick={()=>window.location.reload()}>Reload Quote Builder</QcButton>}
+  </div>}
  </div>;
 }

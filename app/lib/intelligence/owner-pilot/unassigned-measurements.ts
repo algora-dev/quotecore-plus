@@ -15,6 +15,8 @@ import {requestedRequirements} from '../roofing/intake-scope';
 import {digest} from '../policy/approval';
 import {ensure} from '../contracts/validation';
 import {storageNumber,sumStoredMeasurements} from '../../smart-assistant/v2/storage-number';
+import {measurementObservations,supplementalMeasurementKeys,type HeldMeasurementItem,type MeasurementReviewStatus} from './measurement-observations';
+import {carriedDrainageReview} from './drainage-review-revision';
 import {buildReconciledUnpricedPlans,resolveSelectedPlanSelection} from './native-workspace-helpers';
 
 export type MeasurementJob={id:string;revision:number;state:State};
@@ -24,7 +26,8 @@ const evidenceSchema=z.object({
  jobId:z.string().uuid(),sourceId:z.string(),sourceHash:hash,sourceFingerprint:hash,sourceName:z.string(),
  locator:z.string(),page:z.number().int().positive().nullable(),frame:z.string(),calibrationVersion:z.number().int().positive(),
  calibrationStatus:z.enum(['verified','owner-confirmed']),calibrationFingerprint:hash,
- requirement:z.string().refine(value=>ROOF_REQUIREMENTS.some(([id])=>id===value)),
+ requirement:z.string().refine(value=>ROOF_REQUIREMENTS.some(([id])=>id===value)||supplementalMeasurementKeys.some(key=>key===value)),
+ reviewStatus:z.enum(['confirmed','projected-only','pending','held']).optional(),
  label:z.string(),unit:z.enum(['m','m2','each']),basis:z.string(),measured:positive,
  scope:z.enum(['applicable','unknown']),
  groups:z.array(z.object({id:z.string(),label:z.string(),value:positive,featureIds:z.array(z.string()).nonempty()})).nonempty(),
@@ -32,6 +35,7 @@ const evidenceSchema=z.object({
 const inputsSchema=z.object({
  origin:z.literal('intelligence-draft-v1'),evidence:evidenceSchema,jobRevision:z.number().int().positive(),
  version:z.number().int().positive(),edited:z.boolean(),
+ attachment:z.object({componentId:z.string().uuid(),libraryId:z.string().uuid(),version:z.number().int().positive(),confirmed:z.boolean()}).optional(),
 });
 export type MeasurementEvidence=z.infer<typeof evidenceSchema>;
 export type MeasurementInputs=z.infer<typeof inputsSchema>;
@@ -46,7 +50,7 @@ export type NativeMeasurementSummary={
  missingMeasurementCount:number;heldMeasurementCount:number;measuredTransferComplete:boolean;
 };
 export type MeasurementScope={companyId:string;quoteId:string;jobId:string};
-export type MeasurementPlan={rows:MeasurementRow[];held:number;blocked?:true};
+export type MeasurementPlan={rows:MeasurementRow[];held:number;heldItems?:HeldMeasurementItem[];blocked?:true};
 
 /** Linked workspace inspection has no review packet. Recheck the active
  * source itself, including when a caller already has a candidate snapshot. */
@@ -65,8 +69,8 @@ function transferHeld(s:State,roof:CandidateRoof){
 
 export function eligibleMeasurementRoof(job:MeasurementJob,packet?:ReviewTaskPacket){
  const s=job.state,agent=currentAgent(s),file=activeJobSource(s);
- const receipt=s.roofCostReview;
- if(!agent||agent.running||agent.revision!==job.revision&&(!receipt||receipt.revokedAt||receipt.jobRevision+1!==job.revision||receipt.jobRevision!==agent.revision))return null;
+ const receipt=carriedDrainageReview(s,job.revision);
+ if(!agent||agent.running||agent.revision!==job.revision&&(!receipt||receipt.jobRevision!==agent.revision))return null;
  if(s.jobSources&&(!file||file.status!=='ready'||file.excluded||file.id!==s.jobSources.primaryId))return null;
  if(packet&&(packet.jobId!==job.id||packet.revision!==job.revision||packet.tasks.some(isHardTransferBlocker)))return null;
  const candidate=agentCandidateRoof(s);
@@ -128,7 +132,25 @@ export function buildMeasurementPlan(
    source_geometry_id:digest(evidence),entry_inputs:{origin:'intelligence-draft-v1',evidence,jobRevision:job.revision,version:1,edited:false},
   });
  }
- return {rows,held:eligible.length-rows.length};
+ const observations=measurementObservations(s,roof,reviews);
+ for(const item of observations.rows){
+  if(priced.has(item.key)||rows.some(row=>row.entry_inputs.evidence.requirement===item.key))continue;
+  const evidence=evidenceSchema.parse({
+   jobId:job.id,sourceId:file?.id??'legacy',sourceHash:roof.sourceHash,sourceFingerprint:roof.inputFingerprint,
+   sourceName:file?.name??s.source?.name??s.structured?.source.name??s.title,
+   locator:roof.locator,page:selection?.page??null,frame:roof.frame,calibrationVersion:roof.calibrationVersion,
+   calibrationStatus:roof.calibrationStatus,calibrationFingerprint,requirement:item.key,label:item.label,
+   unit:item.unit,basis:item.basis,measured:item.value,scope:item.scope,groups:item.groups,reviewStatus:item.reviewStatus,
+  });
+  rows.push({
+   id:measurementId(scope,item.key),company_id:scope.companyId,quote_id:scope.quoteId,
+   component_library_id:null,quote_roof_area_id:null,page_id:null,unassigned:true,measurement_type:item.unit==='m'?'line':'point',
+   measurement_unit:'meters',measurement_value:item.value,canvas_points:null,is_visible:false,
+   source_geometry_id:digest(evidence),entry_inputs:{origin:'intelligence-draft-v1',evidence,jobRevision:job.revision,version:1,edited:false},
+  });
+ }
+ const held=eligible.filter(review=>!rows.some(row=>row.entry_inputs.evidence.requirement===review.id)).length;
+ return {rows,held:held+observations.held.length,...(observations.held.length?{heldItems:observations.held}:{})};
 }
 
 export function checkedMeasurement(scope:MeasurementScope,raw:MeasurementRow):MeasurementRow{
@@ -138,6 +160,7 @@ export function checkedMeasurement(scope:MeasurementScope,raw:MeasurementRow):Me
   &&raw.unassigned===true&&raw.is_visible===false&&raw.component_library_id===null&&raw.page_id===null&&raw.quote_roof_area_id===null
   &&raw.canvas_points===null&&raw.measurement_type===(e.unit==='m'?'line':'point')&&raw.measurement_unit==='meters'
   &&e.jobId===scope.jobId&&raw.source_geometry_id===digest(e)&&sumStoredMeasurements(e.groups.map(g=>g.value))===e.measured
+  &&(!inputs.attachment||inputs.attachment.componentId===raw.id&&inputs.attachment.version+1===inputs.version)
   &&validMeasurementValue(value,e.unit)&&(inputs.edited||value===e.measured),'Stored measurement changed. Inspect it in Job Space.');
  return {...raw,measurement_value:value,entry_inputs:inputs};
 }
@@ -180,7 +203,8 @@ export async function changeMeasurement(store:MeasurementStore,before:Measuremen
  ensure(before.id===source.id&&before.quote_id===source.quote_id&&before.company_id===source.company_id,'Source measurement changed.');
  const value=change.kind==='edit'?change.value:source.measurement_value;
  ensure(validMeasurementValue(value,source.entry_inputs.evidence.unit),'Enter a positive quantity with up to four decimal places, or a whole count.');
- const next={...source,measurement_value:value,entry_inputs:{...source.entry_inputs,version:inputs.version+1,
+ const {attachment:_,...sourceInputs}=source.entry_inputs;
+ const next={...source,measurement_value:value,entry_inputs:{...sourceInputs,version:inputs.version+1,
   edited:value!==source.entry_inputs.evidence.measured}};
  await store.update(before,next);
  const actual=(await store.read()).find(row=>row.id===next.id);

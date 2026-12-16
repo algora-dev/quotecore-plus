@@ -1,6 +1,8 @@
 import 'server-only';
 import {createHash} from 'node:crypto';
 import {randomNonce,signHmacToken,verifyHmacToken} from '../../security/hmacToken';
+import {attachedMeasurements} from './measurement-attachments.server';
+import {carriedDrainageReview} from './drainage-review-revision';
 import {checkReviewedMeasurements,eligibleMeasurementRoof,syncMeasurementPlan,type NativeMeasurementSummary} from './unassigned-measurements';
 import {draftMeasurementPlan,measurementStore,transferredMeasurements} from './unassigned-measurements.server';
 import {sumStoredMeasurements} from '../../smart-assistant/v2/storage-number';
@@ -175,8 +177,8 @@ async function inspectWorkspaceTransfer(
 ){
  const ports=createTransferReader(db);
  const components=await ports.readComponents(quoteId);
- const receipt=job.state.roofCostReview;
- const currentReview=receipt&&!receipt.revokedAt&&receipt.actor===userId&&receipt.jobRevision+1===job.revision?receipt:undefined;
+ const receipt=carriedDrainageReview(job.state,job.revision);
+ const currentReview=receipt?.actor===userId?receipt:undefined;
  const imported=new Set<string>();
  const expected=currentReview?.selections.length??0;
  if(currentReview&&expected){
@@ -184,7 +186,7 @@ async function inspectWorkspaceTransfer(
   const session=await db.from('quote_measurement_imports').select('source_name,extracted_count')
    .eq('id',importId).eq('quote_id',quoteId).eq('company_id',companyId).eq('user_id',userId).maybeSingle();
   ensure(!session.error,'Could not inspect the saved transfer.');
-  const sourceName=`Intelligence candidate ${currentReview.fingerprint} ${job.id} ${job.revision} ${currentReview.source}`;
+  const sourceName=`Intelligence candidate ${currentReview.fingerprint} ${job.id} ${currentReview.jobRevision+1} ${currentReview.source}`;
   if(session.data?.source_name===sourceName&&session.data.extracted_count===expected){
    const lines=await db.from('quote_measurement_import_lines').select('id,status,component_id')
     .eq('import_id',importId).eq('company_id',companyId).eq('user_id',userId);
@@ -260,7 +262,7 @@ function legacyRequirements(components:QuoteComponentSnapshot[]){
  }));
 }
 
-async function saveDraftMeasurements(admin:SupabaseClient,access:Access,job:WorkspaceJob,quoteId:string,options:WorkspaceOptions,priced?:ReadonlySet<string>){
+export async function syncWorkspaceDraftMeasurements(admin:SupabaseClient,access:Access,job:WorkspaceJob,quoteId:string,options:Pick<WorkspaceOptions,'packet'|'check'>,priced?:ReadonlySet<string>){
  const scope={companyId:access.companyId,quoteId,jobId:job.id};
  const plan=draftMeasurementPlan(scope,job,options.packet,priced);
  if(!plan.rows.length)return {heldMeasurementCount:plan.held,unassignedCount:0,measuredTransferComplete:!plan.blocked};
@@ -352,7 +354,7 @@ export async function openNativeWorkspace(access:Access,job:WorkspaceJob,options
  }
  const result=workspaceResult(access.workspaceSlug,quoteId,context,reused,undefined,undefined,drawingRetention);
  if(!options.saveMeasurements)return result;
- const measurements=await saveDraftMeasurements(admin,access,job,quoteId,options);
+ const measurements=await syncWorkspaceDraftMeasurements(admin,access,job,quoteId,options);
  return {...result,...measurements};
 }
 
@@ -492,7 +494,12 @@ export async function completeNativeQuotation(access:Access,job:WorkspaceJob,p:C
  const currentMeasurements=options.saveMeasurements?draftMeasurementPlan(scope,job,options.packet,new Set()):null;
  const checkReviewed=async()=>{
   await options.check();
-  if(currentMeasurements)await checkReviewedMeasurements(measurementStore(admin,scope),currentMeasurements,priced);
+  if(currentMeasurements){
+   const store=measurementStore(admin,scope);
+   const attached=await attachedMeasurements(admin,scope,await store.read());
+   ensure(![...priced].some(requirement=>attached.has(requirement)),'A measurement is already attached in Quote Builder. Review the existing item before transferring this estimate.');
+   await checkReviewedMeasurements(store,currentMeasurements,priced);
+  }
  };
  const planSelection=resolveSelectedPlanSelection(job.state);
  const session={id:plan.id,quote_id:opened.quoteId,company_id:access.companyId,user_id:access.userId,source_kind:'text',source_name:plan.sourceName,library_id:p.collectionId,default_basis:'actual',extracted_count:plan.lines.length};
@@ -545,6 +552,6 @@ export async function completeNativeQuotation(access:Access,job:WorkspaceJob,p:C
   },createQuoteFileRetentionPorts(admin,access.companyId));
  }
  const context=nativeWorkspaceContext(job,options.packet,options.sources,[],planSelection);
- const measurements:Partial<NativeMeasurementSummary>=options.saveMeasurements?await saveDraftMeasurements(admin,access,job,opened.quoteId,options,priced):{};
+ const measurements:Partial<NativeMeasurementSummary>=options.saveMeasurements?await syncWorkspaceDraftMeasurements(admin,access,job,opened.quoteId,options,priced):{};
  return {...workspaceResult(access.workspaceSlug,opened.quoteId,context,opened.reused,receipt.imported,undefined,drawingRetention),...measurements,reviewRequired:opened.reviewRequired,findings:opened.findings};
 }

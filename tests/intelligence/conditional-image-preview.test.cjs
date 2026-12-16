@@ -1,0 +1,242 @@
+/** Offline image reconstruction and presentation checks. Set QC_RETAINED_ROOF_REPLAY
+ * to a local, untracked {revision,state} projection to replay the six-face job. */
+require('tsx/cjs');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {createElement} = require('react');
+const {renderToStaticMarkup} = require('react-dom/server');
+const {initialState} = require('../../app/lib/intelligence/owner-pilot/core.ts');
+const {canonicalRoof} = require('../../app/lib/intelligence/roofing/canonical-review.ts');
+const {requirementReview} = require('../../app/lib/intelligence/roofing/requirements.ts');
+const {scopeText} = require('../../app/lib/intelligence/roofing/intake-scope.ts');
+const {prepareProposalCosts} = require('../../app/lib/intelligence/roofing/native-cost-review.ts');
+const {materialRoofGroups} = require('../../app/lib/intelligence/roofing/agent-material-plan.ts');
+const {analyse} = require('../../app/lib/intelligence/structured-geometry/core.ts');
+const {imageScanReview} = require('../../app/lib/intelligence/structured-geometry/image-scan-review.ts');
+const {buildRoofReview} = require('../../app/lib/intelligence/structured-geometry/roof-review-view.ts');
+const {solveCommonEaves} = require('../../app/lib/intelligence/structured-geometry/roof-plan-review.ts');
+const {reconstruct} = require('../../app/lib/intelligence/structured-geometry/reconstruct.ts');
+const {derivePerimeterFeatures} = require('../../app/lib/intelligence/structured-geometry/roof-perimeter-features.ts');
+
+const originalCss = require.extensions['.css'];
+require.extensions['.css'] = () => {};
+const {UnifiedRoofReview} = require('../../app/components/intelligence/UnifiedRoofReview.tsx');
+if (originalCss) require.extensions['.css'] = originalCss;
+else delete require.extensions['.css'];
+
+const hash = 'b'.repeat(64);
+const at = '2026-12-01T12:00:00Z';
+const near = (a,b) => assert.ok(Math.abs(a-b)<1e-6, `${a} differs from ${b}`);
+
+function fixture({skew=0.4,groups=1} = {}) {
+  const geometry = {faces:[], edges:[],notes:['Compare roof heights with the original elevation.'], dimension:null};
+  for (let i=0; i<groups; i++) {
+    const x = 20 + i*200;
+    const a = {x,y:10}, b = {x:x+100,y:10};
+    const c = {x:x+100,y:50}, d = {x,y:50};
+    const e = {x:x+100,y:90+skew}, f = {x,y:90};
+    geometry.faces.push({name:'Upper',points:[a,b,c,d],pitch:30},{name:'Lower',points:[d,c,e,f],pitch:30});
+    const edge = (kind,p,q) => geometry.edges.push({kind,points:[p,q]});
+    edge('gutter',b,a);
+    edge('gutter',e,f);
+    edge('ridge',d,c);
+    edge('barge',b,c);
+    edge('barge',c,e);
+    edge('barge',f,d);
+    edge('barge',d,a);
+  }
+  const scan = {requestId:'retained',sourceHash:hash,imageHash:hash,at,model:'offline',usage:null,ruleVersions:[],geometry};
+  return {
+    ...initialState('Offline roof',scopeText(['covering'],'')),
+    source:{kind:'image',name:'drawing.png',hash,bytes:1},
+    plan:{page:1,width:500,height:400,hash,bytes:1},
+    attempts:[{id:'retained',started:at,state:'completed',scan}],
+    calibration:{points:[{x:20,y:10},{x:120,y:10}],metres:10},
+    scanCalibration:{version:1,sourceHash:hash,imageHash:hash,page:1,status:'owner-confirmed',reason:'Source dimension'},
+    estimatingAgent:{version:1,sourceHash:hash,mode:'agent',stage:'review',extraction:'image',page:1,
+      tried:[1],group:null,receipts:[],message:'Review roof',revision:4,reviewPreparedAt:at},
+  };
+}
+
+function commercialSnapshot(state) {
+  const id = n => String(n).repeat(8)+'-1111-4111-8111-111111111111';
+  const library = {
+    currency:'NZD',
+    collection:{id:id(4),company_id:id(1),name:'Offline',is_bootstrap:true,currency:'NZD'},
+    rows:[{
+      id:id(5),company_id:id(1),collection_id:id(4),name:'Roof covering',component_type:'main',
+      measurement_type:'area',is_active:true,is_system:false,pricing_setup_practice:false,sold_by:'area',
+      default_material_rate:12,default_labour_rate:8,default_waste_type:'none',default_waste_percent:0,
+      default_waste_fixed:0,default_pitch_type:'rafter',pricing_strategy:'per_unit',
+    }],
+  };
+  const roof = canonicalRoof(state,'scan');
+  const costs = prepareProposalCosts(id(1),id(2),{id:id(3),revision:4,state},library);
+  assert.ok(costs.estimate?.lines.length);
+  assert.equal(costs.commercialAuthorized,false);
+  return JSON.stringify({state,roof,requirements:requirementReview(roof,[]),estimate:costs.estimate});
+}
+
+function render(state,detailed,reviewMode='3d') {
+  return renderToStaticMarkup(createElement(UnifiedRoofReview,{
+    state,detailed,reviewMode,adoptDrainage:async()=>{},onEdit:()=>{},
+  }));
+}
+
+function assertIsolated(state) {
+  const review = imageScanReview(state);
+  const view = buildRoofReview(state);
+  const plain = buildRoofReview(state,{conditionalPreview:false});
+  assert.equal(review.document,null);
+  assert.equal(view.groups[0].document,null);
+  assert.equal(view.groups[0].datum,'preview-assumed');
+  assert.equal(view.groups[0].preview.commercialAuthorized,false);
+  assert.equal(view.commercialAuthorized,false);
+  assert.equal(plain.groups[0].preview,undefined);
+  assert.equal(plain.groups[0].diagnostics,undefined);
+  assert.deepEqual(view.faces,plain.faces);
+  assert.deepEqual(view.edges,plain.edges);
+  assert.deepEqual(derivePerimeterFeatures(view),derivePerimeterFeatures(plain));
+  assert.ok(view.edges.every(e=>e.id.startsWith('scan-edge-') && e.physical===null && e.observedPhysical===null));
+  assert.throws(()=>materialRoofGroups(view),/sheet planning/);
+  assert.equal(analyse(review.preview.document).totals,null);
+}
+
+test('slightly skewed trace fits relative heights while exact common eaves and native continuity stay held',()=>{
+  const state = fixture(), review = imageScanReview(state);
+  assert.equal(solveCommonEaves(review.plan,'test',30,0,'Test').reconstruction,null);
+  assert.deepEqual(review.supportedFaceIds,['scan-face-1','scan-face-2']);
+  assert.deepEqual(review.preview.eaves.map(e=>e.basis),['gutter','gutter']);
+  assert.equal(review.failedJoins.length,1);
+  const join = review.failedJoins[0];
+  assert.equal(join.edgeId,'scan-edge-3');
+  assert.ok(join.maxGapMm > join.residualMm && join.residualMm > 0);
+  near(join.residualMm,review.preview.maxGapMm);
+  const doc = review.preview.document;
+  const planes = analyse(doc).faces.map((f,i)=>({
+    id:f.id,pitch:f.pitch,downhill:f.downhill,anchorVertex:0,height:doc.faces[i].outer[0][2],reference:'Preview replay',
+  }));
+  const strict = reconstruct(review.plan,'test',{sourceHash:hash,layer:'test',planes});
+  assert.equal(strict.conditionalSurface,null);
+  near(strict.gaps[0].maxGap*1000,join.residualMm);
+  assertIsolated(state);
+});
+
+test('exact image solutions remain exact, and a barge cannot act as an inferred gutter',()=>{
+  const state = fixture({skew:0}), exact = imageScanReview(state);
+  assert.ok(exact.document);
+  assert.equal(exact.preview,null);
+  assert.deepEqual(exact.failedJoins,[]);
+  for (const e of state.attempts[0].scan.geometry.edges) e.kind = e.kind==='ridge'?'uncertain':'barge';
+  const held = imageScanReview(state);
+  assert.equal(held.document,null);
+  assert.equal(held.preview,null);
+  assert.deepEqual(held.supportedFaceIds,[]);
+});
+
+test('large residuals, stale bindings and missing pitches cannot create a model',()=>{
+  const state = fixture({skew:36}), review = imageScanReview(state);
+  assert.ok(review.failedJoins.some(j=>j.residualMm>400));
+  assert.match(review.reason,/exceeds this image’s preview limit/);
+  assert.equal(review.preview,null);
+  assert.equal(review.document,null);
+  state.attempts[0].scan.geometry.faces[0].pitch = null;
+  const missing = imageScanReview(state);
+  assert.equal(missing.preview,null);
+  assert.deepEqual(missing.supportedFaceIds,['scan-face-2']);
+  const ui = render(state,false);
+  assert.match(ui,/Review scanned pitches/);
+  assert.doesNotMatch(ui,/Review pitch, direction or height evidence|Conditional 3D Preview/);
+  state.scanCalibration.page = 2;
+  assert.equal(imageScanReview(state),null);
+});
+
+test('two disconnected traced roofs have independent local datums and no combined document',()=>{
+  const state = fixture({groups:2}), review = imageScanReview(state);
+  assert.equal(review.groupResults.length,2);
+  assert.equal(review.preview,null);
+  assert.equal(review.document,null);
+  for (const group of review.groupResults) {
+    assert.equal(group.datum,'preview-assumed');
+    assert.equal(group.document,null);
+    assert.equal(Math.min(...group.preview.eaves.map(e=>e.heightMm)),0);
+    assert.deepEqual(group.preview.document.faces.map(f=>f.id),group.faceIds);
+    assert.equal(group.failedJoins.length,1);
+  }
+  assert.equal(buildRoofReview(state).groups.length,2);
+  const first = JSON.stringify(review.groupResults[0]);
+  state.attempts[0].scan.geometry.faces[3].pitch = 32;
+  assert.equal(JSON.stringify(imageScanReview(state).groupResults[0]),first);
+});
+
+test('Standard and Detailed show the same preview warning and preserve measurements, selections and pricing',()=>{
+  const state = fixture();
+  const before = commercialSnapshot(state);
+  const standard = render(state,false), detailed = render(state,true);
+  for (const markup of [standard,detailed]) {
+    assert.match(markup,/Conditional 3D Preview/);
+    assert.match(markup,/does not affect measurements or pricing/);
+    assert.match(markup,/largest remaining gap/);
+  }
+  assert.doesNotMatch(standard,/Failed joins|Gap after fitting|Join checks and assumptions/);
+  assert.match(detailed,/Failed joins/);
+  assert.match(detailed,/Gap after fitting/);
+  const plan = render(state,false,'plan'), expanded = render(state,true,'plan');
+  assert.match(plan,/Use downpipe rule on this job/);
+  assert.doesNotMatch(plan,/All face and edge measurements|Drawing notes/);
+  assert.match(expanded,/All face and edge measurements/);
+  assert.match(expanded,/Drawing notes/);
+  assert.equal(commercialSnapshot(state),before);
+});
+
+test('Detailed lists native mismatches without switching to an image preview',()=>{
+  const {ownerCalibration} = require('../../app/lib/intelligence/owner-pilot/agent-calibration.ts');
+  const rectangle = (a,b) => [[a,0],[b,0],[b,100],[a,100]];
+  const document = {
+    schemaVersion:1,sourceHash:hash,page:1,width:500,height:300,paths:[],candidateCount:0,omitted:{},
+    engine:'Offline PDF topology',truncated:false,
+    roofProposal:{
+      reviewRequired:true,outline:rectangle(0,100),outlineRefs:['outline-a','outline-b'],
+      lines:[{a:[50,0],b:[50,100],refs:['ridge'],connected:true,preferred:true}],
+      faces:[rectangle(0,50),rectangle(50,100)],
+      fallEvidence:[180,0.1].map((downhill,face)=>({
+        face,pitch:25,downhill,shaftRef:'shaft-'+face,headRef:'head-'+face,labelPoint:[25+50*face,50],
+      })),
+    },
+  };
+  const state = {
+    ...initialState('Native gap','Roof covering'),source:{name:'roof.pdf',hash,bytes:1},pdfNativePage:1,
+    pdfEvidence:{document,agentCalibration:ownerCalibration(document,{
+      sourceHash:hash,page:1,method:'owner-scale',denominator:100,confirmed:true,
+    })},
+  };
+  const view = buildRoofReview(state);
+  const edge = view.edges.find(e=>e.faces.length===2);
+  assert.equal(edge.physical,null);
+  assert.ok(edge.joinGapMm>0);
+  assert.ok(view.groups.every(g=>!g.preview));
+  const standard = render(state,false), detailed = render(state,true);
+  assert.match(standard,/physical quantities remain held/);
+  assert.doesNotMatch(standard,/Native join gaps/);
+  assert.match(detailed,/Native join gaps/);
+  assert.doesNotMatch(detailed,/Conditional 3D Preview/);
+});
+
+test('retained revision 38 six-face image remains held with a separately fitted, unpriced preview',
+  {skip:!process.env.QC_RETAINED_ROOF_REPLAY},()=>{
+    const {revision,state} = JSON.parse(readFileSync(process.env.QC_RETAINED_ROOF_REPLAY,'utf8'));
+    assert.equal(revision,38);
+    const before = JSON.stringify(state);
+    const review = imageScanReview(state);
+    assert.equal(review.supportedFaceIds.length,6);
+    assert.equal(review.preview.document.faces.length,6);
+    assert.equal(review.failedJoins.length,6);
+    assert.ok(review.failedJoins.every(j=>j.edgeId.startsWith('scan-edge-') && j.maxGapMm>0));
+    assert.deepEqual(review.preview.eaves.map(e=>e.basis),['ridge','exterior','ridge','gutter','gutter','gutter']);
+    assert.ok(review.preview.maxGapMm>0 && review.preview.maxGapMm<=review.preview.toleranceMm);
+    assert.ok(Math.max(...review.failedJoins.map(j=>j.maxGapMm))>review.preview.toleranceMm);
+    assertIsolated(state);
+    assert.match(render(state,true),/Failed joins/);
+    assert.equal(JSON.stringify(state),before);
+  });

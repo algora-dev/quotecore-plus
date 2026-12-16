@@ -1,4 +1,5 @@
 'use client';
+import { UnassignedMeasurements, type IntelligenceSource } from '@/app/components/intelligence/UnassignedMeasurements';
 import { QuoteJourneyContext } from '@/app/components/quote-entry/QuoteJourneyContext';
 import { useState, useRef, useEffect, useId, type ReactNode, Fragment } from 'react';
 import Link from 'next/link';
@@ -64,6 +65,7 @@ interface Props {
   initialRoofAreas: QuoteRoofAreaRow[];
   initialRoofAreaEntries: Record<string, QuoteRoofAreaEntryRow[]>;
   initialComponents: QuoteComponentRow[];
+  intelligenceSource?: IntelligenceSource | null;
   componentReplacementEnabled?: boolean;
   initialEntries: Record<string, QuoteComponentEntryRow[]>;
   initialSharedMeasurements?: QuoteSharedMeasurementRow[];
@@ -93,6 +95,7 @@ export function QuoteBuilder({
   initialRoofAreas,
   initialRoofAreaEntries,
   initialComponents,
+  intelligenceSource,
   componentReplacementEnabled = false,
   initialEntries,
   initialSharedMeasurements,
@@ -211,6 +214,7 @@ export function QuoteBuilder({
 
   const mainComps = components.filter(c => c.component_type === 'main');
   const extraComps = components.filter(c => c.component_type === 'extra');
+  const wholeJobComps = mainComps.filter(c => !c.quote_roof_area_id);
   console.log('[QuoteBuilder] Filtered - mainComps:', mainComps.length, 'extraComps:', extraComps.length);
   const totalRoofSqm = roofAreas.reduce((sum, a) => sum + (a.computed_sqm ?? 0), 0);
   
@@ -693,6 +697,26 @@ export function QuoteBuilder({
 
   return (
     <>
+    {intelligenceSource && (
+      <UnassignedMeasurements
+        key={quote.id}
+        {...intelligenceSource}
+        quoteId={quote.id}
+        builder={{
+          library: localLibrary,
+          currency: effectiveCurrency,
+          disabled: reviewCompleting || quote.status !== 'draft',
+          onComponentAttached(component, rows) {
+            // The builder owns these arrays. Merge the saved native result once,
+            // including after a retry, so computeQuoteTotals sees it immediately.
+            setComponents(previous => previous.some(c => c.id === component.id)
+              ? previous.map(c => c.id === component.id ? component : c)
+              : [...previous, component]);
+            setEntries(previous => ({ ...previous, [component.id]: rows }));
+          },
+        }}
+      />
+    )}
     <section data-qc-ui="v2" data-qc-page="quote-builder" data-qc-phase={phase} data-qc-workspace-mode={workspaceMode} className="qb-workspace">
       <header className="qb-header">
         <div className="min-w-0">
@@ -941,10 +965,10 @@ export function QuoteBuilder({
               rather than under an area. We show ALL components here regardless
               of type. This applies to both generic trades and roofing quotes
               where the user skipped area creation and went straight to components. */}
-          {roofAreas.length === 0 && (
+          {(roofAreas.length === 0 || wholeJobComps.length > 0) && (
             <div className="qc-surface qb-stack">
-              <h3 className="qb-group-title">Components</h3>
-              {components.filter(c => !c.quote_roof_area_id).map((comp, idx) => (
+              <h3 className="qb-group-title">{roofAreas.length ? 'Whole job' : 'Components'}</h3>
+              {(roofAreas.length ? wholeJobComps : components.filter(c => !c.quote_roof_area_id)).map((comp, idx) => (
                 <ExpandableComponent
                   key={comp.id}
                   comp={comp}
@@ -1152,14 +1176,8 @@ export function QuoteBuilder({
             );
           })}
 
-          {/* H-04 (Gerald round-5): no-area main components were invisible
-              in Review because they aren't under a roof area or in extraComps
-              (which filters by component_type='extra'). Applies to ALL trades
-              (2026-07-12): roofing quotes can also skip area creation. */}
-          {roofAreas.length === 0 && (() => {
-            const noAreaComps = components.filter(c => !c.quote_roof_area_id);
-            if (noAreaComps.length === 0) return null;
-            return (
+          {/* Whole-job items can coexist with area lines. Extras have their own table. */}
+          {wholeJobComps.length > 0 && (
              <div className="qc-surface qb-review-card">
                <h3 className="qb-group-title">Quote items</h3>
                 <ScrollIndicator className="qb-review-scroll" ariaLabel="Quote quantities and costs">
@@ -1175,7 +1193,7 @@ export function QuoteBuilder({
                    </tr>
                  </thead>
                  <tbody role="rowgroup">
-                   {noAreaComps.map(c => (
+                   {wholeJobComps.map(c => (
                      <tr role="row" key={c.id} className="border-b border-slate-100">
                        <td role="cell" className="py-1.5 whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Component</span><span className="qb-review-cell-value">{c.name}{canReplace&&c.component_library_id&&<QcButton size="sm" variant="ghost" onClick={()=>setReplacementFor(c.id)} disabled={reviewCompleting}>Change</QcButton>}</span></td>
                        <td role="cell" className="py-1.5 text-right whitespace-nowrap"><span className="qb-review-cell-label" aria-hidden="true">Entries</span><span className="qb-review-cell-value">{(entries[c.id] ?? []).length}</span></td>
@@ -1189,8 +1207,7 @@ export function QuoteBuilder({
                </table>
                 </ScrollIndicator>
              </div>
-            );
-          })()}
+          )}
 
           {extraComps.length > 0 && (
            <div className="qc-surface qb-review-card">
