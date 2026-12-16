@@ -135,3 +135,33 @@ test('takes pitch readings from the drawing, without supplying pitches to native
  assert.equal(area.plan,200);
  assert.ok(Math.abs(area.surface!-(100/Math.cos(38.6*Math.PI/180)+100/Math.cos(29*Math.PI/180)))<1e-6);
 });
+
+test('groups close elevation estimates without chaining and keeps exact printed pitches', async () => {
+ const {suggestedRoofPitches} = await import('../../app/lib/intelligence/owner-pilot/drawing-pitch-evidence');
+ const reading = (degrees:number,faceNumber:number,kind:'printed'|'elevation'='elevation') =>
+  ({view:'Drawing evidence',a:{x:10,y:20},b:{x:50,y:45},degrees,kind,faceMatches:[{faceNumber,reason:'Linked to the plan.'}]});
+ const source=[reading(39.1,1),reading(38.9,3),reading(39.1,4),reading(28.7,5),reading(29.3,6)];
+ assert.deepEqual(suggestedRoofPitches(source,6).map(f=>f.degrees),[39,undefined,39,39,29,29]);
+ assert.deepEqual(suggestedRoofPitches([reading(24,1),reading(26,2),reading(28,3),reading(26,4,'printed')],4)
+  .map(f=>f.degrees),[25,25,28,26]);
+ assert.deepEqual(suggestedRoofPitches([reading(31.1,1),reading(33.1,2)],2).map(f=>f.degrees),[32,32]);
+ assert.deepEqual(suggestedRoofPitches([reading(26.7,1),reading(28.7,2),reading(29.3,3)],3).map(f=>f.degrees),[26.7,29,29]);
+ const conflictingPrinted=suggestedRoofPitches([reading(29,1,'printed'),reading(30,1,'printed')],1);
+ assert.equal(conflictingPrinted[0].conflicts,true);
+});
+
+test('retains an inferred section match as a draft and prefers direct evidence when available', async () => {
+ const {readDrawingPitchObservations,suggestedRoofPitches} = await import('../../app/lib/intelligence/owner-pilot/drawing-pitch-evidence');
+ const context={...ctx.plan,width:2384,height:1684};
+ const inferred={view:'Elevation on A',kind:'elevation',a:{x:468.26,y:172.96},b:{x:586.94,y:110.8},printedDegrees:null,
+  faceMatches:[{faceNumber:2,inferred:true,reason:'The section supports a ridge above the two diagonal junctions.'}]};
+ const direct={...inferred,view:'Direct elevation',b:{x:586.94,y:82},
+  faceMatches:[{faceNumber:2,inferred:false,reason:'Elevation shows this face directly.'}]};
+ const readings=readDrawingPitchObservations([inferred,direct],context,3);
+ const [assumption]=readings;
+ assert.equal(assumption.degrees,27.6);
+ assert.equal(suggestedRoofPitches([assumption],3)[1].match?.inferred,true);
+ assert.equal(suggestedRoofPitches(readings,3)[1].preferred?.view,'Direct elevation');
+ assert.equal(suggestedRoofPitches([assumption],3)[0].degrees,undefined);
+ assert.deepEqual(readDrawingPitchObservations([{...inferred,faceMatches:[{faceNumber:2,inferred:'unknown',reason:'Invalid flag.'}]}],context,3)[0].faceMatches,undefined);
+});

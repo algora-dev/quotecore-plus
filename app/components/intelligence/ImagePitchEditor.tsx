@@ -6,7 +6,7 @@ import type {Plan, Point, State} from '@/app/lib/intelligence/owner-pilot/core';
 import {currentPageScan} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
 import {applyImagePitchCorrection} from '@/app/lib/intelligence/owner-pilot/image-corrections';
 import {imageRoofReview} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
-import {readDrawingPitchObservations, suggestedDrawingPitch, type DrawingPitchObservation} from '@/app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
+import {readDrawingPitchObservations, suggestedRoofPitches, type DrawingPitchObservation} from '@/app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
 import {DrawingEvidenceDetail} from './DrawingEvidenceDetail';
 import {useRetainedDrawingImage} from './native-plan-preview';
 import {useRoofSvgViewport} from './useRoofSvgViewport';
@@ -40,9 +40,9 @@ function PitchFields({state, busy, open, save}: Props) {
   const readings = [...(scan.drawingPitches ?? []), ...manual];
   const {preview, retry} = useRetainedDrawingImage(open, plan);
   const background = typeof preview === 'object' ? preview.url : '';
-  const suggestions = scan.geometry.faces.map((_, index) => suggestedDrawingPitch(background ? readings : [], index + 1));
+  const suggestions = suggestedRoofPitches(background ? readings : [], scan.geometry.faces.length);
   const values = effective.geometry.faces.map((face, index) => {
-    const initial = face.pitch ?? (state.imagePitchCorrection ? undefined : suggestions[index].preferred?.degrees);
+    const initial = face.pitch ?? (state.imagePitchCorrection ? undefined : suggestions[index].degrees);
     return edits[index] ?? (initial === undefined ? '' : String(initial));
   });
   const mapPitches: FaceMapPitch[] = values.map((value, index) => {
@@ -52,19 +52,28 @@ function PitchFields({state, busy, open, save}: Props) {
     }
     return {degrees, status: effective.geometry.faces[index].pitch === degrees ? 'saved' : 'pending'};
   });
-  const choices = background ? [...new Set(readings.map(item => item.degrees))] : [];
+  const choices = background ? [...new Set([
+    ...suggestions.flatMap(item => item.degrees ?? []),
+    ...readings.filter(item => !item.faceMatches?.length ||
+      item.faceMatches.some(match => suggestions[match.faceNumber - 1]?.conflicts)).map(item => item.degrees),
+  ])].sort((a, b) => a - b) : [];
   const valid = values.every(value => value.trim() ? Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 75 : !confirmAll);
   const faces = values.flatMap((value, index) => value.trim() && (confirmAll || Number(value) !== scan.geometry.faces[index].pitch)
     ? [{faceId:`scan-face-${index + 1}`,pitch:Number(value)}] : []);
-  const cited = background ? faces.flatMap(face => {
+  const references = faces.map(face => {
+    if (!background) return null;
     const faceNumber = Number(face.faceId.slice('scan-face-'.length));
+    const suggestion = suggestions[faceNumber - 1];
     const matching = readings.filter(item => item.degrees === face.pitch);
     const linked = matching.find(item => item.faceMatches?.some(match => match.faceNumber === faceNumber));
-    return linked ?? matching[0] ?? [];
-  }) : [];
-  const citedDegrees = new Set(cited.map(item => item.degrees));
-  const needsReference = faces.some(face => !citedDegrees.has(face.pitch)) || !faces.length;
-  const citations = [...new Set(cited.map(item => `Page ${plan.page}, ${item.view}: ${item.kind === 'elevation' ? 'approx. ' : ''}${item.degrees}° (image endpoints ${Math.round(item.a.x)},${Math.round(item.a.y)} to ${Math.round(item.b.x)},${Math.round(item.b.y)})`))];
+    const item = (suggestion?.degrees === face.pitch ? suggestion.preferred : undefined) ?? linked ?? matching[0];
+    if (!item) return null;
+    const match = item.faceMatches?.find(match => match.faceNumber === faceNumber);
+    const source = `Page ${plan.page}, ${item.view}: ${item.kind === 'elevation' ? 'approx. ' : ''}${item.degrees}° (image endpoints ${Math.round(item.a.x)},${Math.round(item.a.y)} to ${Math.round(item.b.x)},${Math.round(item.b.y)})`;
+    return match?.inferred ? `${source} · Face ${faceNumber} inferred: ${match.reason}` : source;
+  });
+  const needsReference = !references.length || references.some(item => item === null);
+  const citations = [...new Set(references.filter(item => item !== null))];
   const reference = [evidence.trim(), ...citations.filter(citation => !evidence.includes(citation))].filter(Boolean).join('; ');
   const change = (index: number, value: string) => setEdits(old => ({...old, [index]: value}));
 
@@ -82,7 +91,7 @@ function PitchFields({state, busy, open, save}: Props) {
         <DrawingEvidenceDetail plan={plan} background={background} a={item.a} b={item.b}
           label={`${item.view} pitch evidence on page ${plan.page}`} box={item.kind === 'printed'}/>
         {!!item.faceMatches?.length && <ul>{item.faceMatches.map(match => <li key={match.faceNumber}>
-          <strong>Face {match.faceNumber}</strong> · {match.reason}
+          <strong>Face {match.faceNumber}{match.inferred ? ' · Inferred' : ''}</strong> · {match.reason}
         </li>)}</ul>}
       </div>)}
     </div>}
@@ -100,7 +109,7 @@ function PitchFields({state, busy, open, save}: Props) {
           onChange={event => change(index, event.target.value)}/>
       </label>
       {suggestions[index].conflicts ? <p className="qc-owner-warning">Drawing readings differ for this face. Check the evidence and choose a pitch.</p> :
-        suggestions[index].preferred && <p>Suggested from {suggestions[index].preferred.view}</p>}
+        suggestions[index].preferred && <p>{suggestions[index].match?.inferred ? 'Inferred from' : 'Suggested from'} {suggestions[index].preferred.view}</p>}
       {!!choices.length && <select className="qc-owner-input" aria-label={`Choose a drawing pitch for face ${index + 1}`}
         disabled={busy} value={choices.some(value => String(value) === values[index]) ? values[index] : ''}
         onChange={event => change(index, event.target.value)}>

@@ -38,10 +38,12 @@ window.render=(mode='provisional')=>{
       geometry.faces[0],
       {name:'Side roof',points:[{x:540,y:70},{x:720,y:70},{x:720,y:280},{x:540,y:280}],pitch:null},
       {name:'Rear roof',points:[{x:720,y:70},{x:870,y:70},{x:870,y:280},{x:720,y:280}],pitch:null},
+      {name:'Unresolved roof',points:[{x:870,y:70},{x:990,y:70},{x:990,y:280},{x:870,y:280}],pitch:null},
     ]};
     saved.drawingPitches = [
       {view:'Front elevation',kind:'elevation',a:{x:71,y:70},b:{x:171,y:177},degrees:47,faceMatches:[{faceNumber:1,reason:'The front gable lines up with the plan ridge.'}]},
       {view:'Side elevation',kind:'elevation',a:{x:550,y:100},b:{x:650,y:154},degrees:28.4,faceMatches:[{faceNumber:2,reason:'The section crosses the side roof.'}]},
+      {view:'Elevation on A',kind:'elevation',a:{x:720,y:100},b:{x:820,y:156},degrees:29.3,faceMatches:[{faceNumber:3,inferred:true,reason:'The valleys align with the assumed ridge.'}]},
     ];
   }
   const state={...initialState('Synthetic job','Roof covering'),source,plan,
@@ -205,25 +207,29 @@ async function main() {
     await wait(pitchChoice);
     const map = query('svg[aria-label="Top-down roof plan by pitch"]');
     const legend = query('[aria-label="Pitch legend"]');
-    assert.deepEqual([...legend.querySelectorAll('li')].map(item => item.textContent.trim()),['28.4°','47°','Needs checking']);
-    assert.deepEqual([...map.querySelectorAll('text')].map(item => item.textContent.trim()),['1 · 47°','2 · 28.4°','3 · ?']);
-    assert.deepEqual([...map.querySelectorAll('polygon')].map(item => item.dataset.pitchStatus),['pending','pending','needs-checking']);
+    assert.deepEqual([...legend.querySelectorAll('li')].map(item => item.textContent.trim()),['29°','47°','Needs checking']);
+    assert.deepEqual([...map.querySelectorAll('text')].map(item => item.textContent.trim()),['1 · 47°','2 · 29°','3 · 29°','4 · ?']);
+    assert.deepEqual([...map.querySelectorAll('polygon')].map(item => item.dataset.pitchStatus),['pending','pending','pending','needs-checking']);
     assert.equal(new Set([...map.querySelectorAll('polygon')].map(item => item.getAttribute('fill'))).size,3);
     assert.match(map.closest('figure').textContent,/pending confirmation/);
+    assert.match(document.body.textContent,/Inferred from Elevation on A/);
     assert.ok(query('svg[aria-label="Front elevation pitch evidence on page 3"]'));
     assert.equal(pitchChoice().value,'47');
     assert.match(document.body.textContent,/front gable lines up with the plan ridge/);
     assert.equal(window.calls.length,3);
     const sideChoice = query('select[aria-label="Choose a drawing pitch for face 2"]');
+    const inferredChoice = query('select[aria-label="Choose a drawing pitch for face 3"]');
+    inferredChoice.value = '';
+    inferredChoice.dispatchEvent(new window.Event('change',{bubbles:true}));
     sideChoice.value = '';
     sideChoice.dispatchEvent(new window.Event('change',{bubbles:true}));
     pitchChoice().value = '';
     pitchChoice().dispatchEvent(new window.Event('change',{bubbles:true}));
     await wait(() => button(/^Confirm pitches/).disabled);
-    assert.deepEqual([...map.querySelectorAll('polygon')].map(item => item.dataset.pitchStatus),['needs-checking','needs-checking','needs-checking']);
+    assert.deepEqual([...map.querySelectorAll('polygon')].map(item => item.dataset.pitchStatus),['needs-checking','needs-checking','needs-checking','needs-checking']);
     assert.equal(window.calls.length,3);
-    pitchChoice().value = '47';
-    pitchChoice().dispatchEvent(new window.Event('change',{bubbles:true}));
+    inferredChoice.value = '29';
+    inferredChoice.dispatchEvent(new window.Event('change',{bubbles:true}));
     await wait(() => button(/^Confirm pitches/)?.disabled === false);
     button(/^Confirm pitches/).click();
     await wait(() => window.calls.length === 4);
@@ -231,8 +237,8 @@ async function main() {
     assert.equal(pitchCall.action,'agent-image-pitches');
     const {evidence,faces,...pitchBinding} = pitchCall.fields.correction;
     assert.deepEqual(pitchBinding,{...binding,confirmed:true});
-    assert.deepEqual(faces,[{faceId:'scan-face-1',pitch:47}]);
-    assert.match(evidence,/Page 3, Front elevation: approx. 47°/);
+    assert.deepEqual(faces,[{faceId:'scan-face-3',pitch:29}]);
+    assert.match(evidence,/Page 3, Elevation on A: approx. 29\.3°.*Face 3 inferred: The valleys align with the assumed ridge\./);
     window.unmount();
     assert.deepEqual(errors,[]);
     console.log('PASS: rendered workbench, retained PNG, source-bound scale marks, zoom, original-page comparison, review states, command consent, preview recovery, scoped pitch confirmation and cleanup.');
