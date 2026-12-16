@@ -58,7 +58,7 @@ function PitchFields({state, busy, open, save}: Props) {
     ...readings.filter(item => !item.faceMatches?.length ||
       item.faceMatches.some(match => suggestions[match.faceNumber - 1]?.conflicts)).map(item => item.degrees),
   ])].sort((a, b) => a - b) : [];
-  const valid = values.every(value => value.trim() ? Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 75 : !confirmAll);
+  const valid = values.every(value => !value.trim() || (Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 75));
   const faces = values.flatMap((value, index) => value.trim() && (confirmAll || Number(value) !== scan.geometry.faces[index].pitch)
     ? [{faceId:`scan-face-${index + 1}`,pitch:Number(value)}] : []);
   const references = faces.map(face => {
@@ -143,7 +143,7 @@ function PitchFields({state, busy, open, save}: Props) {
         {choices.map(value => <option key={value} value={value}>{value}°</option>)}
       </select>}
     </div>)}</div>
-    {!valid && <p role="alert" className="qc-owner-warning">{confirmAll ? 'Enter a pitch from 0 to 75 degrees for every face.' : 'Enter a pitch from 0 to 75 degrees or leave the face unresolved.'}</p>}
+    {!valid && <p role="alert" className="qc-owner-warning">Enter a pitch from 0 to 75 degrees or leave the face unresolved.</p>}
     {state.imagePitchCorrection && <details><summary>Saved pitch reference</summary><p>{state.imagePitchCorrection.evidence}</p></details>}
     {needsReference && <label>Pitch reference
       <input className="qc-owner-input" maxLength={1000} disabled={busy} value={evidence}

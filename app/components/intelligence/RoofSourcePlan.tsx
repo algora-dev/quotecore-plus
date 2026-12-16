@@ -11,7 +11,7 @@ export type PerimeterLayerFilter='all'|'fascia'|'spouting'|'corners';
 
 const edgeColor=(e:RoofReviewEdge)=>e.issues.length?'#be185d':e.kind==='ridge'?'#dc2626':e.kind==='valley'?'#9333ea':e.kind==='hip'||e.kind==='broken_hip'?'#b45309':e.kind==='eave-candidate'||e.kind==='gutter'?'#15803d':e.kind==='rake-candidate'||e.kind==='barge'?'#2563eb':'#475569';
 
-export function RoofSourcePlan({view:v,originalOnly,background,hidden,selectedFaces,selectedEdgeId,selectedPointId,perimeter,layerFilter='all',showMarkers=true,showMeasurements,showOther,componentFilter,select,selectPoint}:{view:RoofReviewView;originalOnly:boolean;background:string;hidden:string[];selectedFaces:string[];selectedEdgeId?:string;selectedPointId?:string;perimeter?:PerimeterSummary;layerFilter?:PerimeterLayerFilter;showMarkers?:boolean;showMeasurements:boolean;showOther:boolean;componentFilter:string;select:(kind:'face'|'edge',id:string)=>void;selectPoint?:(point:PerimeterPointFeature)=>void}){
+export function RoofSourcePlan({view:v,originalOnly,background,hidden,selectedFaces,selectedEdgeId,selectedPointId,perimeter,layerFilter='all',showMarkers=true,showMeasurements,pitchLabels,showOther,componentFilter,select,selectPoint}:{view:RoofReviewView;originalOnly:boolean;background:string;hidden:string[];selectedFaces:string[];selectedEdgeId?:string;selectedPointId?:string;perimeter?:PerimeterSummary;layerFilter?:PerimeterLayerFilter;showMarkers?:boolean;showMeasurements:boolean;pitchLabels?:Record<string,string>;showOther:boolean;componentFilter:string;select:(kind:'face'|'edge',id:string)=>void;selectPoint?:(point:PerimeterPointFeature)=>void}){
  const helpId=useId(),original=v.original,size=original.kind==='pdf'?{width:original.document.width,height:original.document.height}:original.kind==='image'?original:null;
  const points=v.faces.flatMap(f=>f.ring),base:RoofViewport=(()=>{
   if(originalOnly&&size)return {x:0,y:original.kind==='image'?0:-size.height,width:size.width,height:size.height};
@@ -33,7 +33,7 @@ export function RoofSourcePlan({view:v,originalOnly,background,hidden,selectedFa
   return true;
  });
 
- const candidates:RoofLabelCandidate[]=faces.map(f=>({id:`face:${f.id}`,text:f.label,anchor:viewport.toScreen(f.labelPoint[0],-f.labelPoint[1]),selected:selectedFaces.includes(f.id),priority:30}));
+ const candidates:RoofLabelCandidate[]=faces.map(f=>({id:`face:${f.id}`,text:pitchLabels?.[f.id]?`${f.label} · ${pitchLabels[f.id]}`:f.label,anchor:viewport.toScreen(f.labelPoint[0],-f.labelPoint[1]),selected:selectedFaces.includes(f.id),priority:30}));
  if(showMeasurements)candidates.push(...edges.map(e=>({id:`edge:${e.id}`,text:roofMeasurementLabel(e.physical,e.projected),anchor:viewport.toScreen((e.a[0]+e.b[0])/2,-(e.a[1]+e.b[1])/2),selected:selectedEdgeId===e.id||pointIncidentEdges.has(e.id),priority:10})));
  const layout=layoutRoofLabels(candidates,viewport.size.width,viewport.size.height);
  const description=(key:string)=>{if(key.startsWith('face:'))return `Select ${v.faces.find(f=>f.id===key.slice(5))?.label??key.slice(5)} label on plan`;const e=v.edges.find(x=>x.id===key.slice(5));return e?`${e.label}: ${roofEdgeCategory(e.kind)}, ${roofMeasurementLabel(e.physical,e.projected)}${e.physical===null?'; projected only, physical held':'; original physical length, excluding waste'}`:key;};
