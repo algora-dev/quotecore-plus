@@ -5,11 +5,13 @@ import { assertDemoTakeoffQuote } from '@/app/lib/demo/takeoff.server';
 import { DemoError } from '@/app/lib/demo/errors';
 import { demoTakeoffSaved } from '@/app/lib/demo/product-events';
 
+import type {SupabaseClient} from '@supabase/supabase-js';
 import { createSupabaseServerClient } from '@/app/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
 import { applyPitchAndWaste, rafterPitchFactor } from '@/app/lib/pricing/engine';
 import { calculateQuantityBySpacing, calculateRequiredAreaUnits } from '@/app/lib/pricing/quantityCalculations';
 import { convertLinearToMetric, convertAreaFt2ToMetric } from '@/app/lib/measurements/conversions';
+import {intelligenceMark,REVIEW_EDGE_GROUP,type IntelligenceMark} from '@/app/lib/takeoff/intelligenceCanvas';
 import { isCornerValueBasis } from '@/app/lib/takeoff/cornerCount';
 import {isReservedPilotQuote,PILOT_TAKEOFF_HOLD} from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
 import { recalcAllQuoteComponents } from '../../actions';
@@ -37,7 +39,7 @@ interface TakeoffMeasurement {
    *  participate in calibration recomputation (no longer display-only).
    *  Corner-derived point entries (2026-09-30) carry value_basis
    *  'corner_all' | 'corner_external' | 'corner_internal' + corner_count. */
-  entryInputs?: OffcutEntryProvenance & {
+  entryInputs?: OffcutEntryProvenance & Partial<IntelligenceMark> & {
     height_m?: number | null;
     depth_m?: number | null;
     value_basis?: 'pitched' | 'plan' | 'offcuts' | 'corner_all' | 'corner_external' | 'corner_internal';
@@ -110,6 +112,16 @@ export async function saveTakeoffMeasurements(
   if (quoteError || !quote) {
     return { success: false, error: 'Quote not found' };
   }
+
+  const pageScope = currentPageId ? await (supabase as unknown as SupabaseClient).from('takeoff_pages').select('intelligence_import')
+    .eq('quote_id',quoteId).eq('id',currentPageId).maybeSingle() : null;
+  if(pageScope?.error && !/intelligence_import/.test(pageScope.error.message))
+    return {success:false,error:'The current Takeoff page could not be verified.'};
+  const imported = !!pageScope?.data?.intelligence_import;
+  if(imported && sessionVersion==null) return {success:false,error:'STALE_TAKEOFF_VERSION: Reload this Takeoff before saving.'};
+  measurements=measurements.flatMap(m=>m.componentId===REVIEW_EDGE_GROUP
+    ? imported&&intelligenceMark(m.entryInputs)&&['line','point'].includes(m.type)?[{...m,componentId:null}]:[]
+    : [m]);
 
   // ---------------------------------------------------------------------
   // CRITICAL: Imperial calibration -> metric storage conversion.
@@ -510,7 +522,10 @@ export async function saveTakeoffMeasurements(
     canvas_points: m.points ?? null,
     is_visible: m.visible,
     // v8: user-entered height/depth passthrough (display only).
-    entry_inputs: m.entryInputs ?? null,
+    entry_inputs: m.type==='area' && !m.componentId && intelligenceMark(m.entryInputs)
+      ? {...m.entryInputs,intelligence_label:m.name??intelligenceMark(m.entryInputs)!.intelligence_label,
+        ...(!intelligenceMark(m.entryInputs)!.intelligence_pitch_pending ? {intelligence_pitch:m.pitch} : {})}
+      : m.entryInputs ?? null,
     // Phase 7: page_id passed through when the caller supplies it (multi-page
     // takeoff). Omitted for single-page callers - RPC writes NULL.
     ...(m.pageId ? { page_id: m.pageId } : {}),
@@ -531,7 +546,7 @@ export async function saveTakeoffMeasurements(
     calibrationMetadata != null &&
     calibrations != null;
   let calibrationBlock: Record<string, unknown> | null = null;
-  if (useAtomicCalibrationRpc && currentPageId) {
+  if ((useAtomicCalibrationRpc || imported && calibrations!=null) && currentPageId) {
     const { getCalibrationImageRevision } = await import('@/app/lib/takeoff/calibrationImageRevision');
     const imageRevision = await getCalibrationImageRevision(currentPageId);
     calibrationBlock = {
@@ -597,7 +612,7 @@ export async function saveTakeoffMeasurements(
     p_quote_id: quoteId,
     p_payload: payload,
   } as unknown as { p_quote_id: string; p_payload: never };
-  let rpcName = calibrationBlock ? 'save_takeoff_atomic_v2' : 'save_takeoff_atomic';
+  let rpcName = imported ? 'qc_save_intelligence_takeoff' : calibrationBlock ? 'save_takeoff_atomic_v2' : 'save_takeoff_atomic';
   const rpcFn = rpcName as 'save_takeoff_atomic';
   let { error: rpcError } = await supabase.rpc(rpcFn, rpcArgs);
 
@@ -781,6 +796,7 @@ export interface TakeoffHydrationPage {
   imageRevision: string | null;
   /** AI Takeoff: stored scan result for "Reset AI Entries". */
   aiScanResult: unknown | null;
+  intelligenceImported?: boolean;
 }
 
 export interface TakeoffHydrationMeasurement {
@@ -803,7 +819,7 @@ export interface TakeoffHydrationMeasurement {
    *  and the durable source_geometry_id provenance link (preferred by
    *  calibration recompute over heuristic matching). Corner-derived point
    *  entries (2026-09-30) hydrate their corner basis + count snapshot. */
-  entryInputs: OffcutEntryProvenance & {
+  entryInputs: OffcutEntryProvenance & Partial<IntelligenceMark> & {
     height_m?: number | null;
     depth_m?: number | null;
     value_basis?: 'pitched' | 'plan' | 'offcuts' | 'corner_all' | 'corner_external' | 'corner_internal';
@@ -874,6 +890,9 @@ export async function loadTakeoffHydrationData(
     pages = pagesLegacy.error ? null : ((pagesLegacy.data ?? null) as unknown as HydratedPageRow[] | null);
   }
 
+  const imports = pages?.length ? await (supabase as unknown as SupabaseClient).from('takeoff_pages').select('id,intelligence_import')
+    .eq('quote_id',quoteId).not('intelligence_import','is',null) : null;
+  const importedIds = new Set(imports?.data?.map(row=>row.id));
   const hydratedPages: TakeoffHydrationPage[] = await Promise.all(
     (pages ?? []).map(async (p) => {
       let imageUrl: string | null = null;
@@ -896,6 +915,7 @@ export async function loadTakeoffHydrationData(
         calibrationMetadata: p.calibration_metadata ?? null,
         imageRevision: p.image_revision ?? null,
         aiScanResult: p.ai_scan_result ?? null,
+        intelligenceImported: importedIds.has(p.id),
       };
     }),
   );

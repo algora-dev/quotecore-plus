@@ -33,6 +33,8 @@ import { drawModeForMeasurementType, groupsFromEntries, polygonAreaCanvas, type 
 import type { RecomputeMeasurementRecord } from '@/app/lib/takeoff/calibrationRecompute';
 import { usePdfPagePicker } from '@/app/components/PdfPagePicker';
 import { PitchInput } from '@/app/components/PitchInput';
+import {hydratedComponentId,intelligenceMark,REVIEW_EDGE_GROUP,type IntelligenceMark} from '@/app/lib/takeoff/intelligenceCanvas';
+import {IntelligenceMarkEditor} from './IntelligenceMarkEditor';
 import { reconstructCanvas } from '@/app/lib/takeoff/reconstructCanvas';
 import type { TakeoffHydrationData } from './actions';
 import { useTakeoffActions } from '@/app/lib/takeoff/actionsContext';
@@ -144,6 +146,7 @@ interface ComponentColor {
 }
 
 interface RoofArea {
+  intelligence?: IntelligenceMark;
   id: string;
   name: string;
   points: { x: number; y: number }[];
@@ -186,7 +189,7 @@ interface ComponentMeasurement {
    *  time (freestyle L×-H height, volume_3d custom depth). READ-ONLY display
    *  reference - `value` is already the final product. Persisted via
    *  entry_inputs so re-entry doesn't wipe it. */
-  entryInputs?: OffcutEntryProvenance & {
+  entryInputs?: OffcutEntryProvenance & Partial<IntelligenceMark> & {
     height_m?: number | null;
     depth_m?: number | null;
     /** P3 (spec 10.3): attached-entry provenance. value_basis + plan_value
@@ -337,7 +340,7 @@ interface Calibration {
  *  The canvas is rebuilt from this via redrawCanvasFromState(). */
 interface TakeoffSnapshot {
   componentMeasurements: { componentId: string; expanded: boolean; measurements: { id: string; type: ComponentMeasurement['type']; value: number; points?: { x: number; y: number }[]; visible: boolean; fromPageId?: string | null; entryInputs?: ComponentMeasurement['entryInputs'] }[] }[];
-  roofAreas: { id: string; name: string; points: { x: number; y: number }[]; area: number; pitch: number; visible: boolean }[];
+  roofAreas: { id: string; name: string; points: { x: number; y: number }[]; area: number; pitch: number; visible: boolean; intelligence?: IntelligenceMark }[];
   calibrations: Calibration[];
   calibrationPoints: CalibrationPoint[];
   calibrationConfirmed: boolean;
@@ -933,6 +936,7 @@ export function TakeoffWorkstation({
         area: ra.area,
         pitch: ra.pitch,
         visible: ra.visible,
+        intelligence: ra.intelligence,
         // polygon + markers stripped - rebuilt on redraw
       })),
       calibrations: calibrations.map(c => ({ ...c })),
@@ -1018,6 +1022,7 @@ export function TakeoffWorkstation({
         area: ra.area,
         pitch: ra.pitch,
         visible: ra.visible,
+        intelligence: ra.intelligence,
         // Parent/child plans (2026-07-05): the redraw filter needs the page
         // stamp or every page's polygons render on every plan.
         fromPageId: ra.fromPageId,
@@ -1257,7 +1262,7 @@ export function TakeoffWorkstation({
     const byArea = new Map<string, { components: Map<string, ComponentWithMeasurements>; areas: RoofArea[]; pageIds: Set<string> }>();
     
     hydrationData.measurements.forEach(m => {
-      const areaKey = m.quoteRoofAreaId ?? firstAreaId ?? '__no_area__';
+      const areaKey = m.quoteRoofAreaId ?? (intelligenceMark(m.entryInputs) ? '__no_area__' : firstAreaId ?? '__no_area__');
       if (!byArea.has(areaKey)) byArea.set(areaKey, { components: new Map(), areas: [], pageIds: new Set() });
       const ad = byArea.get(areaKey)!;
       
@@ -1274,17 +1279,17 @@ export function TakeoffWorkstation({
             offcutProvenance: { value_basis: 'offcuts' as const, plan_value: m.value, offcut_quantity: m.value, offcut_unit: 'm2' as const, offcut_plan_name: offcutLabel.replace(/^Offcuts · /, ''), offcut_page_id: m.pageId ?? undefined } });
           return;
         }
-        const idx = ad.areas.length;
-        const label = allRoofAreas.find(a => a.id === areaKey)?.label ?? existingRoofAreas[idx]?.label ?? `Area ${idx + 1}`;
+        const idx = ad.areas.length, source = intelligenceMark(m.entryInputs);
+        const label = source?.intelligence_label ?? allRoofAreas.find(a => a.id === areaKey)?.label ?? existingRoofAreas[idx]?.label ?? `Area ${idx + 1}`;
         // Per-entry pitch fix (2026-07-06): use the pitch this polygon was
         // SAVED with (from quote_roof_area_entries via hydration), falling
         // back to the parent area pitch only for legacy rows. Using the
         // parent pitch here caused re-saves to overwrite entry pitches.
-        ad.areas.push({ id: m.id, name: label, points: m.points ?? [], area: m.value, pitch: m.pitch ?? allRoofAreas.find(a => a.id === areaKey)?.pitch ?? existingRoofAreas[idx]?.pitch ?? 0, visible: m.visible, fromPageId: m.pageId ?? null, quoteRoofAreaId: areaKey === '__no_area__' ? null : areaKey });
+        ad.areas.push({ id: m.id, name: label, points: m.points ?? [], area: m.value, pitch: source ? source.intelligence_pitch_pending ? 0 : source.intelligence_pitch ?? m.pitch ?? 0 : m.pitch ?? allRoofAreas.find(a => a.id === areaKey)?.pitch ?? existingRoofAreas[idx]?.pitch ?? 0, intelligence:source, visible: m.visible, fromPageId: m.pageId ?? null, quoteRoofAreaId: areaKey === '__no_area__' ? null : areaKey });
         return;
       }
-      if (m.componentId === null) return;
-      const cid = m.componentId!;
+      const cid = hydratedComponentId(m);
+      if (!cid) return;
       if (!ad.components.has(cid)) ad.components.set(cid, { componentId: cid, measurements: [], expanded: false });
       ad.components.get(cid)!.measurements.push({ id: m.id, type: m.type as ComponentMeasurement['type'], value: m.value, points: m.points ?? undefined, visible: m.visible, fromPageId: m.pageId ?? null, quoteRoofAreaId: areaKey === '__no_area__' ? null : areaKey, entryInputs: m.entryInputs ?? null });
     });
@@ -1296,7 +1301,7 @@ export function TakeoffWorkstation({
           componentId: comp.componentId, expanded: false,
           measurements: comp.measurements.map(m => ({ id: m.id, type: m.type, value: m.value, points: m.points, visible: m.visible, fromPageId: m.fromPageId, quoteRoofAreaId: m.quoteRoofAreaId, entryInputs: m.entryInputs ?? null })),
         })),
-        roofAreas: ad.areas.map(ra => ({ id: ra.id, name: ra.name, points: ra.points, area: ra.area, pitch: ra.pitch, visible: ra.visible, fromPageId: ra.fromPageId, quoteRoofAreaId: ra.quoteRoofAreaId })),
+        roofAreas: ad.areas.map(ra => ({ id: ra.id, name: ra.name, points: ra.points, area: ra.area, pitch: ra.pitch, visible: ra.visible, intelligence:ra.intelligence, fromPageId: ra.fromPageId, quoteRoofAreaId: ra.quoteRoofAreaId })),
         pageIds: ad.pageIds,
       });
     });
@@ -1545,7 +1550,7 @@ export function TakeoffWorkstation({
         })),
         roofAreas: roofAreas.map(ra => ({
           id: ra.id, name: ra.name, points: ra.points, area: ra.area,
-          pitch: ra.pitch, visible: ra.visible, fromPageId: ra.fromPageId ?? outgoingPageId,
+          pitch: ra.pitch, visible: ra.visible, intelligence:ra.intelligence, fromPageId: ra.fromPageId ?? outgoingPageId,
           quoteRoofAreaId: ra.quoteRoofAreaId ?? activeAreaId,
         })),
         calibrations: calibrations.map(cal => ({ ...cal })),
@@ -1565,7 +1570,7 @@ export function TakeoffWorkstation({
           points?: { x: number; y: number }[]; visible: boolean;
           pitch?: number; name?: string; pageId?: string | null;
           quoteRoofAreaId?: string | null;
-          entryInputs?: { height_m?: number | null; depth_m?: number | null } | null;
+          entryInputs?: ComponentMeasurement['entryInputs'];
         }> = [];
 
         componentMeasurements.forEach(comp => {
@@ -1590,7 +1595,7 @@ export function TakeoffWorkstation({
           allMeasurements.push({
             componentId: null, type: 'area' as const, value: area.area,
             pitch: area.pitch, name: area.name, points: area.points,
-            visible: area.visible, pageId: currentPageDbId,
+            visible: area.visible, entryInputs:area.intelligence ?? null, pageId: currentPageDbId,
             quoteRoofAreaId: area.quoteRoofAreaId ?? activeAreaId,
           });
         });
@@ -1748,7 +1753,7 @@ export function TakeoffWorkstation({
           points?: { x: number; y: number }[]; visible: boolean;
           pitch?: number; name?: string; pageId?: string | null;
           quoteRoofAreaId?: string | null;
-          entryInputs?: { height_m?: number | null; depth_m?: number | null } | null;
+          entryInputs?: ComponentMeasurement['entryInputs'];
         }> = [];
 
         componentMeasurements.forEach(comp => {
@@ -1769,7 +1774,7 @@ export function TakeoffWorkstation({
           allMeasurements.push({
             componentId: null, type: 'area' as const, value: area.area,
             pitch: area.pitch, name: area.name, points: area.points,
-            visible: area.visible, pageId: currentPid,
+            visible: area.visible, entryInputs:area.intelligence ?? null, pageId: currentPid,
             quoteRoofAreaId: area.quoteRoofAreaId ?? activeAreaId,
           });
         });
@@ -2153,7 +2158,7 @@ export function TakeoffWorkstation({
                   })),
                   roofAreas: outgoingRoofAreas.map(ra => ({
                     id: ra.id, name: ra.name, points: ra.points, area: ra.area,
-                    pitch: ra.pitch, visible: ra.visible, fromPageId: ra.fromPageId,
+                    pitch: ra.pitch, visible: ra.visible, intelligence:ra.intelligence, fromPageId: ra.fromPageId,
                     quoteRoofAreaId: ra.quoteRoofAreaId ?? outgoingAreaId,
                   })),
                   calibrations: outgoingCalibrations.map(cal => ({ ...cal })),
@@ -2171,7 +2176,7 @@ export function TakeoffWorkstation({
                     points?: { x: number; y: number }[]; visible: boolean;
                     pitch?: number; name?: string; pageId?: string | null;
                     quoteRoofAreaId?: string | null;
-                    entryInputs?: { height_m?: number | null; depth_m?: number | null } | null;
+                    entryInputs?: ComponentMeasurement['entryInputs'];
                   }> = [];
                   outgoingComponentMeasurements.forEach(comp => {
                     comp.measurements.forEach(m => {
@@ -2189,7 +2194,7 @@ export function TakeoffWorkstation({
                     outgoingMeasurements.push({
                       componentId: null, type: 'area' as const, value: area.area,
                       pitch: area.pitch, name: area.name, points: area.points,
-                      visible: area.visible, pageId: currentPageDbId,
+                      visible: area.visible, entryInputs:area.intelligence ?? null, pageId: currentPageDbId,
                       quoteRoofAreaId: area.quoteRoofAreaId ?? (area.id.startsWith('area-') ? outgoingAreaId : area.id),
                     });
                   });
@@ -2304,7 +2309,7 @@ export function TakeoffWorkstation({
             })),
             roofAreas: roofAreas.map(ra => ({
               id: ra.id, name: ra.name, points: ra.points, area: ra.area,
-              pitch: ra.pitch, visible: ra.visible, fromPageId: ra.fromPageId ?? cachePageFallback,
+              pitch: ra.pitch, visible: ra.visible, intelligence:ra.intelligence, fromPageId: ra.fromPageId ?? cachePageFallback,
               quoteRoofAreaId: ra.quoteRoofAreaId ?? activeAreaId,
             })),
             calibrations: calibrations.map(cal => ({ ...cal })),
@@ -2365,7 +2370,7 @@ export function TakeoffWorkstation({
           })));
           priorAreas.filter(owns).filter((area: RoofArea) => area.id !== newArea.id).forEach((area: RoofArea) => prior.push({
             componentId: null, type: 'area', value: area.area, pitch: area.pitch, name: area.name,
-            points: area.points, visible: area.visible, pageId, quoteRoofAreaId: drawTimeAreaId,
+            points: area.points, visible: area.visible, entryInputs:area.intelligence ?? null, pageId, quoteRoofAreaId: drawTimeAreaId,
           }));
           void persistTouchArea(drawTimeAreaId, prior).then(onResult);
         }
@@ -2672,6 +2677,10 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
     if (!choice) return;
     const ra = roofAreas.find(a => a.id === choice.roofAreaId);
     if (!ra || !(ra.area > 0)) { setAreaAttachChoice(null); return; }
+    if (choice.basis==='pitched'&&ra.intelligence?.intelligence_pitch_pending) {
+      showAlert('Pitch needs review','Confirm this face’s pitch before using its sloping area.','info');
+      return;
+    }
     if (choice.basis === 'offcuts') { handleApplyOffcutMaterial(choice.componentId, offcutAreaFigureRef.current ? materialFigureToken(offcutAreaFigureRef.current) : ''); setAreaAttachChoice(null); return; }
     pushHistorySnapshot();
     const value = choice.basis === 'pitched' ? choice.pitched : choice.plan;
@@ -2684,7 +2693,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
       canvasObjects: [], // derived entry - no canvas geometry of its own
       // Stamp the DB area id (UUID) - the save flow sends quoteRoofAreaId to
       // Postgres, so a client row id ("area-...") fails with invalid uuid.
-      quoteRoofAreaId: ra.quoteRoofAreaId ?? ra.id,
+      quoteRoofAreaId: ra.quoteRoofAreaId ?? (ra.intelligence ? null : ra.id),
       fromPageId: currentPageIdRef.current,
       // 2026-09-03: value basis + plan snapshot. takeoffActions.saveTakeoffMeasurements
       // recomputes from the LIVE area pitch at save time:
@@ -3166,7 +3175,8 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
     console.log('[SaveTakeoff] Component measurements:', componentMeasurements.length);
     console.log('[SaveTakeoff] Roof areas:', roofAreas.length);
     
-    if (componentMeasurements.length === 0 && roofAreas.length === 0) {
+    const importedPage=hydrationData?.pages.some(page=>page.id===pages[currentPageIndex]?.id&&page.intelligenceImported);
+    if (!importedPage && componentMeasurements.length === 0 && roofAreas.length === 0) {
       showAlert('No measurements to save', 'Please add some measurements first.', 'info');
       return false;
     }
@@ -3254,6 +3264,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
           name: area.name,
           points: area.points,
           visible: area.visible,
+          entryInputs:area.intelligence ?? null,
           // Area-ownership fix (2026-07-05): draw-time stamp first; fallback
           // to active area. NEVER use area.id (that's a measurement id for
           // hydrated areas, not a quote_roof_areas.id - using it fails RPC
@@ -3273,7 +3284,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
       //  - We only navigate if the caller explicitly requests it.
       //  - This branch must NEVER be used when there are local unsaved changes
       //    (those would have a null/undefined fromPageId and would NOT be filtered).
-      if (allMeasurements.length === 0) {
+      if (allMeasurements.length === 0 && !importedPage) {
         console.log('[SaveTakeoff] Safe skip - no new measurements for current page. Not a full save.');
         // navigateAfter=false means this was called from persistTakeoffData()
         // before an upload - fine to skip silently.
@@ -3423,7 +3434,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
         // Surface the actual error message - not hidden by Next.js production mode
         // since we return errors rather than throwing.
         const msg = saveResult.error;
-        if (msg.includes('STALE_TAKEOFF_VERSION')) {
+        if (msg.includes('STALE_TAKEOFF_VERSION') && !importedPage) {
           // Recovery: fetch the authoritative version from DB and retry once.
           // The version drift is usually caused by a prior auto-save that
           // bumped the DB version without the client knowing (e.g. a
@@ -3512,10 +3523,10 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
         points?: { x: number; y: number }[]; visible: boolean;
         pitch?: number; name?: string; pageId?: string | null;
         quoteRoofAreaId?: string | null;
-        entryInputs?: { height_m?: number | null; depth_m?: number | null } | null;
+        entryInputs?: ComponentMeasurement['entryInputs'];
       };
       for (const [cachedAreaId, cachedState] of areaCanvasStatesRef.current.entries()) {
-        if (cachedAreaId === activeAreaId) continue; // already saved above
+        if (cachedAreaId === '__no_area__' || cachedAreaId === activeAreaId) continue; // already saved above or unassigned
         const byPage = new Map<string | null, FlushMeasurement[]>();
         const pushTo = (pid: string | null, m: FlushMeasurement) => {
           if (!byPage.has(pid)) byPage.set(pid, []);
@@ -3538,7 +3549,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
           pushTo(pid, {
             componentId: null, type: 'area' as const, value: area.area,
             pitch: area.pitch, name: area.name, points: area.points,
-            visible: area.visible, pageId: pid,
+            visible: area.visible, entryInputs:area.intelligence ?? null, pageId: pid,
             quoteRoofAreaId: area.quoteRoofAreaId ?? cachedAreaId,
           });
         });
@@ -3643,7 +3654,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
       })),
       roofAreas: roofAreas.map(ra => ({
         id: ra.id, name: ra.name, points: ra.points, area: ra.area,
-        pitch: ra.pitch, visible: ra.visible, fromPageId: ra.fromPageId ?? pageIdFallback,
+        pitch: ra.pitch, visible: ra.visible, intelligence:ra.intelligence, fromPageId: ra.fromPageId ?? pageIdFallback,
         quoteRoofAreaId: ra.quoteRoofAreaId ?? areaId,
       })),
       calibrations: calibrations.map(cal => ({ ...cal })),
@@ -5903,7 +5914,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
       canvas.add(polygon);
       canvas.sendObjectToBack(polygon);
       canvas.renderAll();
-      setRoofAreas(prev => prev.map(ra => ra.id === areaId || ra.quoteRoofAreaId === areaId
+      setRoofAreas(prev => prev.map(ra => ra.id === areaId || !ra.intelligence && ra.quoteRoofAreaId === areaId
         ? { ...ra, points, polygon, area: calculatePolygonArea(points) }
         : ra));
       setAreaList(prev => prev.map(a => a.id === areaId ? { ...a, area: calculatePolygonArea(points) } : a));
@@ -5999,7 +6010,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
       return marker;
     });
     canvas.renderAll();
-    setRoofAreas(prev => prev.map(ra => ra.id === areaId || ra.quoteRoofAreaId === areaId
+    setRoofAreas(prev => prev.map(ra => ra.id === areaId || !ra.intelligence && ra.quoteRoofAreaId === areaId
       ? { ...ra, points: pts, polygon, markers, area: calculatePolygonArea(pts) }
       : ra));
     setAreaList(prev => prev.map(a => a.id === areaId ? { ...a, area: calculatePolygonArea(pts) } : a));
@@ -6064,7 +6075,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
   // always has a live selection to walk.
   useEffect(() => {
     if (outlineEditingAreaId == null || outlineSelectedVertex) return;
-    const ra = roofAreas.find(r => (r.quoteRoofAreaId ?? r.id) === outlineEditingAreaId && r.points.length >= 3);
+    const ra = roofAreas.find(r => (r.intelligence ? r.id : r.quoteRoofAreaId ?? r.id) === outlineEditingAreaId && r.points.length >= 3);
     if (ra) setOutlineSelectedVertex({ areaId: outlineEditingAreaId, vertexIndex: 0 });
   }, [outlineEditingAreaId, roofAreas, outlineSelectedVertex]);
 
@@ -6097,9 +6108,9 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
       }
       return;
     }
-    const ra = roofAreas.find(r => (r.quoteRoofAreaId ?? r.id) === outlineEditingAreaId);
+    const ra = roofAreas.find(r => (r.intelligence ? r.id : r.quoteRoofAreaId ?? r.id) === outlineEditingAreaId);
     if (!ra || ra.points.length < 3) { setOutlineEditingAreaId(null); return; }
-    const editingId = ra.quoteRoofAreaId ?? ra.id;
+    const editingId = ra.intelligence ? ra.id : ra.quoteRoofAreaId ?? ra.id;
     // Rebuild the editing area's polygon + armed markers from state (manual
     // areas never had markers; AI areas get fresh ones). markDirty:false.
     applyStagedAreaPoints(editingId, ra.points, { markDirty: false });
@@ -6131,7 +6142,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
   const stepOutlineSelection = useCallback((dir: 1 | -1) => {
     setOutlineSelectedVertex(sel => {
       if (!sel) return sel;
-      const ra = roofAreas.find(r => r.id === sel.areaId || r.quoteRoofAreaId === sel.areaId);
+      const ra = roofAreas.find(r => r.id === sel.areaId || !r.intelligence && r.quoteRoofAreaId === sel.areaId);
       const n = ra?.points.length ?? 0;
       if (n < 3) return sel;
       return { areaId: sel.areaId, vertexIndex: (sel.vertexIndex + dir + n) % n };
@@ -6150,13 +6161,13 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
   const handleRemoveSelectedOutlineVertex = useCallback(() => {
     const sel = outlineSelectedVertex;
     if (!sel) return;
-    const ra = roofAreas.find(r => r.id === sel.areaId || r.quoteRoofAreaId === sel.areaId);
+    const ra = roofAreas.find(r => r.id === sel.areaId || !r.intelligence && r.quoteRoofAreaId === sel.areaId);
     if (!ra || ra.points.length <= 3) return;
     const pts = ra.points
       .filter((_, i) => i !== sel.vertexIndex)
       .map(p => ({ x: p.x, y: p.y }));
-    applyStagedAreaPoints(ra.quoteRoofAreaId ?? ra.id, pts);
-    recordOutlineHistory(ra.quoteRoofAreaId ?? ra.id, pts);
+    applyStagedAreaPoints(ra.intelligence ? ra.id : ra.quoteRoofAreaId ?? ra.id, pts);
+    recordOutlineHistory(ra.intelligence ? ra.id : ra.quoteRoofAreaId ?? ra.id, pts);
     setOutlineSelectedVertex({ areaId: sel.areaId, vertexIndex: Math.min(sel.vertexIndex, pts.length - 1) });
   }, [outlineSelectedVertex, roofAreas, applyStagedAreaPoints, recordOutlineHistory]);
 
@@ -6168,7 +6179,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
   // and wipe the outline while the area row stays live).
   useEffect(() => {
     if (outlineEditingAreaId == null) return;
-    const ra = roofAreas.find(r => (r.quoteRoofAreaId ?? r.id) === outlineEditingAreaId);
+    const ra = roofAreas.find(r => (r.intelligence ? r.id : r.quoteRoofAreaId ?? r.id) === outlineEditingAreaId);
     if (!ra || ra.points.length < 3) return;
     setOutlineHistory(h => (h && h.areaId === outlineEditingAreaId)
       ? h
@@ -6529,21 +6540,23 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
                   offcutProvenance: { value_basis: 'offcuts' as const, plan_value: m.value, offcut_quantity: m.value, offcut_unit: 'm2' as const, offcut_plan_name: offcutLabel2.replace(/^Offcuts · /, ''), offcut_page_id: m.pageId ?? undefined } });
                 return;
               }
+              const source=intelligenceMark(m.entryInputs);
               hydratedRoofAreas.push({
                 id: m.id,
-                name: 'Area ' + (hydratedRoofAreas.length + 1),
+                name: source?.intelligence_label ?? 'Area ' + (hydratedRoofAreas.length + 1),
+                intelligence:source,
                 points: m.points || [],
                 area: m.value,
                 // Per-entry pitch fix (2026-07-06): restore the pitch this
                 // polygon was saved with, not 0 / the parent's pitch.
-                pitch: m.pitch ?? 0,
+                pitch: source ? source.intelligence_pitch_pending ? 0 : source.intelligence_pitch ?? m.pitch ?? 0 : m.pitch ?? 0,
                 visible: m.visible,
                 fromPageId: m.pageId || null,
               });
               return;
             }
-            if (m.componentId === null) return;
-            const cid = m.componentId;
+            const cid = hydratedComponentId(m);
+            if (!cid) return;
             if (!grouped.has(cid)) {
               grouped.set(cid, { componentId: cid, measurements: [], expanded: false });
             }
@@ -7277,6 +7290,17 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
   // Behaves exactly as if the user had selected the target component and
   // drawn the line themselves: the pink dashed line turns solid in the
   // component's colour and the measurement becomes a normal entry under it.
+  const handleEditIntelligenceMark = (id:string,points:{x:number;y:number}[]) => {
+    pushHistorySnapshot();
+    const scale=calibrations.length?effectiveScaleFromLegacyCalibrations(calibrations):0;
+    setComponentMeasurements(groups=>groups.map(group=>group.componentId!==REVIEW_EDGE_GROUP ? group : {
+      ...group,measurements:group.measurements.map(mark=>mark.id!==id ? mark : {...mark,points,
+        value:mark.type==='point'?1:scale&&points.length===2?Math.hypot(points[1].x-points[0].x,points[1].y-points[0].y)*scale:0}),
+    }));
+    setIsDirty(true);
+    setRedrawNonce(n=>n+1);
+  };
+
   const handleAssignUncertainToComponent = (measurementId: string, targetComponentId: string) => {
     const canvas = fabricRef.current;
     const group = componentMeasurements.find(c => c.componentId === '__review__uncertain');
@@ -8128,7 +8152,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
       componentMeasurements:componentMeasurements.map(g=>({componentId:g.componentId,expanded:g.expanded,
         measurements:g.measurements.map(m=>({id:m.id,type:m.type,value:m.value,points:m.points?.map(p=>({...p})),visible:m.visible,
           fromPageId:m.fromPageId,quoteRoofAreaId:m.quoteRoofAreaId,entryInputs:m.entryInputs?{...m.entryInputs}:m.entryInputs,aiOrigin:m.aiOrigin}))})),
-      roofAreas:roofAreas.map(a=>({id:a.id,name:a.name,points:a.points.map(p=>({...p})),area:a.area,pitch:a.pitch,visible:a.visible,fromPageId:a.fromPageId,quoteRoofAreaId:a.quoteRoofAreaId})),
+      roofAreas:roofAreas.map(a=>({id:a.id,name:a.name,points:a.points.map(p=>({...p})),area:a.area,pitch:a.pitch,visible:a.visible,intelligence:a.intelligence,fromPageId:a.fromPageId,quoteRoofAreaId:a.quoteRoofAreaId})),
       calibrations:calibrations.map(c=>({...c,point1:{...c.point1},point2:{...c.point2}})),calibrationConfirmed,
       activeComponentIds:[...activeComponentIds],selectedComponentId,activeSaveRoofAreaId,componentColors:componentColors.map(c=>({...c})),
       touchEntries:structuredClone(touchComponentEntriesRef.current),touchHydratedIds:[...touchHydratedEntryIdsRef.current],
@@ -8230,6 +8254,8 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
               <QcIcon name="upload" />{isSaving || isUploadingPage ? 'Saving…' : 'Upload another plan'}
             </QcHostedButton>
             <div className="qc-takeoff-finish">
+              {hydrationData?.pages.some(page=>page.id===pages[currentPageIndex]?.id&&page.intelligenceImported)&&
+                <QcHostedButton onClick={()=>void handleSaveTakeoffCore(false)} disabled={isSaving||isUploadingPage} variant="secondary" size="sm">Save draft marks</QcHostedButton>}
               <QcHostedButton onClick={handleSaveTakeoff}
                 disabled={freeToolMode ? (isSaving || freeToolMeasurementCount === 0) : (calibrations.length === 0 || isSaving)}
                 data-copilot="takeoff-save" variant="primary" size="sm" aria-busy={isSaving}
@@ -8525,6 +8551,67 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
           {/* Batch 3: Area Switcher - left panel shows all areas for the quote.
               Click an area to switch the canvas + component list. */}
           <div>
+            {(() => {
+              const group=componentMeasurements.find(item=>item.componentId===REVIEW_EDGE_GROUP);
+              const pageId=pages[currentPageIndex]?.id;
+              const marks=group?.measurements.filter(mark=>intelligenceMark(mark.entryInputs)&&(!mark.fromPageId||mark.fromPageId===pageId))??[];
+              if(!marks.length)return null;
+              const lineComponents=components.filter(component=>!component.is_system&&['line','lineal'].includes(String(component.measurement_type??component.default_measurement_type??'')));
+              return <details className="mb-3">
+                <summary className="font-semibold">Unassigned plan marks ({marks.length})</summary>
+                <ul className="mt-2 space-y-3">{marks.map(mark=>{
+                  const label=intelligenceMark(mark.entryInputs)!.intelligence_label;
+                  return <li key={mark.id} className="text-xs">
+                    <strong>{label}</strong>
+                    {mark.type==='line'&&<span> · {calibrations.length?`${mark.value.toFixed(2)} ${calibrations[0].unit}`:'Scale to check'}</span>}
+                    {mark.points&&sceneDimsRef.current.width>0&&
+                      <IntelligenceMarkEditor key={JSON.stringify(mark.points)} label={label} points={mark.points}
+                        width={sceneDimsRef.current.width} height={sceneDimsRef.current.height} save={points=>handleEditIntelligenceMark(mark.id,points)}/>}
+                    <div className="flex flex-wrap gap-2">
+                      <QcHostedButton variant="ghost" size="sm" onClick={()=>handleToggleMeasurementVisibility(REVIEW_EDGE_GROUP,mark.id)}>{mark.visible?'Hide':'Show'}</QcHostedButton>
+                      <QcHostedButton variant="ghost" size="sm" onClick={()=>handleDeleteMeasurement(REVIEW_EDGE_GROUP,mark.id)}>Delete</QcHostedButton>
+                      {mark.type==='line'&&calibrations.length>0&&lineComponents.length>0&&
+                        <select aria-label={`Assign ${label} to a component`} value="" onChange={event=>{if(event.target.value)handleAssignUncertainToComponent(mark.id,event.target.value);}}>
+                          <option value="">Assign component</option>
+                          {lineComponents.map(component=><option key={component.id} value={component.id}>{component.name}</option>)}
+                        </select>}
+                    </div>
+                  </li>;
+                })}</ul>
+              </details>;
+            })()}
+            {roofAreas.some(area=>area.intelligence)&&<details open className="mb-3">
+              <summary className="font-semibold">Intelligence roof faces</summary>
+              <ul className="mt-2 space-y-2">{roofAreas.filter(area=>area.intelligence&&(!area.fromPageId||area.fromPageId===pages[currentPageIndex]?.id)).map(area=><li key={area.id} className="text-xs">
+                <span>{area.name} · {area.intelligence!.intelligence_pitch_pending
+                  ? area.intelligence!.intelligence_pitch!=null?`≈${area.intelligence!.intelligence_pitch}° pending`:'Pitch to check'
+                  : `${area.pitch}°`}</span>
+                <div className="flex flex-wrap gap-2">
+                  <QcHostedButton variant="ghost" size="sm" onClick={()=>{setLineMode(false);setPointMode(false);setAreaMode(false);setMultiLinealMode(false);setOutlineTool(null);setOutlineSelectedVertex(null);setOutlineEditingAreaId(area.id);}}>Edit {area.name} outline</QcHostedButton>
+                  <QcHostedButton variant="ghost" size="sm" onClick={()=>{
+                    pushHistorySnapshot();
+                    setRoofAreas(old=>old.filter(face=>face.id!==area.id));
+                    if(outlineEditingAreaId===area.id)setOutlineEditingAreaId(null);
+                    setRedrawNonce(n=>n+1);
+                    setIsDirty(true);
+                  }}>Delete {area.name}</QcHostedButton>
+                  <form className="flex items-center gap-2" onSubmit={event=>{
+                    event.preventDefault();
+                    const input=new FormData(event.currentTarget).get('pitch');
+                    if(typeof input!=='string'||input.trim()==='')return;
+                    const pitch=Number(input);
+                    if(!Number.isFinite(pitch)||pitch<0||pitch>75)return;
+                    setRoofAreas(old=>old.map(face=>face.id===area.id&&face.intelligence
+                      ? {...face,pitch,intelligence:{...face.intelligence,intelligence_pitch:pitch,intelligence_pitch_pending:false}}:face));
+                    setIsDirty(true);
+                  }}>
+                    <label>Pitch (°)<input name="pitch" type="number" min="0" max="75" step="any" required
+                      className="ml-1 w-16 border px-1" defaultValue={area.intelligence!.intelligence_pitch ?? ''}/></label>
+                    <button type="submit" className="underline">Apply pitch</button>
+                  </form>
+                </div>
+              </li>)}</ul>
+            </details>}
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-sm font-bold text-gray-900">{quoteIsGeneric ? 'Areas' : 'Roof Areas'}</h2>
                 <QcHostedButton variant="ghost"
@@ -9053,20 +9140,21 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
                     // Uncertain AI detections now carry componentId === null and are
                     // grouped under the explicit '__review__uncertain' key.
                     const uncertainData = componentMeasurements.find(c => c.componentId === '__review__uncertain');
-                    if (!uncertainData || uncertainData.measurements.length === 0) return null;
+                    const uncertainMarks=uncertainData?.measurements.filter(m=>!intelligenceMark(m.entryInputs));
+                    if (!uncertainData || !uncertainMarks?.length) return null;
                     return (
                       <div>
                         <div className="flex items-center gap-2 mb-3">
                           <span className="text-[11px] font-semibold text-pink-600 uppercase tracking-wider">Uncertain (AI - needs review)</span>
-                          <span className="text-[11px] font-bold bg-pink-100 text-pink-700 rounded-full px-2 py-0.5">{uncertainData.measurements.length}</span>
+                          <span className="text-[11px] font-bold bg-pink-100 text-pink-700 rounded-full px-2 py-0.5">{uncertainMarks.length}</span>
                         </div>
                         <div className="bg-white rounded-xl border border-pink-200 overflow-hidden">
                           <div className="flex">
                             <div className="w-1.5 flex-shrink-0" style={{ backgroundColor: '#EC4899' }} />
                             <div className="flex-1 min-w-0 p-3">
-                              <div className="text-[10px] text-pink-600 mb-1.5">Lines the AI could not confidently classify. Check the plan, delete any that are wrong, and draw the correct component manually.</div>
+                              <div className="text-[10px] text-pink-600 mb-1.5">Check these marks on the plan, then assign them to a component or delete them.</div>
                               <div className="space-y-1">
-                                {uncertainData.measurements.map((m) => (
+                                {uncertainMarks.map((m) => (
                                   <div key={m.id}>
                                   <div
                                     className="flex items-center gap-1.5 text-xs text-gray-700 rounded-lg px-1.5 -mx-1.5 hover:bg-pink-50 transition-colors cursor-default"
@@ -10464,7 +10552,7 @@ className="qc-takeoff-reset" title="Discard unsaved changes or clear this takeof
         desktopAppearance ? (() => {
           // Staged AI review and manual re-edit (pencil) share this card.
           const stagedFlow = aiStagedPageId != null;
-          const editorAreas = roofAreas.filter(ra => (ra.quoteRoofAreaId ?? ra.id) === outlineEditingAreaId);
+          const editorAreas = roofAreas.filter(ra => (ra.intelligence ? ra.id : ra.quoteRoofAreaId ?? ra.id) === outlineEditingAreaId);
           if (editorAreas.length === 0) return null;
           const selArea = outlineSelectedVertex
             ? editorAreas.find(ra => ra.id === outlineSelectedVertex.areaId || ra.quoteRoofAreaId === outlineSelectedVertex.areaId)

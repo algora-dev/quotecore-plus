@@ -24,6 +24,7 @@ import {buildRoofReview} from '../structured-geometry/roof-review-view';
 import {derivePerimeterFeatures} from '../structured-geometry/roof-perimeter-features';
 import {deriveDownpipeRuns,drawingOutletNotes,saveDownpipeDraft} from '../structured-geometry/downpipe-review';
 import {defaultDrainageRule,parseDrainageRule} from './drainage-rule';
+import {buildTakeoffCanvas} from './takeoff-canvas';
 import {prepareSavedRoofReview} from './saved-roof-review';
 import {buildReviewTasks,validateReviewTaskAction,recordReviewTaskResolution,prepareReviewScopeAction,isHardTransferBlocker} from './review-tasks';
 import {AGENT_MAX_CALLS,AGENT_MODEL,AGENT_REASONING,AGENT_PROMPT_VERSION,AGENT_KNOWLEDGE_VERSION,applyChoice,autoCalibration,candidateGroups,currentAgent,deterministicChoice,nativeChoice,ownerCalibration,possiblePages,validateChoice,selectedAgentIds,provisionalCalibration,nextCalibration,calibrationAssessment,calibrationReadyForHandoff,effectiveAgentCalibration,type EstimatingAgent,type AgentReceipt} from './estimating-agent';
@@ -617,6 +618,40 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    readPlanFiles:()=>readWorkspacePlanFiles(a,row,verifiedActiveBytes),
   });
   return {job:row,nativeWorkspace};
+ }
+ if(action==='native-workspace-seed-takeoff'){
+  if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','revision','quoteId','planFileId'].includes(k)))
+   throw Error('Current Intelligence drawing required.');
+  idle(row);
+  const {client,access}=await requestIntelligenceNativeAccess('p1');
+  if(access.companyId!==a.company||access.userId!==a.user||access.permissions.draft_quotes!=='edit')
+   throw Error('Native Takeoff edit permission required.');
+  const quoteId=uuid(body.quoteId), fileId=uuid(body.planFileId), selection=resolveSelectedPlanSelection(s);
+  if(!selection)throw Error('Open Takeoff with a retained Intelligence drawing.');
+  const file=await a.db.from('quote_files').select('storage_path,file_size').eq('id',fileId).eq('quote_id',quoteId)
+   .eq('company_id',a.company).eq('file_type','plan').eq('mime_type','image/png').maybeSingle();
+  const prefix=`${a.company}/${quoteId}/intelligence-plan-p${selection.page}-${selection.sourceHash}-`;
+  const path=String(file.data?.storage_path??'');
+  const expectedHash=path.startsWith(prefix)&&path.endsWith('.png')?path.slice(prefix.length,-4):'';
+  if(file.error||!file.data||!/^([a-f0-9]{64})$/.test(expectedHash)||selection.imageHash&&selection.imageHash!==expectedHash)
+   throw Error('The retained Takeoff drawing does not match this Intelligence page.');
+  const stored=await a.db.storage.from('QUOTE-DOCUMENTS').download(path);
+  if(stored.error||!stored.data||stored.data.size!==file.data.file_size||stored.data.size>MAX_PNG)
+   throw Error('The retained Takeoff drawing could not be read.');
+  const data=Buffer.from(await stored.data.arrayBuffer());
+  const meta=await sharp(data,{limitInputPixels:16000000}).metadata();
+  if(digest(data)!==expectedHash||meta.format!=='png'||!meta.width||!meta.height)
+   throw Error('The retained Takeoff drawing changed.');
+  const receipt={sourceHash:selection.sourceHash,page:selection.page,imageHash:expectedHash,jobRevision:row.revision};
+  const canvas=buildTakeoffCanvas(s,{...receipt,hash:expectedHash,width:meta.width,height:meta.height});
+  if(!canvas)return {takeoffImport:'no-marks' as const};
+  const fresh=await freshIntelligenceNativeAccess(client,access,'p1');
+  if(fresh.permissions.draft_quotes!=='edit')throw Error('Native Takeoff edit permission changed.');
+  const seeded=await a.db.rpc('qc_seed_intelligence_takeoff',{p:{...canvas,receipt,company_id:a.company,user_id:a.user,
+   job_id:row.id,job_revision:row.revision,quote_id:quoteId,file_id:fileId}});
+  if(seeded.error||!['imported','already-imported','existing-takeoff'].includes(seeded.data))
+   throw Error('Intelligence marks could not be saved to Digital Takeoff. Your saved drawing is still available.');
+  return {takeoffImport:seeded.data as 'imported'|'already-imported'|'existing-takeoff'};
  }
  if(action==='native-workspace-retry-files'){
   if(!agentEnabled()||Object.keys(body).some(k=>!['action','id','revision'].includes(k)))throw Error('Current drawing retry request required');

@@ -5,6 +5,8 @@
  * to avoid importing the full component.
  */
 
+import type {IntelligenceMark} from './intelligenceCanvas';
+
 export interface CalibrationPoint {
   x: number;
   y: number;
@@ -21,6 +23,7 @@ export interface Calibration {
 }
 
 export interface RoofArea {
+  intelligence?: IntelligenceMark;
   id: string;
   name: string;
   points: { x: number; y: number }[];
@@ -46,5 +49,5 @@ export interface ComponentMeasurement {
   /** v8 (2026-07-08): user-entered H/D reference - reconstructCanvas output
    *  REPLACES React state, so this must survive the round-trip or redraws
    *  strip it before save (the "H/D missing after area switch" bug). */
-  entryInputs?: { height_m?: number | null; depth_m?: number | null } | null;
+  entryInputs?: { height_m?: number | null; depth_m?: number | null } & Partial<IntelligenceMark> | null;
 }

@@ -11,6 +11,7 @@
  */
 
 import { Canvas, Circle, Line, Polygon, Triangle } from 'fabric';
+import {intelligenceMark,REVIEW_EDGE_GROUP} from './intelligenceCanvas';
 import type { ComponentMeasurement, RoofArea, Calibration } from './reconstructTypes';
 
 export interface ReconstructInput {
@@ -86,7 +87,7 @@ export function reconstructCanvas(
 
   // ─── Component measurements ────────────────────────────────────────
   const restoredComponents = input.componentMeasurements.map((comp) => {
-    const color = input.componentColors.find(c => c.componentId === comp.componentId)?.color || '#10b981';
+    const color = comp.componentId===REVIEW_EDGE_GROUP ? '#be185d' : input.componentColors.find(c => c.componentId === comp.componentId)?.color || '#10b981';
 
     const restoredMeasurements: ComponentMeasurement[] = comp.measurements.map((m) => {
       if (!m.points || m.points.length === 0 || !belongsOnPage(m.fromPageId)) {
@@ -103,6 +104,7 @@ export function reconstructCanvas(
             const marker2 = createMarker(p2.x, p2.y, color, m.id);
             const line = new Line([p1.x, p1.y, p2.x, p2.y], {
               stroke: color,
+              ...(comp.componentId===REVIEW_EDGE_GROUP&&intelligenceMark(m.entryInputs)?{strokeDashArray:[6,3]}:{}),
               strokeWidth: 2.2,
               selectable: false,
                     hasControls: false,
