@@ -52,6 +52,7 @@ export function RoofSourcePlan({view:v,originalOnly,background,hidden,selectedFa
    {!originalOnly&&showMarkers&&perimeter&&perimeter.points.length>0&&<div className="qc-intel-legend" aria-label="Perimeter marker legend">
     <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#0891b2',borderRadius:2,transform:'rotate(45deg)'}}/>External ({perimeter.externalCorners.length})</span>
     <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#9333ea'}}/>Internal ({perimeter.internalCorners.length})</span>
+    {perimeter.points.some(point=>point.kind==='downpipe')&&<span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#1d4ed8',borderRadius:2}}/>Possible outlet</span>}
     <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#ea580c',borderRadius:0,clipPath:'polygon(50% 0%,0% 100%,100% 100%)'}}/>Gable apex ({perimeter.gableApexes.length})</span>
    </div>}
   </div>
@@ -82,6 +83,9 @@ export function RoofSourcePlan({view:v,originalOnly,background,hidden,selectedFa
      if(pt.kind==='internal-corner'){
       return <ellipse key={pt.id} data-perimeter-marker={pt.kind} cx={cx} cy={cy} rx={r} ry={r} fill={chosen?'#6d28d9':'#9333ea'} stroke="#fff" strokeWidth={chosen?2.4:1.6} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`${pt.label}: ${pt.evidence}`} aria-pressed={chosen} onClick={()=>selectPoint?.(pt)} onKeyDown={onKey}><title>{`${pt.label} · ${pt.evidence}`}</title></ellipse>;
      }
+     if(pt.kind==='downpipe'){
+      return <rect key={pt.id} data-perimeter-marker={pt.kind} x={cx+r*.25} y={cy-r*2.15} width={r*1.65} height={r*1.65} rx={r*.25} fill={chosen?'#1e40af':'#1d4ed8'} stroke="#fff" strokeWidth={1.8} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`${pt.label} · ${pt.evidence}`} aria-pressed={chosen} onClick={()=>selectPoint?.(pt)} onKeyDown={onKey}><title>{pt.evidence}</title></rect>;
+     }
      // Gable apex upward triangle
      const tri=`M${cx},${cy-r*1.2} L${cx+r*1.1},${cy+r*0.9} L${cx-r*1.1},${cy+r*0.9} Z`;
      return <path key={pt.id} data-perimeter-marker={pt.kind} d={tri} fill={chosen?'#c2410c':'#ea580c'} stroke="#fff" strokeWidth={chosen?2.4:1.6} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`${pt.label}: ${pt.evidence}`} aria-pressed={chosen} onClick={()=>selectPoint?.(pt)} onKeyDown={onKey}><title>{`${pt.label} · ${pt.evidence}`}</title></path>;
@@ -89,6 +93,6 @@ export function RoofSourcePlan({view:v,originalOnly,background,hidden,selectedFa
     <RoofSvgLabels labels={layout.placed} view={viewport.view} width={viewport.size.width} height={viewport.size.height} describe={description} select={chooseLabel}/>
    </>}
   </svg>
-  <p id={helpId} className="qc-owner-muted" style={{margin:0}}>Drag to pan · scroll or pinch to zoom · click any face, edge, or corner/apex marker to inspect.{!originalOnly&&layout.hidden.length>0?` (${layout.hidden.length} crowded labels hidden — zoom in to reveal.)`:''}</p>
+  <p id={helpId} className="qc-owner-muted" style={{margin:0}}>Drag to pan · scroll or pinch to zoom · click any face, edge, or marker to inspect.{!originalOnly&&layout.hidden.length>0?` (${layout.hidden.length} crowded labels hidden — zoom in to reveal.)`:''}</p>
  </>;
 }

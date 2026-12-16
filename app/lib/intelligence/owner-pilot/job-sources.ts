@@ -7,7 +7,7 @@ export const JOB_SOURCE_LIMIT=12;
 export const JOB_SOURCE_BYTES=200*1024*1024;
 export const JOB_EVIDENCE_BYTES=8_000_000;
 export type JobSourceKind='pdf'|'image'|'dxf'|'ifc'|'reference';
-const workspaceKeys=['agentMaterialPreferenceDismissal','agentMaterialPreferenceOrigin','measurementGroups','agentMaterialSettings','agentMaterialPlan','source','plan','pageImages','attempts','calibration','scanCalibration','imagePitchCorrection','savedRoofReview','scanRouting','pdfNativePage','pdfEvidenceHistory','roofCostReview','roofCostReviewHistory','roofScopeHistory','dossier','pdfEvidence','structured','reviewNote','reviewedAt','estimatingAgent','agentRoofReview','reviewTaskResolutions'] as const;
+const workspaceKeys=['downpipeDrafts','agentMaterialPreferenceDismissal','agentMaterialPreferenceOrigin','measurementGroups','agentMaterialSettings','agentMaterialPlan','source','plan','pageImages','attempts','calibration','scanCalibration','imagePitchCorrection','savedRoofReview','scanRouting','pdfNativePage','pdfEvidenceHistory','roofCostReview','roofCostReviewHistory','roofScopeHistory','dossier','pdfEvidence','structured','reviewNote','reviewedAt','estimatingAgent','agentRoofReview','reviewTaskResolutions'] as const;
 export type SourceWorkspace=Pick<State,typeof workspaceKeys[number]>;
 export type JobSource={
  id:string;name:string;kind:JobSourceKind;bytes:number;hash:string;

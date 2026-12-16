@@ -8,6 +8,7 @@ import {ensure,record,choice,id,hash,list,unique,text,integer} from '../contract
 import {canonicalJson,digest} from '../policy/approval';
 import type {RuleRow} from './company-defaults';
 import type {State} from './core';
+import {parseDrainageRule,type DrainageRule,type JobDrainageRule} from './drainage-rule';
 import {ROOF_REQUIREMENTS,type RequirementId} from '../roofing/requirements';
 import type {ProfileFamily} from '../roofing/component-vocabulary';
 import {parseAgentMaterialSettings,type AgentMaterialSettings,type AgentStockProfile} from '../roofing/agent-material-settings';
@@ -48,10 +49,11 @@ export type FollowupPreference={kind:'followup';key:string;title:string;event:ty
 export const checklistCategories=['usual-item','work-method','watch-out','missed-scope'] as const;
 export type ChecklistPreference={kind:'checklist';key:string;category:typeof checklistCategories[number];title:string;guidance:string;requirement:RequirementId|null;profileFamily:ProfileFamily|null};
 export type StockPreference=AgentStockProfile&{kind:'stock';libraryId:string;libraryRevision:string};
-export type BusinessPreference=ComponentPreference|QuotePreference|ChecklistPreference|StockPreference|FollowupPreference|QuantityColumnPreference|ProfileLinePricesPreference;
+export type BusinessPreference=DrainageRule|ComponentPreference|QuotePreference|ChecklistPreference|StockPreference|FollowupPreference|QuantityColumnPreference|ProfileLinePricesPreference;
 const uuid=(value:unknown,field:string)=>{const parsed=id(value,field);ensure(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(parsed),field);return parsed;};
 
 export function parseBusinessPreference(raw:unknown):BusinessPreference{
+ if(raw&&typeof raw==='object'&&'kind' in raw&&raw.kind==='drainage')return parseDrainageRule(raw);
  if(raw&&typeof raw==='object'&&'kind' in raw&&raw.kind==='profile-line-prices'){
   const q=record(raw,'reviewed line prices',['kind','profileFamily','trigger','consumer','beforeHidden','hideLinePrices',
    'jobId','quoteId','createdRevision','jobRevision','quoteUpdatedAt','status','sourceDigest']);
@@ -109,7 +111,7 @@ export function parseBusinessPreference(raw:unknown):BusinessPreference{
 }
 export function businessPreferenceSubject(p:BusinessPreference){
  if(p.kind==='profile-line-prices')return PROFILE_PRICES_PREFIX+p.profileFamily;
- return BUSINESS_PREFERENCE_PREFIX+(p.kind==='quote'||p.kind==='quantity-column'?p.kind:p.kind==='followup'?`followup.${p.key}`:p.kind==='checklist'?`checklist.${p.key}`:p.kind==='stock'?`stock.${p.libraryId}`:`component.${p.requirement}.${p.profileFamily??'any'}`);
+ return BUSINESS_PREFERENCE_PREFIX+(p.kind==='quote'||p.kind==='quantity-column'||p.kind==='drainage'?p.kind:p.kind==='followup'?`followup.${p.key}`:p.kind==='checklist'?`checklist.${p.key}`:p.kind==='stock'?`stock.${p.libraryId}`:`component.${p.requirement}.${p.profileFamily??'any'}`);
 }
 /** Existing primary-key uniqueness supplies the approval slot, just as native
  * defaults/methods do. Two actors saving the same empty company slot race on
@@ -168,7 +170,7 @@ export async function readVisibleBusinessRules(db:SupabaseClient,context:MemoryC
 export const readCurrentBusinessRules=(db:SupabaseClient,context:MemoryContext)=>readVisibleBusinessRules(db,context,{activeOnly:true});
 
 export type MemoryConflict={subject:string;scope:'company'|'user'|'job';records:{id:string;version:number}[];reason:string};
-export type BusinessMemoryView={records:MemoryRecord[];conflicts:MemoryConflict[];companyShowLinePrices?:boolean|'conflict';preferences:{components:ComponentPreference[];quote:QuotePreference|null;quantityColumn?:QuantityColumnReceipt;profileLinePrices?:ProfileLinePricesReceipt[];checklist:ChecklistPreference[];stock?:StockPreference[];followups?:FollowupPreference[]};versions:string[];revision:string};
+export type BusinessMemoryView={records:MemoryRecord[];conflicts:MemoryConflict[];companyShowLinePrices?:boolean|'conflict';preferences:{components:ComponentPreference[];quote:QuotePreference|null;quantityColumn?:QuantityColumnReceipt;profileLinePrices?:ProfileLinePricesReceipt[];checklist:ChecklistPreference[];stock?:StockPreference[];followups?:FollowupPreference[];drainage?:JobDrainageRule};versions:string[];revision:string};
 const subjectKey=(v:string)=>v.trim().normalize('NFKC').toLowerCase();
 const scopePriority={company:0,user:1,job:2} as const;
 
@@ -205,6 +207,10 @@ export function prepareBusinessMemory(rows:readonly RuleRow[],context:MemoryCont
    ensure(m.scope.kind==='user'&&m.scope.userId===context.userId&&m.approval?.actorId===context.userId&&
     m.sourceIds.includes(m.id)&&m.sourceIds.includes(p.sourceDigest),'personal quantity column provenance');
    preferences.quantityColumn={...p,ruleId:m.id,version:m.version,scope:'user',ownerId:context.userId,approvedAtMs:m.approval.atMs};
+  }
+  else if(p.kind==='drainage'){
+   ensure(m.sourceIds.includes(m.id)&&(m.scope.kind==='company'||m.scope.kind==='user'),'downpipe rule approval provenance');
+   preferences.drainage={rule:p,origin:{id:m.id,version:m.version,scope:m.scope.kind}};
   }
   else if(p.kind==='followup'){ensure(m.sourceIds.includes(m.id),'follow-up preference approval provenance');(preferences.followups??=[]).push(p);}
   else {ensure(m.sourceIds.includes(m.id),'business checklist approval provenance');preferences.checklist.push(p);}

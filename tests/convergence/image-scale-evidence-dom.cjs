@@ -13,6 +13,7 @@ const entry = String.raw`
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {JobWorkbench} from './app/components/intelligence/JobWorkbench';
+import {defaultDrainageRule} from './app/lib/intelligence/owner-pilot/drainage-rule';
 import {initialState,measure} from './app/lib/intelligence/owner-pilot/core';
 import {bindImageScaleObservations,buildImageScaleEvidence,validateImageScaleGraphics} from './app/lib/intelligence/owner-pilot/image-scale-evidence';
 const source = {name:'synthetic.pdf',hash:'a'.repeat(64),bytes:1};
@@ -53,6 +54,11 @@ window.render=(mode='provisional')=>{
     state.savedRoofReview={...identity,scanId:scan.requestId,pitches:[saved.drawingPitches.pop()],checks:['Check the assumed downpipe locations.']};
     saved.geometry.edges=[{kind:'ridge',points:[{x:70,y:70},{x:540,y:70}]},{kind:'valley',points:[{x:540,y:70},{x:720,y:280}]}];
   }
+  if (mode==='drainage') {
+    state.drainageRule={rule:{...defaultDrainageRule,storeyHeightM:4.85},origin:null};
+    saved.geometry={...geometry,edges:[{kind:'gutter',points:geometry.faces[0].points.slice(0,2)},
+      {kind:'barge',points:geometry.faces[0].points.slice(1,3)}]};
+  }
   if (mode==='recover') {
     state.estimatingAgent={...state.estimatingAgent,stage:'image',extraction:'native'};
     state.attempts=[{id:'old-scan',sourceHash:source.hash,imageHash:plan.hash,sourcePage:plan.page,state:'failed',
@@ -60,7 +66,7 @@ window.render=(mode='provisional')=>{
     state.pdfEvidence={document:{sourceHash:source.hash,page:plan.page,width:plan.renderFrame.width,height:plan.renderFrame.height,
       schemaVersion:1,paths:[],candidateCount:0,omitted:{},engine:'synthetic',truncated:false},
       agentCalibration:{sourceHash:source.hash,page:3,denominator:60,status:'owner-confirmed',method:'owner-scale',version:1}};
-  } else if (mode==='manual'||mode==='pitch') {
+  } else if (mode==='manual'||mode==='pitch'||mode==='drainage') {
     state.calibration={points:[{x:52,y:52},{x:252,y:52}],metres:6};
     state.scanCalibration={...identity,version:2,status:'owner-confirmed',reason:'Saved manual scale'};
   } else if (mode==='verified'||mode==='provisional') {
@@ -278,9 +284,28 @@ async function main() {
     assert.deepEqual(pitchBinding,{...binding,confirmed:true});
     assert.deepEqual(faces,[{faceId:'scan-face-3',pitch:29}]);
     assert.match(evidence,/Page 3, Elevation on A: approx. 29\.3°.*Face 3 inferred: The valleys align with the assumed ridge\./);
+    window.render('drainage');
+    await wait(()=>button(/Measurements$/));
+    button(/Measurements$/).click();
+    const outlet=()=>query('[data-perimeter-marker="downpipe"]');
+    await wait(outlet);
+    assert.equal(outlet().tagName,'rect');
+    assert.match(outlet().getAttribute('aria-label'),/Pending position.*F1/);
+    const drainage=[...document.querySelectorAll('summary')].find(summary=>/Downpipes · 1 pending/.test(summary.textContent));
+    assert.ok(drainage);
+    drainage.parentElement.open=true;
+    const count=drainage.parentElement.querySelector('input[type="number"]');
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set.call(count,'2');
+    count.dispatchEvent(new window.Event('input',{bubbles:true}));
+    await wait(()=>button(/^Save pending quantities$/)?.disabled===false);
+    button(/^Save pending quantities$/).click();
+    await wait(()=>window.calls.length===5);
+    assert.equal(window.calls[4].action,'job-save-downpipe-draft');
+    assert.equal(window.calls[4].fields.draft.count,2);
+    assert.equal(window.calls[4].fields.draft.dropM,4.85);
     window.unmount();
     assert.deepEqual(errors,[]);
-    console.log('PASS: rendered workbench, retained PNG, source-bound scale marks, zoom, original-page comparison, review states, command consent, preview recovery, scoped pitch confirmation and cleanup.');
+    console.log('PASS: rendered workbench, retained PNG, source-bound scale marks, zoom, original-page comparison, review states, command consent, preview recovery, scoped pitch confirmation, pending downpipe edits and cleanup.');
   } finally {
     window.close();
   }

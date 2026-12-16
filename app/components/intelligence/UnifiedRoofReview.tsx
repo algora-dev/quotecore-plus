@@ -5,6 +5,8 @@ import {analyse} from '@/app/lib/intelligence/structured-geometry/core';
 import {buildRoofReview,type RoofReviewSelection,type RoofReviewEdge} from '@/app/lib/intelligence/structured-geometry/roof-review-view';
 import {derivePerimeterFeatures,type PerimeterPointFeature} from '@/app/lib/intelligence/structured-geometry/roof-perimeter-features';
 import {extractRoofSpecialFeatures} from '@/app/lib/intelligence/structured-geometry/roof-special-features';
+import {deriveDownpipeRuns,drawingOutletNotes,type DownpipeDraft} from '@/app/lib/intelligence/structured-geometry/downpipe-review';
+import {DownpipeReview} from './DownpipeReview';
 import {RoofMeshViewer,type RoofMeshEdgeLabel} from './RoofMeshViewer';
 import {RoofSourcePlan,type PerimeterLayerFilter} from './RoofSourcePlan';
 import {roofEdgeCategory,roofMeasurementLabel} from '@/app/lib/intelligence/structured-geometry/roof-review-display';
@@ -15,18 +17,22 @@ import {currentPageScan} from '@/app/lib/intelligence/owner-pilot/page-image-bin
 import {suggestedRoofPitches} from '@/app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
 import {imageRoofReview} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
 export type {RoofReviewSelection} from '@/app/lib/intelligence/structured-geometry/roof-review-view';
-export type UnifiedRoofReviewProps={state:State;busy?:boolean;openSource?:()=>Promise<string>;openPlan?:()=>Promise<string>;sharedPreview?:SharedPlanPreviewState;sourceIdentity?:string;initialTab?:'compare'|'plan'|'3d'|'original';reviewMode?:'compare'|'plan'|'3d'|'original';focusRequest?:number;focusSelection?:RoofReviewSelection|null;onSelect?:(selection:RoofReviewSelection|null)=>void;onEdit?:()=>void;takeoffHref?:string;onOpenTakeoff?:()=>void};
+export type UnifiedRoofReviewProps={state:State;busy?:boolean;openSource?:()=>Promise<string>;openPlan?:()=>Promise<string>;sharedPreview?:SharedPlanPreviewState;sourceIdentity?:string;initialTab?:'compare'|'plan'|'3d'|'original';reviewMode?:'compare'|'plan'|'3d'|'original';focusRequest?:number;focusSelection?:RoofReviewSelection|null;onSelect?:(selection:RoofReviewSelection|null)=>void;onEdit?:()=>void;takeoffHref?:string;onOpenTakeoff?:()=>void;saveDownpipeDraft?:(draft:DownpipeDraft & {reset?:boolean})=>Promise<unknown>};
 const fmt=(v:number|null,unit:string)=>v===null?'Not established':`${v.toLocaleString(undefined,{maximumFractionDigits:3})} ${unit}`;
 const edgeDescription=(e:RoofReviewEdge)=>e.physical!==null?`${fmt(e.physical,'m')} physical candidate`:e.projected!==null?`${fmt(e.projected,'m')} projected; physical held`:'Scale or measurement required';
-export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPreview,sourceIdentity,initialTab='compare',reviewMode,focusRequest=0,focusSelection,onSelect,onEdit,takeoffHref,onOpenTakeoff}:UnifiedRoofReviewProps){
+export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPreview,sourceIdentity,initialTab='compare',reviewMode,focusRequest=0,focusSelection,onSelect,onEdit,takeoffHref,onOpenTakeoff,saveDownpipeDraft}:UnifiedRoofReviewProps){
  const result=useMemo(()=>{try{return {view:buildRoofReview(state),error:''};}catch(e){return {view:null,error:e instanceof Error?e.message:'Current geometry could not be validated'};}},[state]);
  const v=result.view,binding=sourceIdentity??`${v?.sourceHash??''}:${v?.page??''}:${v?.method??''}`;
  const [mode,setMode]=useState<'compare'|'plan'|'3d'|'original'>(reviewMode??initialTab),[selected,setSelected]=useState<RoofReviewSelection|null>(null),[selectedPoint,setSelectedPoint]=useState<PerimeterPointFeature|null>(null),[layerFilter,setLayerFilter]=useState<PerimeterLayerFilter>('all'),[showMarkers,setShowMarkers]=useState(true),[groupId,setGroupId]=useState(''),[hidden,setHidden]=useState<string[]>([]),[measurements,setMeasurements]=useState(true),[showPitchLabels,setShowPitchLabels]=useState(true),[componentFilter,setComponentFilter]=useState('all'),[showOther,setShowOther]=useState(false),[background,setBackground]=useState(''),[previewError,setPreviewError]=useState(''),[previewBusy,setPreviewBusy]=useState(false),[previewAttempt,setPreviewAttempt]=useState(0);
  const perimeter=useMemo(()=>v?derivePerimeterFeatures(v):undefined,[v]);
+ const outletNotes=useMemo(()=>v&&state.drainageRule?drawingOutletNotes(state,v):[],[state,v]);
+ const drainageRuns=useMemo(()=>v&&perimeter&&state.drainageRule?deriveDownpipeRuns(v,perimeter,state.drainageRule.rule,outletNotes.map(note=>note.excerpt)):[],[v,perimeter,state.drainageRule,outletNotes]);
+ const downpipeMarkers=drainageRuns.flatMap(run=>run.marker&&!state.downpipeDrafts?.some(draft=>draft.binding===run.binding&&draft.count===0)?[run.marker]:[]);
+ const planPerimeter=perimeter&&downpipeMarkers.length?{...perimeter,points:[...perimeter.points,...downpipeMarkers]}:perimeter;
  const specialFeatures=useMemo(()=>v?extractRoofSpecialFeatures(state,v,perimeter):undefined,[state,v,perimeter]);
  const callbacks=useRef({openSource,openPlan,onSelect});callbacks.current={openSource,openPlan,onSelect};
  const previousBinding=useRef(binding),incomingFocusKey=JSON.stringify(focusSelection);
- useEffect(()=>{if(previousBinding.current===binding)return;previousBinding.current=binding;setSelected(null);setGroupId('');setHidden([]);setComponentFilter('all');callbacks.current.onSelect?.(null);},[binding]);
+ useEffect(()=>{if(previousBinding.current===binding)return;previousBinding.current=binding;setSelected(null);setSelectedPoint(null);setGroupId('');setHidden([]);setComponentFilter('all');callbacks.current.onSelect?.(null);},[binding]);
  useEffect(()=>{setMode(reviewMode??initialTab);},[initialTab,reviewMode,focusRequest,binding]);
  useEffect(()=>{
   if(focusSelection===undefined||!v)return;if(focusSelection===null){setSelected(null);return;}
@@ -85,7 +91,8 @@ export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPr
   const area=face.gross??facePitches.get(face.id)?.slopeEstimate;
   return area==null?[]:[area];
  });
- const selectedFaces=selectedFace?[selectedFace.id]:selectedEdge?.faces??[];
+ const drainageSelection=drainageRuns.find(run=>run.marker?.id===selectedPoint?.id&&selectedPoint?.kind==='downpipe');
+ const selectedFaces=selectedFace?[selectedFace.id]:selectedEdge?.faces??drainageSelection?.faces.map(face=>face.id)??[];
  const select=(kind:'face'|'edge',id:string)=>{setSelectedPoint(null);const faces=kind==='face'?[id]:v.edges.find(e=>e.id===id)?.faces??[],g=activeGroup?.faceIds.some(f=>faces.includes(f))?activeGroup:v.groups.find(g=>g.document&&g.faceIds.some(f=>faces.includes(f)))??v.groups.find(g=>g.faceIds.some(f=>faces.includes(f)));const next={kind,id,sourceHash:v.sourceHash,...(v.page?{page:v.page}:{}),...(g?{groupId:g.id}:{})};setSelected(next);if(kind==='edge'&&componentFilter!=='all'&&roofEdgeCategory(v.edges.find(e=>e.id===id)?.kind??'')!==componentFilter)setComponentFilter('all');if(g)setGroupId(g.id);setHidden(old=>old.filter(f=>!faces.includes(f)));callbacks.current.onSelect?.(next);};
  const selectPoint=(pt:PerimeterPointFeature)=>{setSelected(null);setSelectedPoint(old=>old?.id===pt.id?null:pt);callbacks.current.onSelect?.(null);};
  const selectedMeshKeys=selectedFace?[`face:${selectedFace.id}`]:selectedEdge?Object.entries(activeGroup?.meshEdges??{}).filter(([,id])=>id===selectedEdge.id).map(([key])=>key):[];
@@ -99,7 +106,7 @@ export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPr
   {resolvedPreviewError&&<p role="status" className="qc-owner-warning">{resolvedPreviewError} <QcButton size="sm" disabled={resolvedPreviewBusy} onClick={retryPreview}>Retry preview</QcButton></p>}
   {hasOriginal&&!canOpen&&!usesShared&&<p>Original preview is available through the retained source drawing. Source coordinates are shown below.</p>}
   <div style={{position:'relative'}}>
-   {(!originalOnly||resolvedBackground)&&<RoofSourcePlan view={v} originalOnly={originalOnly} background={resolvedBackground} hidden={hidden} selectedFaces={selectedFaces} selectedEdgeId={selectedEdge?.id} selectedPointId={selectedPoint?.id} perimeter={perimeter} layerFilter={layerFilter} showMarkers={showMarkers} showMeasurements={measurements} pitchLabels={showPitchLabels?Object.fromEntries([...facePitches].map(([id,face])=>[id,face.pitch===null?'?':`${face.pending?'≈':''}${face.pitch}°`])):undefined} showOther={showOther} componentFilter={componentFilter} select={select} selectPoint={selectPoint}/>}
+   {(!originalOnly||resolvedBackground)&&<RoofSourcePlan view={v} originalOnly={originalOnly} background={resolvedBackground} hidden={hidden} selectedFaces={selectedFaces} selectedEdgeId={selectedEdge?.id} selectedPointId={selectedPoint?.id} perimeter={planPerimeter} layerFilter={layerFilter} showMarkers={showMarkers} showMeasurements={measurements} pitchLabels={showPitchLabels?Object.fromEntries([...facePitches].map(([id,face])=>[id,face.pitch===null?'?':`${face.pending?'≈':''}${face.pitch}°`])):undefined} showOther={showOther} componentFilter={componentFilter} select={select} selectPoint={selectPoint}/>}
    {resolvedPreviewBusy&&!resolvedBackground&&<div role="status" className="qc-intel-canvas-loading"><div className="qc-intel-spinner" aria-hidden="true"/><span>Loading drawing preview…</span></div>}
   </div>
  </div>;
@@ -161,11 +168,12 @@ export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPr
    <details><summary>Source references</summary>{(selectedFace?.sourceRefs??selectedEdge?.sourceRefs??[]).map(ref=><p key={ref} style={{overflowWrap:'anywhere'}}>{ref}</p>)}</details>
   </div>}
   {hidden.length>0&&<p>{hidden.length} faces hidden for inspection. <QcButton onClick={()=>setHidden([])}>Show all faces</QcButton></p>}
+  {state.drainageRule&&<DownpipeReview settings={state.drainageRule} runs={drainageRuns} drafts={state.downpipeDrafts??[]} notes={outletNotes} busy={busy} save={saveDownpipeDraft}/>}
   {specialFeatures&&(specialFeatures.drainage.downpipeDiameterMm!==null||specialFeatures.drainage.maxCatchmentPerDownpipeM2!==null||specialFeatures.drainage.specNotes.length>0||specialFeatures.features.length>0)&&<details style={{borderTop:'1px solid var(--qc-border-divider)',paddingTop:8}}>
    <summary style={{fontSize:13}}>
     Drainage, catchments &amp; roof features
     {specialFeatures.drainage.downpipeDiameterMm?` · ${specialFeatures.drainage.downpipeDiameterMm}mm Ø downpipes`:''}
-    {specialFeatures.drainage.minRequiredDownpipes?` (min ${specialFeatures.drainage.minRequiredDownpipes} for ${fmt(specialFeatures.drainage.roofPlanAreaM2,'m²')} catchment)`:''}
+    {!state.drainageRule&&specialFeatures.drainage.minRequiredDownpipes?` (min ${specialFeatures.drainage.minRequiredDownpipes} for ${fmt(specialFeatures.drainage.roofPlanAreaM2,'m²')} catchment)`:''}
     {specialFeatures.features.length>0?` · ${specialFeatures.features.length} feature group${specialFeatures.features.length===1?'':'s'} noted`:''}
    </summary>
    <div className="qc-owner-form" style={{marginTop:10}}>
@@ -174,9 +182,9 @@ export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPr
      <p style={{margin:'4px 0 0',fontSize:13}}>
       {specialFeatures.drainage.downpipeDiameterMm?<>Spec: <strong>{specialFeatures.drainage.downpipeDiameterMm} mm Ø downpipes</strong></>:<>Downpipe specification</>}
       {specialFeatures.drainage.maxCatchmentPerDownpipeM2?<> · max catchment <strong>{specialFeatures.drainage.maxCatchmentPerDownpipeM2} m² / downpipe</strong></>:null}
-      {specialFeatures.drainage.minRequiredDownpipes&&specialFeatures.drainage.roofPlanAreaM2?<> · Roof plan area <strong>{fmt(specialFeatures.drainage.roofPlanAreaM2,'m²')}</strong> → minimum <strong>{specialFeatures.drainage.minRequiredDownpipes} downpipes</strong></>:null}
+      {!state.drainageRule&&specialFeatures.drainage.minRequiredDownpipes&&specialFeatures.drainage.roofPlanAreaM2?<> · Roof plan area <strong>{fmt(specialFeatures.drainage.roofPlanAreaM2,'m²')}</strong> → minimum <strong>{specialFeatures.drainage.minRequiredDownpipes} downpipes</strong></>:null}
      </p>
-     {specialFeatures.drainage.spoutingRuns.length>0&&<div className="qc-owner-table" style={{marginTop:8}}><table><thead><tr><th>Spouting run</th><th>Length</th><th>Draining faces</th><th>Catchment area</th></tr></thead><tbody>
+     {!state.drainageRule&&specialFeatures.drainage.spoutingRuns.length>0&&<div className="qc-owner-table" style={{marginTop:8}}><table><thead><tr><th>Spouting run</th><th>Length</th><th>Draining faces</th><th>Catchment area</th></tr></thead><tbody>
       {specialFeatures.drainage.spoutingRuns.map(run=><tr key={run.edgeId}><td><strong>{run.label}</strong></td><td>{fmt(run.lengthM,'m')}</td><td>{run.faceIds.map(id=>v.faces.find(f=>f.id===id)?.label??id).join(', ')}</td><td>{run.faceAreaM2>0?fmt(run.faceAreaM2,'m²'):'—'}</td></tr>)}
      </tbody></table></div>}
      {specialFeatures.drainage.specNotes.length>0&&<ul style={{margin:'8px 0 0',paddingLeft:18,fontSize:12,color:'var(--qc-text-secondary)'}}>
