@@ -94,3 +94,19 @@ test('pitch remediation rejects forged approvals, unknown faces, duplicate faces
  assert.throws(()=>prepareImagePitchCorrection({...s,attempts:[]},base,actor,at));
  assert.equal(prepareImagePitchCorrection(s,{...base,faces:[{faceId:'scan-face-1',pitch:0},{faceId:'scan-face-2',pitch:75}]},actor,at).faces.length,2);
 });
+
+test('a saved roof review adds scan-bound draft evidence without changing commercial or pitch state',async()=>{
+ const {prepareSavedRoofReview,currentSavedRoofReview}=await import('../../app/lib/intelligence/owner-pilot/saved-roof-review');
+ const s=fixture();
+ const observation={view:'Elevation on A',kind:'elevation',a:{x:100,y:150},b:{x:200,y:100},printedDegrees:null,
+  faceMatches:[{faceNumber:2,inferred:true,reason:'The section and joining roof junction support the assignment.'}]};
+ const draft={sourceHash,imageHash,page:3,scanId:currentPageScan(s)!.requestId,pitches:[observation],checks:['Verify the two downpipe routes.']};
+ const saved={...s,savedRoofReview:prepareSavedRoofReview(s,draft)};
+ assert.equal(currentSavedRoofReview(saved)?.pitches[0].degrees,26.6);
+ assert.equal(currentSavedRoofReview({...saved,plan:{...s.plan!,hash:'c'.repeat(64)}}),undefined);
+ assert.throws(()=>prepareSavedRoofReview(s,{...draft,page:1}),/current saved roof scan/);
+ assert.throws(()=>prepareSavedRoofReview(s,{...draft,pitches:[{...observation,faceMatches:[{...observation.faceMatches[0],faceNumber:3}]}]}),/matching roof face/);
+ assert.equal(saved.imagePitchCorrection,undefined);
+ assert.equal(agentCandidateRoof(saved)?.faces[1].pitch,null);
+ assert.equal(agentCandidateRoof(saved)?.inputFingerprint,agentCandidateRoof(s)?.inputFingerprint);
+});

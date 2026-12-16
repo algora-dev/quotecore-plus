@@ -7,6 +7,7 @@ const operations=new Set(`file-mint file-register file-open file-select file-pri
 operations.add('native-quote-edit-review');
 operations.add('native-quote-edit-approve');
 operations.add('agent-image-scale-evidence');
+operations.add('agent-save-roof-review');
 operations.add('agent-image-scale-confirm');
 operations.add('agent-pdf-footprint');
 operations.add('agent-retry-native');

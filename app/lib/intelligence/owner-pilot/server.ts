@@ -20,6 +20,7 @@ import {imageScaleTargetId} from './page-image-binding';
 import {requestPageTriageCandidate,verifiedPageTriageImage} from './page-triage-provider.server';
 import {validatePageTriageContext,type PageTriageContext} from './pdf-page-selection';
 import {PAGE_TRIAGE_PROMPT_VERSION} from './page-triage-provider';
+import {prepareSavedRoofReview} from './saved-roof-review';
 import {buildReviewTasks,validateReviewTaskAction,recordReviewTaskResolution,prepareReviewScopeAction,isHardTransferBlocker} from './review-tasks';
 import {AGENT_MAX_CALLS,AGENT_MODEL,AGENT_REASONING,AGENT_PROMPT_VERSION,AGENT_KNOWLEDGE_VERSION,applyChoice,autoCalibration,candidateGroups,currentAgent,deterministicChoice,nativeChoice,ownerCalibration,possiblePages,validateChoice,selectedAgentIds,provisionalCalibration,nextCalibration,calibrationAssessment,calibrationReadyForHandoff,effectiveAgentCalibration,type EstimatingAgent,type AgentReceipt} from './estimating-agent';
 import {requestAgentDecision,agentProviderReady} from './agent-provider.server';
@@ -879,6 +880,12 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   if(action==='agent-image-calibrate'){
    const binding=confirmImageCalibration(s,body.calibration);
    return {job:await persist(row,{...invalidateAgentReview(s),...binding},{...prior,extraction:'image',page:s.plan!.page,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,message:'Known span confirmed. Recalculating every affected measurement and native price.'})};
+  }
+  if(action==='agent-save-roof-review'){
+   idle(row);
+   if(prior.stage!=='review'||prior.extraction!=='image')throw Error('Open the current image review before saving draft evidence.');
+   const savedRoofReview=prepareSavedRoofReview(s,body.review);
+   return {job:await persist(row,{...s,savedRoofReview},prior)};
   }
   if(action==='agent-image-pitches'){
    if(prior.extraction!=='image'&&sourceKind!=='image')throw Error('Choose the current image candidate before editing its pitches');

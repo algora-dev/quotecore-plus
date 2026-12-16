@@ -10,6 +10,7 @@ import {RoofSourcePlan,type PerimeterLayerFilter} from './RoofSourcePlan';
 import {roofEdgeCategory,roofMeasurementLabel} from '@/app/lib/intelligence/structured-geometry/roof-review-display';
 import {renderNativePlanPreview,readRetainedPlanImage,type SharedPlanPreviewState} from './native-plan-preview';
 import {QcButton} from '../ui/v2/QcButton';
+import {currentSavedRoofReview} from '@/app/lib/intelligence/owner-pilot/saved-roof-review';
 import {currentPageScan} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
 import {suggestedRoofPitches} from '@/app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
 import {imageRoofReview} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
@@ -65,7 +66,8 @@ export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPr
  if(!v)return null;
  const activeGroup=v.groups.find(g=>g.id===groupId)??v.groups.find(g=>g.document)??v.groups[0],visible=v.faces.filter(f=>!hidden.includes(f.id)),selectedFace=selected?.kind==='face'?v.faces.find(f=>f.id===selected.id):undefined,selectedEdge=selected?.kind==='edge'?v.edges.find(e=>e.id===selected.id):undefined;
  const scan=v.method==='image-scan'?currentPageScan(state):undefined;
- const pitchReadings=scan?.drawingPitches??[];
+ const draft=scan?currentSavedRoofReview(state):undefined;
+ const pitchReadings=[...(scan?.drawingPitches??[]),...(draft?.pitches??[])];
  const suggestions=suggestedRoofPitches(pitchReadings,scan?.geometry.faces.length??0);
  const hasScaleIssue=!!scan&&!!imageRoofReview(state).scaleIssue;
  const facePitches=new Map(v.faces.map((face,index)=>{
@@ -113,6 +115,16 @@ export function UnifiedRoofReview({state,busy=false,openSource,openPlan,sharedPr
     {onEdit&&<QcButton size="sm" variant="ghost" disabled={busy} onClick={onEdit}>{imageRoute?'Edit scanned pitches':'Pitch / edge notes'}</QcButton>}
    </div>
   </div>
+  {draft&&mode!=='3d'&&<section aria-label="Roof review pass" className="qc-owner-form">
+   <h4>Roof review pass</h4>
+   <ul className="qc-owner-actions">
+    {(['ridge','valley'] as const).map(kind=>{
+     const edges=v.edges.filter(edge=>edge.id.startsWith('scan-edge-')&&edge.kind===kind&&edge.projected!==null);
+     return edges.length?<li key={kind}><strong>{kind==='ridge'?'Ridge':'Valley'}</strong> · {fmt(edges.reduce((sum,edge)=>sum+edge.projected!,0),'m')} on plan</li>:null;
+    })}
+   </ul>
+   {draft.checks.length>0&&<details><summary>Items to check</summary><ul className="grid gap-2">{draft.checks.map((check,index)=><li key={index}>{check}</li>)}</ul></details>}
+  </section>}
   {mode!=='3d'&&perimeter&&<div className="qc-intel-perimeter-strip" aria-label="Perimeter and corner summary">
    <button type="button" className={`qc-intel-perimeter-chip${layerFilter==='all'?' is-active':''}`} onClick={()=>{setLayerFilter('all');setComponentFilter('all');}}>All edges ({v.edges.length})</button>
    <button type="button" className={`qc-intel-perimeter-chip${layerFilter==='fascia'?' is-active':''}`} title="Fascia includes eaves plus rakes/barges" onClick={()=>{setLayerFilter(f=>f==='fascia'?'all':'fascia');setComponentFilter('all');}}><span className="qc-intel-dot" style={{background:'#0f766e'}}/>Fascia (Eaves + Barges) · {fmt(perimeter.fasciaLengthM,'m')}</button>

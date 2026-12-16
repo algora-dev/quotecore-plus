@@ -3,6 +3,7 @@
 import {useState, type MouseEvent} from 'react';
 import {QcButton} from '../ui/v2/QcButton';
 import type {Plan, Point, State} from '@/app/lib/intelligence/owner-pilot/core';
+import {currentSavedRoofReview} from '@/app/lib/intelligence/owner-pilot/saved-roof-review';
 import {currentPageScan} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
 import {applyImagePitchCorrection} from '@/app/lib/intelligence/owner-pilot/image-corrections';
 import {imageRoofReview} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
@@ -38,12 +39,14 @@ function PitchFields({state, busy, open, save}: Props) {
   const [selectedFace, setSelectedFace] = useState<number | null>(null);
   const {pitchIssue, coverageIssue, pitchEvidence} = imageRoofReview(state);
   const confirmAll = new Set(pitchEvidence.map(item => item.degrees)).size > 1;
-  const readings = [...(scan.drawingPitches ?? []), ...manual];
+  const draft = currentSavedRoofReview(state);
+  const readings = [...(scan.drawingPitches ?? []), ...(draft?.pitches ?? []), ...manual];
   const {preview, retry} = useRetainedDrawingImage(open, plan);
   const background = typeof preview === 'object' ? preview.url : '';
   const suggestions = suggestedRoofPitches(background ? readings : [], scan.geometry.faces.length);
   const values = effective.geometry.faces.map((face, index) => {
-    const initial = face.pitch ?? (state.imagePitchCorrection ? undefined : suggestions[index].degrees);
+    const fromDraft = draft?.pitches.some(pitch => pitch.faceMatches?.some(match => match.faceNumber === index + 1));
+    const initial = face.pitch ?? (!state.imagePitchCorrection || fromDraft ? suggestions[index].degrees : undefined);
     return edits[index] ?? (initial === undefined ? '' : String(initial));
   });
   const mapPitches: FaceMapPitch[] = values.map((value, index) => {

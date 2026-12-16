@@ -49,6 +49,10 @@ window.render=(mode='provisional')=>{
   const state={...initialState('Synthetic job','Roof covering'),source,plan,
     attempts:[{id:'scan',state:'completed',sourcePage:mode==='stale'?2:3,scan:saved}],
     estimatingAgent:{version:1,revision:1,sourceHash:source.hash,extraction:'image',page:3,stage:'review',mode:'agent',group:null,receipts:[]}};
+  if (mode==='pitch') {
+    state.savedRoofReview={...identity,scanId:scan.requestId,pitches:[saved.drawingPitches.pop()],checks:['Check the assumed downpipe locations.']};
+    saved.geometry.edges=[{kind:'ridge',points:[{x:70,y:70},{x:540,y:70}]},{kind:'valley',points:[{x:540,y:70},{x:720,y:280}]}];
+  }
   if (mode==='recover') {
     state.estimatingAgent={...state.estimatingAgent,stage:'image',extraction:'native'};
     state.attempts=[{id:'old-scan',sourceHash:source.hash,imageHash:plan.hash,sourcePage:plan.page,state:'failed',
@@ -204,6 +208,9 @@ async function main() {
     const sourcePlan = () => query('svg[aria-label="Source plan with selectable roof faces and edges"]');
     await wait(() => sourcePlan()?.textContent.includes('F3 · ≈29°'));
     assert.ok(sourcePlan().textContent.includes('F4 · ?'));
+    const reviewPass = query('[aria-label="Roof review pass"]');
+    assert.match(reviewPass.textContent,/Ridge.*on plan.*Valley.*on plan/);
+    assert.match(reviewPass.textContent,/Check the assumed downpipe locations/);
     assert.match(document.body.textContent,/estimated sloping area\s+across 3 of 4 faces including pending pitches/);
     const toggle = [...document.querySelectorAll('label')].find(label => label.textContent.trim()==='Pitch labels').querySelector('input');
     toggle.click();
