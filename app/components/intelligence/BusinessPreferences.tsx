@@ -2,13 +2,12 @@
 import {useEffect,useRef,useState} from 'react';
 import {QcButton} from '../ui/v2/QcButton';
 import {ROOF_REQUIREMENTS,type RequirementId} from '@/app/lib/intelligence/roofing/requirements';
-import {DrainageRuleEditor} from './DrainageRuleEditor';
 import type {BusinessMemoryView,BusinessPreference,ChecklistPreference,FollowupPreference,MemoryConflict,QuotePreference} from '@/app/lib/intelligence/owner-pilot/business-memory';
 
 export type BusinessPreferencesView={
  preferences:BusinessMemoryView['preferences'];
  conflicts:MemoryConflict[];
- records:{id:string;version:number;subject:string;scope:'company'|'user';preference:BusinessPreference}[];
+ records:{id:string;subject:string;scope:'company'|'user';preference:BusinessPreference}[];
  components:{id:string;name:string;requirement:RequirementId|null}[];
  templates:{id:string;name:string}[];
  revision:string;
@@ -84,8 +83,6 @@ export function BusinessPreferences({busy,run,command}:Props){
   const result=await command('business-preference-save',{scope,approved:true,preference:{kind:'followup',title:followTitle.trim(),event:followEvent,afterDays:Number(followDays),requireNoResponse:followNoResponse,guidance:followGuidance.trim(),mode:'remember-only'}});
   setFollowApproved(false);setFollowTitle('');setFollowGuidance('');await accept(result);setStatus('Communication preference remembered. No email has been scheduled or sent.');
  });
- const drainageRecords=data?.records.filter(record=>record.scope===scope&&record.preference.kind==='drainage')??[];
- const savedDrainage=drainageRecords[0];
  function describe(preference:BusinessPreference){
   if(preference.kind==='drainage')return `Downpipe rule · ${preference.enabled?'Suggestions enabled':'Suggestions off'}${preference.enabled&&preference.continuousAreaM2!==null?` · ${preference.continuousAreaM2} m² per continuous-gutter outlet`:''}`;
   if(preference.kind==='profile-line-prices')return `Hide customer line prices on new Intelligence quotes for ${preference.profileFamily.replace('-',' ')} roof coverings · Reviewed quote saved ${new Date(preference.quoteUpdatedAt).toLocaleString()}`;
@@ -115,10 +112,6 @@ export function BusinessPreferences({busy,run,command}:Props){
    {data.conflicts.length>0&&<div className="qc-owner-warning" role="status"><h3>Some saved instructions disagree</h3><p>Remove the outdated preference below. Intelligence will flag the affected choice while continuing other work.</p><ul>{data.conflicts.map(c=><li key={c.subject}>{conflictLabel(c)} · {c.scope==='user'?'My account':c.scope==='company'?'Company':'This job'}</li>)}</ul></div>}
    <label>Save these preferences for<select className="qc-owner-input" disabled={busy} value={scope} onChange={e=>changeScope(e.target.value as 'company'|'user')}><option value="company">Everyone in this company</option><option value="user">Only my account</option></select></label>
    <p>A personal preference overrides the matching company preference. The job’s drawing and specification still determine what is suitable.</p>
-   {drainageRecords.length<=1&&<DrainageRuleEditor key={`${scope}:${savedDrainage?.id??''}:${savedDrainage?.version??0}`} saved={savedDrainage?.preference.kind==='drainage'?savedDrainage.preference:undefined} busy={busy} save={preference=>run('Saving downpipe rule',async()=>{
-    await accept(await command('business-preference-save',{scope,approved:true,preference,ruleId:savedDrainage?.id,ruleVersion:savedDrainage?.version}));
-    setStatus('Downpipe settings saved for new jobs.');
-   })}/>}
    <fieldset className="qc-owner-form m-0 min-w-0 border-0 p-0" disabled={busy}><legend className="font-semibold">Preferred products</legend>
     <div className="qc-owner-grid"><label>Roof item<select className="qc-owner-input" value={requirement} onChange={e=>{setRequirement(e.target.value as RequirementId);setLibraryId('');setProductApproved(false);}}>{ROOF_REQUIREMENTS.map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
      <label>Product from the company library<select className="qc-owner-input" value={libraryId} onChange={e=>{setLibraryId(e.target.value);setProductApproved(false);}}><option value="">{choices.length?'Choose a product':'No matching product available'}</option>{choices.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label></div>

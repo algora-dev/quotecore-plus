@@ -23,7 +23,7 @@ import {PAGE_TRIAGE_PROMPT_VERSION} from './page-triage-provider';
 import {buildRoofReview} from '../structured-geometry/roof-review-view';
 import {derivePerimeterFeatures} from '../structured-geometry/roof-perimeter-features';
 import {deriveDownpipeRuns,drawingOutletNotes,saveDownpipeDraft} from '../structured-geometry/downpipe-review';
-import {defaultDrainageRule} from './drainage-rule';
+import {defaultDrainageRule,parseDrainageRule} from './drainage-rule';
 import {prepareSavedRoofReview} from './saved-roof-review';
 import {buildReviewTasks,validateReviewTaskAction,recordReviewTaskResolution,prepareReviewScopeAction,isHardTransferBlocker} from './review-tasks';
 import {AGENT_MAX_CALLS,AGENT_MODEL,AGENT_REASONING,AGENT_PROMPT_VERSION,AGENT_KNOWLEDGE_VERSION,applyChoice,autoCalibration,candidateGroups,currentAgent,deterministicChoice,nativeChoice,ownerCalibration,possiblePages,validateChoice,selectedAgentIds,provisionalCalibration,nextCalibration,calibrationAssessment,calibrationReadyForHandoff,effectiveAgentCalibration,type EstimatingAgent,type AgentReceipt} from './estimating-agent';
@@ -317,6 +317,43 @@ export async function executeAssistantInterview(a:Access,host:string,body:unknow
 }
 export async function execute(a:Access,host:string,body:Record<string,unknown>,trace?:ReturnType<typeof supportTrace>,nativeConfirm=false){const action=body.action;if(action==='roof-cost-handoff-confirm'&&!nativeConfirm)throw Error('Use the native review to confirm the estimate');if(typeof action==='string'&&action.startsWith('bip-')){const ports=bipPorts(a,trace);let interviewAccess=false;if(ports.interviewEnabled?.()){try{const {access}=await requestAccess('p3');interviewAccess=access.companyId===a.company&&access.userId===a.user&&access.phases.p1&&access.permissions.settings==='edit';}catch{/* Historical evidence remains available without assistant access. */}}ports.interviewEnabled=()=>interviewAccess;ports.knowledgeEnabled=()=>interviewAccess&&process.env.QC_INTELLIGENCE_BIP_KNOWLEDGE_QUALIFIED==='true';return executeBip({company:a.company,user:a.user,ports},body,async()=>{const fresh=await authorize(host);if(fresh.company!==a.company||fresh.user!==a.user)throw Error('Company access changed');});}if(action==='list'){const {data,error}=await a.db.from(jobs).select(OWNER_JOB_LIST_SELECT).eq('company_id',a.company).eq('user_id',a.user).neq('id',bipId(a.company,a.user)).order('updated_at',{ascending:false}).limit(50);if(error)throw Error('Intelligence database is not configured. Ask the installer to apply the pilot migration.');const rows=(data??[]) as unknown as {id:string}[];const [linkedWorkspaces,remaining]=await Promise.all([rows.length?readLinkedWorkspaces(a.db,a.company,a.user,'',rows.map(r=>r.id)).catch(()=>({})):{},budget(a)]);return {jobs:rows,linkedWorkspaces,scanRoutingEnabled:scanRoutingQualified(),agentEnabled:agentEnabled(),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,budget:remaining};}
  if(action==='agent-status'){if(!agentEnabled())throw Error('Single-job intelligence is not enabled');return {workerStatus:await geometryWorkerStatus(),agentLive:agentProviderReady(),agentModel:AGENT_MODEL};}
+ if(action==='drainage-preferences'||action==='drainage-preference-save'){
+  const subject=BUSINESS_PREFERENCE_PREFIX+'drainage';
+  const history=(await visibleRules(a)).filter(row=>row.record.subject===subject);
+  const active=history.filter(row=>!row.revokedAt&&activeMemory(row.record,memoryContext(a)));
+  const native=await requestIntelligenceNativeAccess('p3').catch(()=>null);
+  const companyEditable=!!native&&native.access.companyId===a.company&&native.access.userId===a.user&&native.access.permissions.settings==='edit';
+  if(action==='drainage-preference-save'){
+   const scope=body.scope;
+   if(body.approved!==true||(scope!=='company'&&scope!=='user'))throw Error('Review and approve the downpipe rule.');
+   if(scope==='company'){
+    if(!native||!companyEditable)throw Error('Company downpipe rules require current settings permission.');
+    const fresh=await freshIntelligenceNativeAccess(native.client,native.access,'p3');
+    if(fresh.permissions.settings!=='edit')throw Error('Settings permission changed.');
+   }
+   const preference=parseDrainageRule(body.preference);
+   const matching=active.filter(row=>row.record.scope.kind===scope);
+   const prior=matching[0]?.record;
+   if(matching.length>1||prior?.id!==(body.ruleId??undefined)||prior?.version!==(body.ruleVersion??undefined))
+    throw Error('The downpipe rule changed. Refresh Teach Intelligence to review it.');
+   let rule=makeBusinessPreference(a.company,a.user,prior?.id??businessPreferenceSlot(history,a.company,a.user,preference,scope),preference,scope,Date.now());
+   if(prior){
+    const version=prior.version+1;
+    rule=parseMemory({...rule,version,approval:{...rule.approval,version}});
+   }
+   const write=prior
+    ? await a.db.from(rules).update({record:rule}).eq('id',prior.id).eq('company_id',a.company).eq('record->>version',String(prior.version)).is('revoked_at',null).select('id').maybeSingle()
+    : await a.db.from(rules).insert({id:rule.id,company_id:a.company,user_id:a.user,record:rule}).select('id').single();
+   if(write.error||!write.data)throw Error('Downpipe rule was not saved. Refresh Teach Intelligence before trying again.');
+   const saved=(await visibleRules(a)).find(row=>row.record.id===rule.id&&!row.revokedAt);
+   if(!saved||canonicalJson(saved.record)!==canonicalJson(rule))throw Error('Downpipe rule readback was not confirmed.');
+   const index=active.findIndex(row=>row.record.id===rule.id);
+   if(index===-1)active.push(saved);
+   else active[index]=saved;
+  }
+  return {drainagePreferences:{companyEditable,records:active.filter(row=>row.record.scope.kind==='user'||companyEditable)
+   .map(({record})=>({id:record.id,version:record.version,scope:record.scope.kind,preference:parseDrainageRule(JSON.parse(record.content))}))}};
+ }
  if(action==='business-preferences'||action==='business-preference-save'){
   const {client,access}=await requestIntelligenceNativeAccess('p3');
   if(access.companyId!==a.company||access.userId!==a.user||access.permissions.settings!=='edit'||access.permissions.components==='hidden')throw Error('Business preferences require current settings permission.');
@@ -343,28 +380,22 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
     raw=stock;
    }
    const preference=parseBusinessPreference(raw);
+   if(preference.kind==='drainage')throw Error('Use the Downpipe rule panel in Teach Intelligence.');
    if(preference.kind==='quantity-column')throw Error('Use the private interview to approve a personal quantity column preference.');
    if(preference.kind==='profile-line-prices')throw Error('Review the saved change on its linked Intelligence job.');
    if(preference.kind==='quote'&&preference.templateId&&!templates.data.some(t=>t.id===preference.templateId))throw Error('Choose a current presentation template from this business.');
    const preferenceHistory=await visibleRules(a);
-   let rule=makeBusinessPreference(a.company,a.user,businessPreferenceSlot(preferenceHistory,a.company,a.user,preference,body.scope),preference,body.scope,Date.now());
+   const rule=makeBusinessPreference(a.company,a.user,businessPreferenceSlot(preferenceHistory,a.company,a.user,preference,body.scope),preference,body.scope,Date.now());
    const prior=preferenceHistory.find(r=>!r.revokedAt&&activeMemory(r.record,memoryContext(a))&&r.record.scope.kind===rule.scope.kind&&r.record.subject===rule.subject);
-   if(prior&&preference.kind!=='drainage')throw Error('Remove the current preference before saving a replacement; its history will be retained.');
-   if(preference.kind==='drainage'&&(prior?.record.id!==(body.ruleId??undefined)||prior?.record.version!==(body.ruleVersion??undefined)))throw Error('The downpipe rule changed. Refresh preferences and review the saved revision.');
+   if(prior)throw Error('Remove the current preference before saving a replacement; its history will be retained.');
    const fresh=await freshIntelligenceNativeAccess(client,access,'p3');
    if(fresh.permissions.settings!=='edit')throw Error('Settings permission changed.');
-   if(prior){
-    const version=prior.record.version+1;
-    rule=parseMemory({...rule,id:prior.record.id,sourceIds:[prior.record.id],version,approval:{...rule.approval,version}});
-   }
-   const write=prior
-    ? await a.db.from(rules).update({record:rule}).eq('id',rule.id).eq('company_id',a.company).eq('record->>version',String(prior.record.version)).is('revoked_at',null).select('id').maybeSingle()
-    : await a.db.from(rules).insert({id:rule.id,company_id:a.company,user_id:a.user,record:rule}).select('id').single();
-   if(write.error||!write.data)throw Error('Business preference was not confirmed. Reload saved preferences before trying again.');
+   const {error}=await a.db.from(rules).insert({id:rule.id,company_id:a.company,user_id:a.user,record:rule});if(error)throw Error('Business preference was not confirmed. Reload saved preferences before trying again.');
    const saved=(await visibleRules(a)).find(r=>r.record.id===rule.id&&!r.revokedAt);if(!saved||canonicalJson(saved.record)!==canonicalJson(rule))throw Error('Business preference readback was not confirmed.');
   }
-  const memory=prepareBusinessMemory(await readCurrentBusinessRules(a.db,memoryContext(a)),memoryContext(a));
-  return {businessPreferences:{preferences:memory.preferences,conflicts:memory.conflicts,records:(await visibleRules(a)).filter(r=>!r.revokedAt&&activeMemory(r.record,memoryContext(a))&&isBusinessPreference(r.record.subject)).map(r=>r.record).map(m=>({id:m.id,version:m.version,subject:m.subject,scope:m.scope.kind,preference:parseBusinessPreference(JSON.parse(m.content))})),components:lib.rows.flatMap(r=>{const c=classifyRoofComponent(r,lib.metadata);return c.requirement&&!c.conflict?[{id:String(r.id),name:String(r.name),requirement:c.requirement}]:[];}),templates:templates.data.map(t=>({id:t.id,name:t.name})),revision:memory.revision}};
+  const context=memoryContext(a);
+  const memory=prepareBusinessMemory((await readCurrentBusinessRules(a.db,context)).filter(row=>row.record.subject!==BUSINESS_PREFERENCE_PREFIX+'drainage'),context);
+  return {businessPreferences:{preferences:memory.preferences,conflicts:memory.conflicts,records:(await visibleRules(a)).filter(r=>!r.revokedAt&&activeMemory(r.record,memoryContext(a))&&isBusinessPreference(r.record.subject)&&r.record.subject!==BUSINESS_PREFERENCE_PREFIX+'drainage').map(r=>r.record).map(m=>({id:m.id,subject:m.subject,scope:m.scope.kind,preference:parseBusinessPreference(JSON.parse(m.content))})),components:lib.rows.flatMap(r=>{const c=classifyRoofComponent(r,lib.metadata);return c.requirement&&!c.conflict?[{id:String(r.id),name:String(r.name),requirement:c.requirement}]:[];}),templates:templates.data.map(t=>({id:t.id,name:t.name})),revision:memory.revision}};
  }
  if(action==='rules')return {rules:(await visibleRules(a)).filter(r=>!isRoofMethod(r.record.subject))};
  if(action==='company-defaults'){return {defaults:defaultsStatus(await visibleRules(a),a.company,a.user,Date.now())};}
@@ -380,7 +411,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
  if(action==='revoke'){
   const id=uuid(body.ruleId),r=(await visibleRules(a)).find(x=>x.record.id===id&&!x.revokedAt);
   if(!r||isRoofMethod(r.record.subject))throw Error('Rule unavailable');
-  if(r.record.subject===BUSINESS_PREFERENCE_PREFIX+'drainage'){
+  if(r.record.subject===BUSINESS_PREFERENCE_PREFIX+'drainage'&&r.record.scope.kind==='company'){
    const {client,access}=await requestIntelligenceNativeAccess('p3');
    if(access.companyId!==a.company||access.userId!==a.user||access.permissions.settings!=='edit')throw Error('Downpipe rules require current settings permission.');
    const fresh=await freshIntelligenceNativeAccess(client,access,'p3');

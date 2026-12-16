@@ -12,6 +12,7 @@ const root = path.resolve(__dirname, '../..');
 const entry = String.raw`
 import React from 'react';
 import {createRoot} from 'react-dom/client';
+import {DrainageRulePanel} from './app/components/intelligence/DrainageRuleEditor';
 import {JobWorkbench} from './app/components/intelligence/JobWorkbench';
 import {defaultDrainageRule} from './app/lib/intelligence/owner-pilot/drainage-rule';
 import {initialState,measure} from './app/lib/intelligence/owner-pilot/core';
@@ -84,6 +85,10 @@ window.render=(mode='provisional')=>{
     command={async(action,fields)=>{window.calls.push({action,fields});}}
   /></div></main>);
 };
+window.renderTeach=()=>ui.render(<DrainageRulePanel busy={false} run={(_,work)=>work()} command={async(action,fields)=>{
+  window.calls.push({action,fields});
+  return {drainagePreferences:{companyEditable:false,records:[]}};
+}}/>);
 window.unmount=()=>ui.unmount();
 window.render();
 `;
@@ -303,6 +308,22 @@ async function main() {
     assert.equal(window.calls[4].action,'job-save-downpipe-draft');
     assert.equal(window.calls[4].fields.draft.count,2);
     assert.equal(window.calls[4].fields.draft.dropM,4.85);
+    window.renderTeach();
+    await wait(()=>button(/^Load downpipe rule$/));
+    button(/^Load downpipe rule$/).click();
+    await wait(()=>button(/^Save downpipe rule$/));
+    assert.equal(window.calls[5].action,'drainage-preferences');
+    assert.match(document.body.textContent,/Applies to new jobs you create/);
+    assert.equal(query('select[aria-label="Apply downpipe rule to"]'),null);
+    assert.equal(button(/^Save downpipe rule$/).disabled,true);
+    const approveRule=[...document.querySelectorAll('label')].find(label=>/Apply these settings to new jobs/.test(label.textContent));
+    approveRule.querySelector('input').click();
+    await wait(()=>!button(/^Save downpipe rule$/).disabled);
+    button(/^Save downpipe rule$/).click();
+    await wait(()=>window.calls.length===7);
+    assert.equal(window.calls[6].action,'drainage-preference-save');
+    assert.equal(window.calls[6].fields.scope,'user');
+    assert.equal(window.calls[6].fields.approved,true);
     window.unmount();
     assert.deepEqual(errors,[]);
     console.log('PASS: rendered workbench, retained PNG, source-bound scale marks, zoom, original-page comparison, review states, command consent, preview recovery, scoped pitch confirmation, pending downpipe edits and cleanup.');
