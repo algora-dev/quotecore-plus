@@ -27,6 +27,14 @@ test('native PDF calibration projects once into the exact rendered frame; unifor
  assert.ok(Math.abs(after.lengths.find(x=>x.kind==='gutter')!.projected!/before.lengths.find(x=>x.kind==='gutter')!.projected!-2)<1e-12);
  assert.equal(geometry.faces[0].points[1].x,120);
 });
+test('retained mixed-scale roof can opt in to verified scale without recording owner confirmation', {skip:!process.env.QC_RETAINED_ROOF_REPLAY},()=>{
+ const {state:s}=JSON.parse(readFileSync(process.env.QC_RETAINED_ROOF_REPLAY!,'utf8')) as {state:State};
+ const base={...s,calibration:null,scanCalibration:undefined};
+ const result=suggestedImageCalibration({...base,autoApplyVerifiedScale:true});
+ assert.equal(result.binding?.status,'verified');
+ assert.equal(result.calibration?.metres,5);
+ assert.equal(suggestedImageCalibration({...base,autoApplyVerifiedScale:false}).binding?.status,'provisional');
+});
 test('stale PDF view or source frame can never promote provisional 1:100 to confirmed scale',()=>{
  for(const field of ['viewId','sourceFrame'] as const){const s=scale(state(),200);s.pdfEvidence!.agentCalibration![field]='another-drawing';const result=suggestedImageCalibration(s);assert.equal(result.binding?.status,'provisional');assert.ok(result.binding?.reason.includes('1:100'));}
 });

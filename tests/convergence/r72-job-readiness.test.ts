@@ -22,6 +22,20 @@ test('real native blockers and suggested business checks stay distinct and retai
  const result=buildJobReadiness(input);assert.equal(result.status,'needs-input');assert.equal(result.canPrepareEstimate,false);assert.equal(result.required[0],held);assert.equal(result.suggested[0],suggestion);assert.equal(result.recorded[0],done);
  input.packet=packet([suggestion,done]);assert.equal(buildJobReadiness(input).status,'review-suggested');assert.equal(buildJobReadiness(input).canPrepareEstimate,true);
 });
+test('unproven scope stays accessible while only explicit scope and technical blockers lead review',()=>{
+ const scope=Array.from({length:15},(_,i)=>task('quantity:'+i,'held','blocker','geometry'));
+ const input={...ready(),packet:packet(scope)};
+ const draft=buildJobReadiness(input);
+ assert.equal(draft.canPrepareEstimate,true);
+ assert.deepEqual(draft.required,[]);
+ assert.deepEqual(draft.scopeChecks,scope);
+ const included={...scope[0],explicitScope:true as const};
+ const pitch=task('geometry:pitch','held','blocker','geometry');
+ const review=buildJobReadiness({...input,packet:packet([included,...scope.slice(1),pitch])});
+ assert.deepEqual(review.required,[included,pitch]);
+ assert.equal(review.scopeChecks?.length,14);
+ assert.equal(review.canPrepareEstimate,false);
+});
 test('stale packets and unfinished or provisional preparations cannot announce readiness',()=>{
  for(const change of [{packet:packet([],3)},{packet:null},{agentCurrent:false},{agentStage:'audit'},{hasCandidate:false},{hasPrice:false},{scaleReady:false},{provisional:true},{primaryActive:false}]){
   const result=buildJobReadiness({...ready(),...change});assert.equal(result.status,'needs-input',JSON.stringify(change));assert.equal(result.canPrepareEstimate,false);assert.ok(result.missingPreparation.length);

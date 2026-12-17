@@ -16,6 +16,8 @@ import {canRetryNativePdf} from './agent-intake';
 import {effectiveAgentCalibration} from './agent-calibration';
 import {currentRoofFootprint,imageRoofReview,nativeRoofReview} from './image-scale-evidence';
 import {currentPageScan} from './page-image-binding';
+import {suggestedRoofPitches} from './drawing-pitch-evidence';
+import {currentSavedRoofReview} from './saved-roof-review';
 import {applicableBusinessChecklist,type BusinessMemoryView} from './business-memory';
 import {digest} from '../policy/approval';
 import {ensure,record,text,id,hash,integer,list,unique,choice} from '../contracts/validation';
@@ -27,7 +29,7 @@ export type ReviewTaskResolution={version:1;jobId:string;taskId:string;taskFinge
 export type ReviewTask={
  id:string;fingerprint:string;kind:'source'|'calibration'|'geometry'|'scope'|'component'|'business'|'memory'|'estimate';
  status:'held'|'needs-review'|'resolved';priority:'blocker'|'review';title:string;found:string;reason:string;how:string[];
- sourceId:string|null;sourceHash:string|null;requirement?:RequirementId;
+ sourceId:string|null;sourceHash:string|null;requirement?:RequirementId;explicitScope?:true;
  evidence:{kind:'native'|'business-rule';reference:string;label:string}[];actions:ReviewAction[];
  resolution?:ReviewTaskResolution;resolutionSummary?:string;
  guidance?:{origin:'model';explanation:string;suggestedActionId:string};
@@ -144,7 +146,19 @@ export function buildReviewTasks(input:ReviewTasksInput):ReviewTaskPacket{
  const surfaceItems=new Set(['covering','underlay','labour']);
  const missingPitch=!!roof?.faces.some(f=>f.pitch===null)&&[...requested].some(id=>surfaceItems.has(id));
  if(drawingReview?.pitchIssue)add('geometry:pitch',{kind:'geometry',status:'held',priority:'blocker',title:'Resolve the conflicting roof pitches',found:drawingReview.pitchIssue,reason:'Different pitches produce different sloping areas. The proposed footprint only describes a plan area.',how:['Check the roof plan and the supporting elevation or section.','Confirm the pitch of each retained and new face before pricing in Job Space.'],actions:[...(imageRoute?currentPageScan(s):pdf?.document.roofProposal)?[action('edit_geometry','Confirm roof pitches')]:[],action('inspect_plan','Review the pitch evidence'),action('inspect_source','Open original drawing')]},drawingReview.pitchEvidence);
- else if(missingPitch)add('geometry:pitch',{kind:'geometry',status:'held',priority:'blocker',title:'Check missing roof pitches',found:`${roof!.faces.filter(f=>f.pitch===null).length} roof faces have no established pitch.`,reason:'Projected area is available, but the requested surface quantities need pitch evidence for each affected face.',how:['Inspect pitch notes or elevations for the affected faces.','Enter or correct supported face pitches in the geometry review.','Recalculate the affected covering, underlay or labour quantities and native estimate.'],evidence:nativeEvidence(roof!.inputFingerprint,roof!.locator),actions:[action('inspect_plan','Inspect plan'),action('edit_geometry','Edit roof pitches'),action('inspect_3d','Inspect 3D roof')]},roof!.faces);
+ else if(missingPitch&&roof){
+  const scan=imageRoute?currentPageScan(s):undefined;
+  const readings=[...(scan?.drawingPitches??[]),...(currentSavedRoofReview(s)?.pitches??[])];
+  const suggestions=scan?suggestedRoofPitches(readings,scan.geometry.faces.length):[];
+  const missing=roof.faces.flatMap((face,index)=>face.pitch===null?[{label:'F'+(index+1),suggestion:suggestions[index]}]:[]);
+  const unassignedViews=[...new Set(readings.filter(reading=>!reading.faceMatches?.length).map(reading=>reading.view))].slice(0,3);
+  const pending=missing.map(({label,suggestion})=>suggestion?.degrees===undefined?label:label+' ≈'+suggestion.degrees+'°');
+  const unlinked=unassignedViews.length?' Unassigned pitch evidence: '+unassignedViews.join(', ')+'.':'';
+  add('geometry:pitch',{kind:'geometry',status:'held',priority:'blocker',title:missing.length===1?'Check pitch for '+missing[0].label:'Review roof pitches',
+   found:pending.join(', ')+' need pitch confirmation.'+unlinked,reason:'Plan measurements are available. Covering, underlay and other slope-dependent quantities need confirmed pitches.',
+   how:['Open the affected faces and compare the elevation or section evidence.','Confirm supported pitches together.'],
+   evidence:nativeEvidence(roof.inputFingerprint,roof.locator),actions:[action('edit_geometry','Review roof pitches'),action('inspect_plan','Inspect plan')],},[roof.faces,readings]);
+ }
  const heldByRequirement=new Map<string,string[]>();
  for(const held of prepared?.held??[]){
   if(held.requirement==='business-guidance'){
@@ -170,13 +184,13 @@ export function buildReviewTasks(input:ReviewTasksInput):ReviewTaskPacket{
    const absentOnCompleteRoof=!!edgeKinds&&!!roof&&roof.faces.length>0
     &&!edgeKinds.some(kind=>roof.edgeGroupHeld?.includes(kind))&&!roof.edges.some(e=>edgeKinds.includes(e.kind));
    if(absentOnCompleteRoof){
-    add(`quantity:${row.id}`,{kind:'geometry',status:'needs-review',priority:'review',title:`No ${row.label.toLowerCase()} found on this roof`,found:`None found on the extracted roof geometry (0 m).`,reason:'The complete roof outline did not contain any edges of this type. Ignore if not applicable to this roof, or add manually in Job Space if needed.',how:[`Confirm whether ${row.label.toLowerCase()} exists on another drawing or roof section.`,'Leave out if not present on this roof; no zero-rate line is added.'],requirement:row.id,evidence:nativeEvidence(roof!.inputFingerprint,roof!.locator),actions:[action('inspect_plan','Inspect on plan',row.id),action('ignore_scope','Ignore for this quote',row.id)]},row);
+    add(`quantity:${row.id}`,{kind:'geometry',status:'needs-review',priority:'review',title:`No ${row.label.toLowerCase()} found on this roof`,found:`None found on the extracted roof geometry (0 m).`,reason:'The complete roof outline did not contain any edges of this type. Ignore if not applicable to this roof, or add manually in Job Space if needed.',how:[`Confirm whether ${row.label.toLowerCase()} exists on another drawing or roof section.`,'Leave out if not present on this roof; no zero-rate line is added.'],requirement:row.id,...(row.applicability==='applicable'?{explicitScope:true as const}:{}),evidence:nativeEvidence(roof!.inputFingerprint,roof!.locator),actions:[action('inspect_plan','Inspect on plan',row.id),action('ignore_scope','Ignore for this quote',row.id)]},row);
     heldByRequirement.delete(row.id);
     continue;
    }
    add(`quantity:${row.id}`,{kind:'geometry',status:'held',priority:'blocker',title:insulation?'Check insulation coverage and layers':`Check ${row.label.toLowerCase()} measurements`,found:observed?.basis==='projected-length'&&observed.value!==null
     ?`${observed.value.toFixed(2)} m projected on plan is available. A verified physical length is unavailable, so no priced quantity is assumed.`
-    :observed?.value!==null&&observed?.value!==undefined?`${observed.value.toFixed(2)} ${observed.unit==='m2'?'m²':observed.unit} is recorded as ${observed.basis.replace(/-/g,' ')}. The complete physical quantity is held.`:row.reason,reason:insulation?'A roof area and product match cannot establish ceiling or roof-plane insulation coverage.':'A missing or partial measurement is not a zero quantity and cannot supply the full priced item.',how:insulation?['Inspect the source for insulated zones, excluded areas, product systems and layer counts.','Keep insulation unpriced in Intelligence until a separate coverage basis is supported; use the existing native takeoff for an independently measured insulation item.','If this item is not needed in this quote, choose Ignore for this quote. You can restore it later.']:[`Locate ${row.label.toLowerCase()} on the plan and inspect its source evidence.`,'Edit supported geometry or provide the missing measurement in the native review.','If this item is not needed in this quote, choose Ignore for this quote. You can restore it later.'],requirement:row.id,evidence:nativeEvidence(roof!.inputFingerprint,roof!.locator),actions:[action('inspect_plan','Inspect on plan',row.id),...(!insulation?[action('edit_geometry','Edit measurements',row.id)]:[]),action('edit_scope','Review inclusion or exclusion',row.id),action('ignore_scope','Ignore for this quote',row.id)]},row);
+    :observed?.value!==null&&observed?.value!==undefined?`${observed.value.toFixed(2)} ${observed.unit==='m2'?'m²':observed.unit} is recorded as ${observed.basis.replace(/-/g,' ')}. The complete physical quantity is held.`:row.reason,reason:insulation?'A roof area and product match cannot establish ceiling or roof-plane insulation coverage.':'A missing or partial measurement is not a zero quantity and cannot supply the full priced item.',how:insulation?['Inspect the source for insulated zones, excluded areas, product systems and layer counts.','Keep insulation unpriced in Intelligence until a separate coverage basis is supported; use the existing native takeoff for an independently measured insulation item.','If this item is not needed in this quote, choose Ignore for this quote. You can restore it later.']:[`Locate ${row.label.toLowerCase()} on the plan and inspect its source evidence.`,'Edit supported geometry or provide the missing measurement in the native review.','If this item is not needed in this quote, choose Ignore for this quote. You can restore it later.'],requirement:row.id,...(row.applicability==='applicable'?{explicitScope:true as const}:{}),evidence:nativeEvidence(roof!.inputFingerprint,roof!.locator),actions:[action('inspect_plan','Inspect on plan',row.id),...(!insulation?[action('edit_geometry','Edit measurements',row.id)]:[]),action('edit_scope','Review inclusion or exclusion',row.id),action('ignore_scope','Ignore for this quote',row.id)]},row);
    heldByRequirement.delete(row.id);
   }
  }

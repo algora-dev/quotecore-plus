@@ -71,6 +71,11 @@ export function suggestedImageCalibration(s:State):{calibration:Calibration|null
  const viewEvidence=imageScaleEvidenceForState(s);
  if(viewEvidence?.origin==='view-observations'){
   if(!viewEvidence.calibration)return {calibration:null};
+  if(s.autoApplyVerifiedScale&&viewEvidence.status==='verified'){
+   const review=imageRoofReview(s);
+   if(review.canConfirmDetectedScale&&!review.scaleIssue&&!review.coverageIssue)
+    return bind(viewEvidence.calibration,'verified','Verified scale bar and ratio for the selected roof view. Review or correct the evidence at any time.');
+  }
   return bind(viewEvidence.calibration,'provisional','The roof view was measured with its highlighted scale evidence. Confirm the evidence before using the estimate.');
  }
  const p=s.pdfEvidence?.document,a=currentAgent(s);

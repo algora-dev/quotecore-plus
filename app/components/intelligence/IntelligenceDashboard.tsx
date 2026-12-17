@@ -2,7 +2,6 @@
 import { useId, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { QcButton } from '../ui/v2/QcButton';
-import { QcIcon } from '../ui/v2/QcIcon';
 import { IntelligenceDropzone } from './IntelligenceDropzone';
 import { roofScopeGroups, type RoofScopeGroup } from '@/app/lib/intelligence/roofing/intake-scope';
 import type { State } from '@/app/lib/intelligence/owner-pilot/core';
@@ -107,7 +106,6 @@ interface Props {
   linkedWorkspaces?: Record<string, LinkedWorkspaceSummary>;
   busy: boolean;
   agentEnabled: boolean;
-  agentLive: boolean;
   newJobOpen: boolean;
   onToggleNewJob: (open: boolean) => void;
   draftFiles: File[];
@@ -119,10 +117,8 @@ interface Props {
   onScopeChange: (v: string) => void;
   scopeGroups: RoofScopeGroup[];
   onToggleScopeGroup: (group: RoofScopeGroup, checked: boolean) => void;
-  intakeMode: 'native' | 'agent';
-  onIntakeModeChange: (mode: 'native' | 'agent') => void;
-  intakeConsent: boolean;
-  onIntakeConsentChange: (checked: boolean) => void;
+  aiFallbackEnabled: boolean;
+  onOpenSettings: () => void;
   onSubmitNewJob: (saveOnly?: boolean) => void;
   onOpenJob: (id: string) => void;
   onArchiveJob: (job: DashboardJobRow, archived: boolean) => void;
@@ -136,7 +132,6 @@ export function IntelligenceDashboard({
   linkedWorkspaces = {},
   busy,
   agentEnabled,
-  agentLive,
   newJobOpen,
   onToggleNewJob,
   draftFiles,
@@ -148,10 +143,8 @@ export function IntelligenceDashboard({
   onScopeChange,
   scopeGroups,
   onToggleScopeGroup,
-  intakeMode,
-  onIntakeModeChange,
-  intakeConsent,
-  onIntakeConsentChange,
+  aiFallbackEnabled,
+  onOpenSettings,
   onSubmitNewJob,
   onOpenJob,
   onArchiveJob,
@@ -182,7 +175,7 @@ export function IntelligenceDashboard({
     return { active, ready, inProgress, archived };
   }, [jobs]);
 
-  const showUploadBox = newJobOpen || counts.active === 0;
+  const showUploadBox = newJobOpen;
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -211,8 +204,7 @@ export function IntelligenceDashboard({
   const canSubmit =
     !busy &&
     draftFiles.length > 0 &&
-    scopeGroups.length > 0 &&
-    !(agentEnabled && agentLive && intakeMode === 'agent' && !intakeConsent);
+    scopeGroups.length > 0;
 
   return (
     <section className="qc-intel-dashboard" aria-labelledby={`${id}-dash`}>
@@ -220,28 +212,13 @@ export function IntelligenceDashboard({
       <div className="qc-owner-card">
         <div className="qc-owner-line" style={{ borderBottom: showUploadBox ? undefined : 0, paddingBottom: showUploadBox ? undefined : 0 }}>
           <div>
-            <h2 id={`${id}-dash`}>Upload roof plans</h2>
-            <p>Drop a PDF or drawing file to measure, price, and prepare your quote automatically.</p>
+            <h2 id={`${id}-dash`}>Start a job</h2>
           </div>
           <div className="qc-owner-actions">
-            <Link
-              href={`/${workspaceSlug}/job-spaces`}
-              prefetch={false}
-              className="qc-button"
-              data-qc-variant="ghost"
-            >
-              <QcIcon name="folder" />
-              Job Spaces
-            </Link>
-            {counts.active > 0 && (
-              <QcButton
-                variant={showUploadBox ? 'ghost' : 'primary'}
-                disabled={busy}
-                onClick={() => onToggleNewJob(!showUploadBox)}
-              >
-                {showUploadBox ? 'Hide upload' : '+ New job'}
-              </QcButton>
-            )}
+            <QcButton variant="primary" disabled={busy} aria-expanded={showUploadBox}
+              onClick={() => onToggleNewJob(!showUploadBox)}>
+              {showUploadBox ? 'Close new job' : '+ New Job'}
+            </QcButton>
           </div>
         </div>
 
@@ -285,20 +262,18 @@ export function IntelligenceDashboard({
               </div>
             )}
 
+            <label>
+              Job name (optional)
+              <input maxLength={120} className="qc-owner-input" disabled={busy} value={title}
+                onChange={e => onTitleChange(e.target.value)} placeholder="Defaults to the file name" />
+            </label>
+            {agentEnabled && <p className="text-sm">
+              {aiFallbackEnabled ? 'Uses AI if native tools need help.' : 'Uses native tools.'}{' '}
+              <button type="button" className="underline" disabled={busy} onClick={onOpenSettings}>Change defaults</button>
+            </p>}
             <details>
-              <summary>Optional: job name, scope &amp; AI options</summary>
+              <summary>Job scope and notes</summary>
               <div className="qc-owner-form" style={{ marginTop: 10 }}>
-                <label>
-                  Job name (defaults to file name)
-                  <input
-                    maxLength={120}
-                    className="qc-owner-input"
-                    disabled={busy}
-                    value={title}
-                    onChange={(e) => onTitleChange(e.target.value)}
-                    placeholder="e.g. Lot 7 Eccles Green"
-                  />
-                </label>
                 <label>
                   Extra notes for this job
                   <textarea
@@ -331,24 +306,6 @@ export function IntelligenceDashboard({
                     ))}
                   </div>
                 </fieldset>
-                {agentEnabled && agentLive && (
-                  <div className="qc-owner-form">
-                    <label className="qc-owner-check">
-                      <input
-                        type="checkbox"
-                        checked={intakeMode === 'agent' && intakeConsent}
-                        disabled={busy}
-                        onChange={(e) => {
-                          onIntakeModeChange(e.target.checked ? 'agent' : 'native');
-                          onIntakeConsentChange(e.target.checked);
-                        }}
-                      />
-                      <span>
-                        Allow an AI scan if native tools can’t measure the roof
-                      </span>
-                    </label>
-                  </div>
-                )}
               </div>
             </details>
 
@@ -358,7 +315,6 @@ export function IntelligenceDashboard({
                   Upload &amp; prepare estimate →
                 </QcButton>
                 {agentEnabled && <QcButton type="button" disabled={busy || !scopeGroups.length} onClick={() => onSubmitNewJob(true)}>Save for later</QcButton>}
-                {agentEnabled && <p className="text-sm">Save the drawings in Intelligence and prepare the estimate when you return.</p>}
               </div>
             )}
           </form>
@@ -368,7 +324,9 @@ export function IntelligenceDashboard({
       {/* Saved Jobs Dashboard */}
       {jobs.length > 0 && (
         <>
-          <div className="qc-intel-stats" aria-label="Job filters">
+          <details>
+            <summary>Job filters</summary>
+            <div className="qc-intel-stats" aria-label="Job filters">
             <button
               type="button"
               className={`qc-intel-stat${filter === 'active' ? ' is-active' : ''}`}
@@ -405,9 +363,11 @@ export function IntelligenceDashboard({
               <span className="qc-intel-stat-label">Archived</span>
               <strong className="qc-intel-stat-value">{counts.archived}</strong>
             </button>
-          </div>
+            </div>
+          </details>
 
           <div className="qc-owner-card">
+            <h2>Continue an existing job</h2>
             <div className="qc-intel-toolbar">
               <input
                 type="search"

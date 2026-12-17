@@ -40,12 +40,15 @@ export function JobReadiness({
   openMeasurements,
 }: Props) {
   const suggestions = useRef<HTMLDetailsElement>(null);
+  const scopeDetails = useRef<HTMLDetailsElement>(null);
   const recorded = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const [assistant, setAssistant] = useState<{ packet: string; task: string | null; turn: number }>();
   const [notes, setNotes] = useState<Record<string, string>>({});
   const findingRows = useRef(new Map<string, HTMLLIElement>());
-  const findings = [...r.required, ...r.suggested];
+  const scopeChecks=r.scopeChecks??[];
+  const secondary=[...scopeChecks,...r.suggested];
+  const findings = [...r.required, ...secondary];
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const packetFp = packet?.fingerprint ?? '';
   useEffect(() => {
@@ -63,12 +66,13 @@ export function JobReadiness({
   );
   function focusFinding(task: ReviewTask) {
     if (suggestions.current && r.suggested.includes(task)) suggestions.current.open = true;
+    if (scopeDetails.current && scopeChecks.includes(task)) scopeDetails.current.open = true;
     if (recorded.current && r.recorded.includes(task)) recorded.current.open = true;
     const row = findingRows.current.get(task.id);
     row?.focus();
   }
 
-  const dismissible = findings.flatMap((task) => {
+  const dismissible = secondary.flatMap((task) => {
     const ignore = task.actions.find((a) => a.kind === 'ignore_check') ?? task.actions.find((a) => a.kind === 'ignore_scope');
     return ignore ? [{ task, actionId: ignore.id }] : [];
   });
@@ -106,7 +110,7 @@ export function JobReadiness({
     return (
       <li key={task.id} className="qc-owner-line" tabIndex={-1} ref={node => { if(node) findingRows.current.set(task.id,node); else findingRows.current.delete(task.id); }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
-          {ignore && packet && onReviewBatch && (
+          {ignore && packet && onReviewBatch && dismissibleIds.includes(task.id) && (
             <input
               type="checkbox"
               aria-label={`Select ${task.title} to ${ignore.kind === "ignore_scope" ? "exclude" : "dismiss"}`}
@@ -139,10 +143,7 @@ export function JobReadiness({
         </div>
         <div className="qc-owner-finding-actions">
           {ask(task)}
-          {expanded && next && <QcButton size="sm" onClick={() => {
-            if (suggestions.current && r.suggested.includes(next)) suggestions.current.open = true;
-            findingRows.current.get(next.id)?.focus();
-          }}>Next check</QcButton>}
+          {expanded && next && <QcButton size="sm" onClick={() => focusFinding(next)}>Next check</QcButton>}
           {primary && packet && (
             <QcButton size="sm" disabled={busy} onClick={() => act(task, primary.id)}>
               {primary.label}
@@ -179,7 +180,7 @@ export function JobReadiness({
       : r.canPrepareEstimate
         ? 'Ready to review the estimate'
         : r.required.length > 0
-          ? `${r.required.length} item${r.required.length === 1 ? '' : 's'} to confirm or exclude`
+          ? `${r.required.length} check${r.required.length === 1 ? '' : 's'} need your attention`
           : r.title;
 
   return (
@@ -218,7 +219,17 @@ export function JobReadiness({
                 {r.missingPreparation.map(text => <li key={text}>{text}</li>)}
               </ul>
             )}
-            {dismissibleIds.length > 1 && packet && onReviewBatch && (
+            {r.required.length > 0 && <ul aria-label="Required checks" className="qc-owner-form">{r.required.map(row)}</ul>}
+            {scopeChecks.length > 0 && <details ref={scopeDetails} open={expanded}>
+              <summary>Scope and measurement details ({scopeChecks.length})</summary>
+              <p>These findings stay available while you prepare the draft. Add confirmed scope and quantities when they matter to this quote.</p>
+              <ul aria-label="Scope and measurement details" className="qc-owner-form">{scopeChecks.map(row)}</ul>
+            </details>}
+            {r.suggested.length > 0 && <details ref={suggestions} open={expanded}>
+              <summary>Suggested checks ({r.suggested.length})</summary>
+              <ul aria-label="Suggested checks" className="qc-owner-form">{r.suggested.map(row)}</ul>
+            </details>}
+            {selectedCount > 0 && packet && onReviewBatch && (
               <div
                 className="qc-owner-actions"
                 style={{
@@ -248,13 +259,6 @@ export function JobReadiness({
                 </QcButton>
               </div>
             )}
-            {r.required.length > 0 && (
-              <ul aria-label="Required checks" className="qc-owner-form">{r.required.map(row)}</ul>
-            )}
-            {r.suggested.length > 0 && <details ref={suggestions} open={expanded}>
-              <summary>Suggested checks ({r.suggested.length})</summary>
-              <ul aria-label="Suggested checks" className="qc-owner-form">{r.suggested.map(row)}</ul>
-            </details>}
             {r.recorded.length > 0 && (
               <details ref={recorded} open={expanded} className="qc-owner-recorded-checks">
                 <summary style={{ fontSize: 13 }}>

@@ -77,13 +77,13 @@ function RetainedImageReview({state, plan, open, busy, canApply, planAreaM2, com
   const accepted = applied?.status === 'owner-confirmed' || applied?.status === 'verified';
   const selected = evidence?.views.find(view => view.id === evidence.selectedViewId);
   const selectedSpan = selected?.spans.find(span => matchesSpan(evidence?.calibration ?? null, span));
-  const canConfirm = canApply && review.canConfirmDetectedScale && applied?.status !== 'owner-confirmed' && source.kind !== 'image' && evidence?.origin === 'view-observations' &&
+  const canConfirm = canApply && review.canConfirmDetectedScale && !accepted && source.kind !== 'image' && evidence?.origin === 'view-observations' &&
     (evidence.status === 'provisional' || evidence.status === 'verified') && !!selected && !!selectedSpan && !!scan;
   const identity = {sourceHash: source.hash, imageHash: plan.hash, page: plan.page, scanId: scan?.requestId};
   const saved = applied?.status === 'owner-confirmed' ? state.calibration : null;
   const manual = saved && !selected?.spans.some(span => matchesSpan(saved, span)) ? saved : null;
   const heading = manual ? 'Your saved scale' : review.scaleIssue || review.scaleRestriction ? 'Scale for review only' :
-    canConfirm ? 'Check the roof scale' : accepted ? 'Roof scale confirmed' : 'Drawing scale';
+    canConfirm ? 'Check the roof scale' : accepted ? (applied?.status==='verified'?'Roof scale verified':'Roof scale confirmed') : 'Drawing scale';
   const {preview, retry} = useRetainedDrawingImage(open, plan);
 
   return <section className="qc-owner-card" aria-label="Image scale evidence">

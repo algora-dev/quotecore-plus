@@ -438,12 +438,16 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   const rulesForJob=await visibleRules(a),context=memoryContext(a);
   const state=applyCompanyDefaults(initialState(boundedText(body.title,120),boundedText(body.scope,4000)),rulesForJob,a.company,a.user,context.nowMs);
   const drainage=prepareBusinessMemory(rulesForJob.filter(r=>r.record.subject===BUSINESS_PREFERENCE_PREFIX+'drainage'),context);
+  if(body.autoApplyVerifiedScale!==undefined){
+   if(typeof body.autoApplyVerifiedScale!=='boolean')throw Error('Invalid scale preparation preference.');
+   state.autoApplyVerifiedScale=body.autoApplyVerifiedScale;
+  }
   state.drainageRule=drainage.preferences.drainage??{rule:drainage.conflicts.length?{...defaultDrainageRule,enabled:false}:defaultDrainageRule,origin:null};
   const id=uuid(body.id);if(id[14]==='8')throw Error('Reserved identity');
   const {error}=await a.db.from(jobs).insert({id,company_id:a.company,user_id:a.user,state});
-  if(error){const existing=await get(a,id);if(existing.state.title!==state.title||existing.state.scope!==state.scope)throw Error('Job identity already used. Start a new job.');return {job:existing};}
+  if(error){const existing=await get(a,id);if(existing.state.title!==state.title||existing.state.scope!==state.scope||existing.state.autoApplyVerifiedScale!==state.autoApplyVerifiedScale)throw Error('Job identity already used. Start a new job.');return {job:existing};}
   const saved=await get(a,id);
-  if(saved.revision!==1||JSON.stringify(parseRescanPolicy(saved.state.policy))!==JSON.stringify(state.policy)||saved.state.waste!==state.waste||canonicalJson(saved.state.roofDefaultsOrigin??null)!==canonicalJson(state.roofDefaultsOrigin??null)||canonicalJson(saved.state.drainageRule??null)!==canonicalJson(state.drainageRule))throw Error('Job created but initial settings not confirmed. Refresh jobs.');
+  if(saved.revision!==1||JSON.stringify(parseRescanPolicy(saved.state.policy))!==JSON.stringify(state.policy)||saved.state.waste!==state.waste||saved.state.autoApplyVerifiedScale!==state.autoApplyVerifiedScale||canonicalJson(saved.state.roofDefaultsOrigin??null)!==canonicalJson(state.roofDefaultsOrigin??null)||canonicalJson(saved.state.drainageRule??null)!==canonicalJson(state.drainageRule))throw Error('Job created but initial settings not confirmed. Refresh jobs.');
   return {job:saved};
  }
  const row=await get(a,body.id),s=row.state;if(action==='get'){const [linkedMap,jobReview,remaining]=await Promise.all([readLinkedWorkspaces(a.db,a.company,a.user,'',[row.id],new Map([[row.id,row]])).catch(()=>({} as Record<string,import('./native-workspace').LinkedWorkspaceSummary>)),agentEnabled()?reviewPacket(a,row):undefined,budget(a,host)]);return {job:row,linkedWorkspace:linkedMap[row.id]??null,...(agentEnabled()?{jobReview,candidate:agentScopeCandidateRoof(s),sources:jobSourceSummaries(s)}:{}),agentLive:agentProviderReady(),agentModel:AGENT_MODEL,handoffEnabled:process.env.QC_INTELLIGENCE_ROOF_HANDOFF_TEST_ENABLED==='true'&&process.env.NEXT_PUBLIC_MEASUREMENT_IMPORT_ENABLED==='true',live:ready(),model:process.env.QC_INTELLIGENCE_VISION_MODEL??null,report:report(s),geometryEnabled:geometryWorkerConfigured(),agentEnabled:agentEnabled(),scanRoutingEnabled:scanRoutingQualified(),ifcEnabled:ifcWorkerQualified(),budget:remaining};}
@@ -1201,8 +1205,10 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    }catch(error){trace?.log('execute','error',error);result={...attempt,state:'failed',message:'Image interpretation failed or did not pass native geometry validation. The request may have incurred usage; no automatic repeat.',...(error instanceof ScanAssistResponseError&&error.receiptId?{receipt:{requestId:error.receiptId,model:AGENT_MODEL,usage:error.usage,rawOutput:error.rawOutput}}:{})};}
    const next={...claimed.state,attempts:claimed.state.attempts.map(x=>x.id===attempt.id?result:x)},cal=suggestedImageCalibration(next);
    const approvedFallback=prior.savedRoofFallback===true;
-   const stage=result.state==='completed'&&cal.calibration&&!approvedFallback?'cost':'review';
+   const verified=cal.binding?.status==='verified';
+   const stage=result.state==='completed'&&cal.calibration&&(!approvedFallback||s.autoApplyVerifiedScale&&verified)?'cost':'review';
    const message=result.state!=='completed'?'Image interpretation needs review. Existing native evidence is retained.':
+    verified&&s.autoApplyVerifiedScale?'Roof scale verified. Preparing quantities from the selected roof view.':
     approvedFallback?(cal.calibration?'Roof shape and scale evidence retained. Review both on the saved page.':'Roof shape retained. Check scale evidence for the roof view before applying measurements.'):
     cal.calibration?'Image candidate retained. Native engines are calculating conditional quantities.':'Roof shape retained. Add one known span in review to finish its measurements.';
    return {job:await persist(claimed,{...next,calibration:cal.calibration,scanCalibration:cal.binding},{

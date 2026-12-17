@@ -5,6 +5,7 @@ import {
   REVIEW_DEPTHS, defaultReviewLayout, readReviewLayout, reviewLayoutKeys, reviewModules,
   type ReviewDepth, type ReviewLayout, type ReviewModule,
 } from '@/app/lib/intelligence/owner-pilot/review-layout';
+import { isDeferredScopeCheck, isRoutineEstimateReview } from '@/app/lib/intelligence/owner-pilot/job-readiness';
 import type { ReviewStage } from '@/app/lib/intelligence/owner-pilot/review-stages';
 import type { ReviewTaskPacket } from '@/app/lib/intelligence/owner-pilot/review-tasks';
 
@@ -91,7 +92,7 @@ export function ReviewResults({ controls, candidate, sections, open, packet }: P
     <section aria-label="Result sections" className="qc-review-modules">
       {modules.map(module => {
         const content = sections[module.id];
-        const checks = packet?.tasks.filter(t => t.status !== 'resolved' && module.tasks.some(kind => kind === t.kind) && t.id !== 'estimate:review').length;
+        const checks = packet?.tasks.filter(t => t.status !== 'resolved' && module.tasks.some(kind => kind === t.kind) && !isRoutineEstimateReview(t) && !isDeferredScopeCheck(t)).length;
         return (
           <article key={module.id} className="qc-owner-card qc-review-module">
             <div className="qc-owner-head">

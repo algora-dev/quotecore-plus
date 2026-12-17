@@ -137,8 +137,13 @@ test('projected gutter, fascia and barge observations produce actionable, non-tr
 test('a calibrated image with pending pitch saves only plan references without releasing pricing',()=>{
  const row=job(),scan=row.state.attempts[0].scan!;
  scan.geometry.faces[0].pitch=null;
+ scan.drawingPitches=[{view:'Elevation on A',kind:'elevation',a:{x:400,y:200},b:{x:500,y:149},degrees:27.2}];
  const packet=buildReviewTasks({state:row.state,jobId:id,revision:row.revision,actorId:id});
- assert.ok(packet.tasks.some(task=>task.id==='geometry:pitch'&&isHardTransferBlocker(task)));
+ const pitch=packet.tasks.find(task=>task.id==='geometry:pitch');
+ assert.ok(pitch&&isHardTransferBlocker(pitch));
+ assert.match(pitch.title,/F1/);
+ assert.match(pitch.found,/Elevation on A/);
+ assert.equal(pitch.actions[0].kind,'edit_geometry');
  const candidate=eligibleMeasurementRoof(row,packet);
  assert.ok(candidate);
  const draft=buildMeasurementPlan(scope,row,candidate);

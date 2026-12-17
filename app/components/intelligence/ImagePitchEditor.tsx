@@ -36,11 +36,15 @@ function PitchFields({state, busy, open, save}: Props) {
   const [manual, setManual] = useState<DrawingPitchObservation[]>([]);
   const [measuring, setMeasuring] = useState(false);
   const [evidence, setEvidence] = useState('');
-  const [selectedFace, setSelectedFace] = useState<number | null>(null);
+  const [selectedFace, setSelectedFace] = useState<number | null>(() => {
+    const unresolved = effective.geometry.faces.findIndex(face => face.pitch === null);
+    return unresolved >= 0 ? unresolved : null;
+  });
   const {pitchIssue, coverageIssue, pitchEvidence} = imageRoofReview(state);
   const confirmAll = new Set(pitchEvidence.map(item => item.degrees)).size > 1;
   const draft = currentSavedRoofReview(state);
   const readings = [...(scan.drawingPitches ?? []), ...(draft?.pitches ?? []), ...manual];
+  const unassigned = readings.filter(item => !item.faceMatches?.length);
   const {preview, retry} = useRetainedDrawingImage(open, plan);
   const background = typeof preview === 'object' ? preview.url : '';
   const suggestions = suggestedRoofPitches(background ? readings : [], scan.geometry.faces.length);
@@ -114,7 +118,10 @@ function PitchFields({state, busy, open, save}: Props) {
         </li>)}
       </ul> : <p>No drawing reading is linked to this face.</p>}
     </section>}
-    {!!background && !!readings.length && <div className="qc-owner-grid" aria-label="Drawing pitch evidence">
+    {!!background && !!readings.length && <details open={selected?.pitch.degrees === null && unassigned.length > 0 || undefined}>
+      <summary>Drawing pitch evidence ({readings.length})</summary>
+      {!!unassigned.length && <p>Use the marked slope to check which face an unassigned reading belongs to.</p>}
+      <div className="qc-owner-grid">
       {readings.map((item, index) => <div key={index}>
         <strong>{item.kind === 'elevation' ? '≈' : ''}{item.degrees}° · {item.view}</strong>
         <DrawingEvidenceDetail plan={plan} background={background} a={item.a} b={item.b}
@@ -123,7 +130,8 @@ function PitchFields({state, busy, open, save}: Props) {
           <strong>Face {match.faceNumber}{match.inferred ? ' · Inferred' : ''}</strong> · {match.reason}
         </li>)}</ul>}
       </div>)}
-    </div>}
+      </div>
+    </details>}
     <div className="qc-owner-actions">
       <QcButton size="sm" disabled={busy} onClick={() => setMeasuring(!measuring)}>{measuring ? 'Close drawing tool' : 'Measure a pitch on the drawing'}</QcButton>
     </div>

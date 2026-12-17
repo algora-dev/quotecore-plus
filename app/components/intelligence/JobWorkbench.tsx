@@ -42,7 +42,7 @@ import type {ReviewTaskPacket,ReviewTaskActionRequest} from '@/app/lib/intellige
 
 export type JobWorkbenchProps={
  refresh?:()=>void;
- workspaceSlug?:string;state:State;revision:number;busy:boolean;busyMessage?:string;actionError?:string;linkedWorkspace?:LinkedWorkspaceSummary|null;nativeDestination?:{href:string;label:string};advancing?:boolean;live:boolean;budget?:{used:number;cap:number|null};workerStatus?:string;
+ workspaceSlug?:string;state:State;revision:number;busy:boolean;busyMessage?:string;actionError?:string;linkedWorkspace?:LinkedWorkspaceSummary|null;nativeDestination?:{href:string;label:string};advancing?:boolean;live:boolean;defaultAiFallback?:boolean;budget?:{used:number;cap:number|null};workerStatus?:string;
  review:ReviewTaskPacket|null;candidate:CanonicalRoof|null;preview?:CostPreview;reviewed?:boolean;handoffEnabled?:boolean;focusAction?:string;
  command:(action:string,fields?:Record<string,unknown>)=>Promise<unknown>;
  prepare:(mode:'native'|'agent',consent:boolean)=>void;resume:()=>void;pause?:()=>void;openSource:()=>Promise<string>;openPlan:()=>Promise<string>;
@@ -73,7 +73,7 @@ const HUB_TABS:{id:HubTab;step:string;label:string}[]=[
 export function JobWorkbench(props:JobWorkbenchProps){
  const {state:s,revision,busy,live,budget}=props,a=currentAgent(s),set=s.jobSources,hash=currentSourceHash(s),kind=currentSourceKind(s),processing=set?.processing;
  const defaultStage:ReviewStage=props.initialReviewStage??'overview';
- const [mode,setMode]=useState<'native'|'agent'>(processing?.mode??(live?'agent':'native')),[consent,setConsent]=useState(false),[focus,setFocus]=useState<Focus>(''),[stage,setStage]=useState<ReviewStage>(defaultStage),[materialsTab,setMaterialsTab]=useState<MaterialsSubTab>('list'),[selection,setSelection]=useState<RoofReviewSelection|null>(null),[showPreparation,setShowPreparation]=useState(!props.candidate),[showDrawings,setShowDrawings]=useState(false),[focusRequest,setFocusRequest]=useState(0),[error,setError]=useState(''),[pending,setPending]=useState(false),[ack,setAck]=useState<{fingerprint:string;revision:number;candidate:string}|null>(null),[layer,setLayer]=useState(s.structured?.selectedLayer??''),[page,setPage]=useState(String(s.plan?.page??a?.triage?.selectedPage??''));
+ const [mode,setMode]=useState<'native'|'agent'>(processing?.mode??(live&&props.defaultAiFallback!==false?'agent':'native')),[consent,setConsent]=useState(props.defaultAiFallback===true),[focus,setFocus]=useState<Focus>(''),[stage,setStage]=useState<ReviewStage>(defaultStage),[materialsTab,setMaterialsTab]=useState<MaterialsSubTab>('list'),[selection,setSelection]=useState<RoofReviewSelection|null>(null),[showPreparation,setShowPreparation]=useState(!props.candidate),[showDrawings,setShowDrawings]=useState(false),[focusRequest,setFocusRequest]=useState(0),[error,setError]=useState(''),[pending,setPending]=useState(false),[ack,setAck]=useState<{fingerprint:string;revision:number;candidate:string}|null>(null),[layer,setLayer]=useState(s.structured?.selectedLayer??''),[page,setPage]=useState(String(s.plan?.page??a?.triage?.selectedPage??''));
  const suggestedName=useMemo(()=>suggestJobName(s.title,s.dossier,s.source?.name),[s.title,s.dossier,s.source?.name]);
  const [jobName,setJobName]=useState(suggestedName);
  const jobNameEdited=useRef(false);
@@ -184,7 +184,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
  // accepted scan. The server can recover that geometry without another trace.
  const scaleTarget=imageScaleTargetId(s),retainedScan=currentPageScan(s);
  const detectedScale=image?imageScaleEvidenceForState(s):null;
- const reviewDetectedScale=current&&a.stage==='review'&&detectedScale?.origin==='view-observations'&&scanCal?.status!=='owner-confirmed'&&!!detectedScale.views.some(view=>view.spans.length);
+ const reviewDetectedScale=current&&a.stage==='review'&&detectedScale?.origin==='view-observations'&&scanCal?.status!=='owner-confirmed'&&scanCal?.status!=='verified'&&!!detectedScale.views.some(view=>view.spans.length);
  const quickScale=reviewDetectedScale&&!!imageReview?.canConfirmDetectedScale&&!!retainedScan&&!!s.source&&!!s.plan&&a.extraction==='image';
  const footprintRequest=current&&kind==='pdf'&&s.source&&sourcePage&&!footprint&&!retryPdf&&!s.attempts.some(attempt=>attempt.state==='running')&&
   processing?.status!=='running'&&(a.stage==='image'||a.stage==='review')&&(!candidate||coverageIssue)&&!s.pdfEvidence?.selection&&(!s.pdfEvidence?.agentCalibration||image)
@@ -339,7 +339,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
      {prepared?.held.map((held,i)=><p key={i}>{held.reason}</p>)}
      {!sheetAvailable&&sheetIssue&&<p>{sheetIssue}</p>}
     </div>},
-   drawings:{summary:files.length+' source'+(files.length===1?'':'s')+(nativePdf||s.plan?' · Page '+(nativePdf?.page??s.plan?.page):'')+' · '+(scaleReady?'Scale confirmed':restricted?'Scale restricted':provisional?'Provisional scale':'Scale to confirm'),action:'Check drawing and scale',
+   drawings:{summary:files.length+' source'+(files.length===1?'':'s')+(nativePdf||s.plan?' · Page '+(nativePdf?.page??s.plan?.page):'')+' · '+(scaleReady?(scanCal?.status==='verified'?'Scale verified':'Scale confirmed'):restricted?'Scale restricted':provisional?'Provisional scale':'Scale to confirm'),action:'Check drawing and scale',
     body:<div className="qc-review-evidence">{files.map(file=><div key={file.id}><strong>{file.name}</strong><span>{file.kind.toUpperCase()}</span>
      <small>{file.excluded?'Excluded':!set||file.id===set.primaryId?'Measurement source':'Supporting source'} · {file.status}</small></div>)}
      {nativePdf&&cal&&<p>Scale 1:{fmt(cal.denominator)} · {cal.reason}</p>}
