@@ -20,9 +20,10 @@ export function compatibleMeasurementComponent(unit:MeasurementUnit,component:Ca
  * detects a stale picker. The server still reads and prices the library row. */
 export function measurementComponentSnapshot(component:Record<string,unknown>){
  return JSON.stringify([
-  component.id,component.collection_id,component.name,component.component_type,component.measurement_type,
+  component.id,component.company_id,component.collection_id,component.name,component.component_type,component.measurement_type,
   component.default_material_rate,component.default_labour_rate,component.default_waste_type,
   component.default_waste_percent,component.default_waste_fixed,component.pricing_strategy,
-  component.pack_price,component.pack_size,component.pack_coverage_m2,component.updated_at,
+  component.pack_price,component.pack_size,component.pack_coverage_m2,
+  component.quantity_display,component.cover_width_mm,component.updated_at,
  ]);
 }

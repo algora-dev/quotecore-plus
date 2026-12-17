@@ -105,8 +105,17 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
   return area==null?[]:[area];
  });
  const drainageSelection=drainageRuns.find(run=>run.marker?.id===selectedPoint?.id&&selectedPoint?.kind==='downpipe');
- const selectedFaces=selectedFace?[selectedFace.id]:selectedEdge?.faces??drainageSelection?.faces.map(face=>face.id)??[];
- const select=(kind:'face'|'edge',id:string)=>{setSelectedPoint(null);const faces=kind==='face'?[id]:v.edges.find(e=>e.id===id)?.faces??[],g=activeGroup?.faceIds.some(f=>faces.includes(f))?activeGroup:v.groups.find(g=>(g.document||g.preview)&&g.faceIds.some(f=>faces.includes(f)))??v.groups.find(g=>g.faceIds.some(f=>faces.includes(f)));const next={kind,id,sourceHash:v.sourceHash,...(v.page?{page:v.page}:{}),...(g?{groupId:g.id}:{})};setSelected(next);if(kind==='edge'&&componentFilter!=='all'&&roofEdgeCategory(v.edges.find(e=>e.id===id)?.kind??'')!==componentFilter)setComponentFilter('all');if(g)setGroupId(g.id);setHidden(old=>old.filter(f=>!faces.includes(f)));callbacks.current.onSelect?.(next);};
+ const adjoiningFaces=(edge:RoofReviewEdge|undefined)=>{
+  if(!edge)return [];
+  if(edge.faces.length)return edge.faces;
+  for(const group of v.groups){
+   const join=group.diagnostics?.failedJoins.find(item=>item.edgeId===edge.id);
+   if(join)return join.faceIds;
+  }
+  return [];
+ };
+ const selectedFaces=selectedFace?[selectedFace.id]:selectedEdge?adjoiningFaces(selectedEdge):drainageSelection?.faces.map(face=>face.id)??[];
+ const select=(kind:'face'|'edge',id:string)=>{setSelectedPoint(null);const faces=kind==='face'?[id]:adjoiningFaces(v.edges.find(e=>e.id===id)),g=activeGroup?.faceIds.some(f=>faces.includes(f))?activeGroup:v.groups.find(g=>(g.document||g.preview)&&g.faceIds.some(f=>faces.includes(f)))??v.groups.find(g=>g.faceIds.some(f=>faces.includes(f)));const next={kind,id,sourceHash:v.sourceHash,...(v.page?{page:v.page}:{}),...(g?{groupId:g.id}:{})};setSelected(next);if(kind==='edge'&&componentFilter!=='all'&&roofEdgeCategory(v.edges.find(e=>e.id===id)?.kind??'')!==componentFilter)setComponentFilter('all');if(g)setGroupId(g.id);setHidden(old=>old.filter(f=>!faces.includes(f)));callbacks.current.onSelect?.(next);};
  const selectPoint=(pt:PerimeterPointFeature)=>{setSelected(null);setSelectedPoint(old=>old?.id===pt.id?null:pt);callbacks.current.onSelect?.(null);};
  const selectedMeshKeys=selectedFace?[`face:${selectedFace.id}`]:selectedEdge?Object.entries(activeGroup?.meshEdges??{}).filter(([,id])=>id===selectedEdge.id).map(([key])=>key):[];
  const faceLabels=Object.fromEntries(v.faces.map(f=>[f.id,f.label]));
@@ -144,8 +153,8 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
     <td>{fmt(edge.joinGapMm!,'mm')}</td>
    </tr>)}</tbody>
   </table></div>}
-  {detailed && diagnostics && !activeGroup.document && <section aria-label="3D join diagnostics">
-   <h4>Join checks and assumptions</h4>
+  {diagnostics && !activeGroup.document && <details open={detailed}>
+   <summary>3D join diagnostics</summary>
    <p>{diagnostics.supportedFaceIds.length} of {activeGroup.faceIds.length} faces have a pitch and a possible fall direction.</p>
    {preview && <>
     <p>{activeGroup.reason}. The preview fits relative eave heights to the traced joins. Its maximum allowed gap is {fmt(preview.toleranceMm,'mm')}.</p>
@@ -164,7 +173,7 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
       </tr>;
     })}</tbody>
    </table></div>}
-  </section>}
+  </details>}
   {scene ? <RoofMeshViewer document={scene} held conditionalPreview={!!preview}
     reference={id=>v.faces.find(f=>f.id===id)?.sourceRefs.join(' · ')??'Source association not established'}
     faceLabels={faceLabels} edgeLabels={edgeLabels} perimeterPoints={preview?undefined:perimeter?.points}
@@ -220,10 +229,10 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
    </div>
    <p style={{margin:0,fontSize:13}}>Systems: <strong>{selectedPoint.systems.length?selectedPoint.systems.join(', '):'Perimeter geometry'}</strong> · Incident edges: {selectedPoint.incidentEdgeIds.join(', ')}{selectedPoint.reviewCandidate?' · Flagged for review':''}</p>
   </div>}
-  {(selectedFace||selectedEdge)&&<div className="qc-owner-card" aria-live="polite"><h4>Selected {selectedFace?.label??selectedEdge!.label}</h4>{selectedFace?<p>{fmt(selectedFace.projected,'m²')} projected · {fmt(selectedFace.gross,'m²')} gross sloping · {selectedFace.pitch===null?(selectedPitch?.pending?'Pitch estimate available':'Pitch not established'):`${fmt(selectedFace.pitch,'°')} pitch`}. {previewed.has(selectedFace.id)?'Conditional preview with assumed height.':built.has(selectedFace.id)?'Native candidate plane.':'3D placement requires evidence.'}</p>:<p>{selectedEdge!.kind} · {edgeDescription(selectedEdge!)}. Faces {selectedEdge!.faces.map(id=>v.faces.find(f=>f.id===id)?.label??id).join(', ')||'Not associated'}.</p>}
+  {(selectedFace||selectedEdge)&&<div className="qc-owner-card" aria-live="polite"><h4>Selected {selectedFace?.label??selectedEdge!.label}</h4>{selectedFace?<p>{fmt(selectedFace.projected,'m²')} projected · {fmt(selectedFace.gross,'m²')} gross sloping · {selectedFace.pitch===null?(selectedPitch?.pending?'Pitch estimate available':'Pitch not established'):`${fmt(selectedFace.pitch,'°')} pitch`}. {previewed.has(selectedFace.id)?'Conditional preview with assumed height.':built.has(selectedFace.id)?'Native candidate plane.':'3D placement requires evidence.'}</p>:<p>{selectedEdge!.kind} · {edgeDescription(selectedEdge!)}. Faces {selectedFaces.map(id=>v.faces.find(f=>f.id===id)?.label??id).join(', ')||'Not associated'}.</p>}
    {selectedPitch?.pending&&<p>{selectedPitch.inferred?'Inferred':'Suggested'} pitch <strong>≈{selectedPitch.pitch}°</strong>
     {selectedPitch.slopeEstimate!==null&&<> · {fmt(selectedPitch.slopeEstimate,'m²')} estimated sloping area</>} · Pending pitch confirmation</p>}
-   {detailed&&selectedNumber>0&&pitchReadings.flatMap((reading,index)=>{
+   {selectedNumber>0&&pitchReadings.flatMap((reading,index)=>{
     const match=reading.faceMatches?.find(item=>item.faceNumber===selectedNumber);
     return match?[<p key={index}><strong>{reading.view} · {reading.kind==='elevation'?'≈':''}{reading.degrees}°{match.inferred?' · Inferred':''}</strong> · {match.reason}</p>]:[];
    })}
@@ -237,7 +246,7 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
     <QcButton disabled={busy} onClick={()=>void adoptDrainage()}>Use downpipe rule on this job</QcButton>
    </div>}
   {state.drainageRule&&<DownpipeReview settings={state.drainageRule} runs={drainageRuns} drafts={state.downpipeDrafts??[]} notes={outletNotes} busy={busy} save={saveDownpipeDraft}/>}
-  {detailed&&specialFeatures&&(specialFeatures.drainage.downpipeDiameterMm!==null||specialFeatures.drainage.maxCatchmentPerDownpipeM2!==null||specialFeatures.drainage.specNotes.length>0||specialFeatures.features.length>0)&&<details style={{borderTop:'1px solid var(--qc-border-divider)',paddingTop:8}}>
+  {specialFeatures&&(specialFeatures.drainage.downpipeDiameterMm!==null||specialFeatures.drainage.maxCatchmentPerDownpipeM2!==null||specialFeatures.drainage.specNotes.length>0||specialFeatures.features.length>0)&&<details open={detailed} style={{borderTop:'1px solid var(--qc-border-divider)',paddingTop:8}}>
    <summary style={{fontSize:13}}>
     Drainage, catchments &amp; roof features
     {specialFeatures.drainage.downpipeDiameterMm?` · ${specialFeatures.drainage.downpipeDiameterMm}mm Ø downpipes`:''}
@@ -271,14 +280,14 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
    </div>
   </details>}
   {criticalIssues.map(issue=><p key={issue} className="qc-owner-warning">{issue}</p>)}
-  {detailed && !!v.drawingNotes?.length && <details open>
+  {!!v.drawingNotes?.length && <details open={detailed}>
    <summary>Drawing notes ({v.drawingNotes.length})</summary>
    {v.drawingNotes.map((note,i)=><p key={i}>{note}</p>)}
   </details>}
-  {detailed&&mode!=='3d'&&<details open><summary>All face and edge measurements</summary><p>Values are source-bound candidates. Provisional scale, physical continuity and scope findings remain separate from visual appearance. Hidden faces remain listed.</p>
+  {mode!=='3d'&&<details open={detailed}><summary>All face and edge measurements</summary><p>Values are source-bound candidates. Provisional scale, physical continuity and scope findings remain separate from visual appearance. Hidden faces remain listed.</p>
    <div className="qc-owner-table"><table><thead><tr><th>Visible</th><th>Face</th><th>Projected</th><th>Gross sloping</th><th>Pitch</th><th>3D evidence</th></tr></thead><tbody>{v.faces.map(f=><tr key={f.id}><td><input type="checkbox" aria-label={`Show ${f.label}`} checked={!hidden.includes(f.id)} onChange={e=>setHidden(old=>e.target.checked?old.filter(id=>id!==f.id):[...old,f.id])}/></td><td><QcButton variant={selectedFace?.id===f.id?'primary':'ghost'} onClick={()=>select('face',f.id)}>{f.label}</QcButton></td><td>{fmt(f.projected,'m²')}</td><td>{f.gross===null&&facePitches.get(f.id)?.slopeEstimate!=null?`≈${fmt(facePitches.get(f.id)!.slopeEstimate,'m²')} · pending`:fmt(f.gross,'m²')}</td><td>{facePitches.get(f.id)?.pending?`≈${facePitches.get(f.id)!.pitch}° · pending`:fmt(f.pitch,'°')}</td><td>{previewed.has(f.id)?'Conditional preview':built.has(f.id)?'Candidate plane':'Needs evidence'}</td></tr>)}</tbody></table></div>
    <div className="qc-owner-table"><table><thead><tr><th>Edge</th><th>Candidate type</th><th>Projected</th><th>Physical</th><th>Status</th></tr></thead><tbody>{v.edges.map(e=><tr key={e.id}><td><QcButton variant={selectedEdge?.id===e.id?'primary':'ghost'} onClick={()=>select('edge',e.id)}>{e.label}</QcButton></td><td>{e.kind}</td><td>{fmt(e.projected,'m')}</td><td>{e.physical===null?'Held':fmt(e.physical,'m')}</td><td>{e.issues.join('; ')||'Conditional source measurement'}</td></tr>)}</tbody></table></div>
   </details>}
-  {detailed&&<details open><summary>Original evidence and coverage</summary><p>{v.frame}. This view includes identified source geometry, not a guarantee that every roof or concealed surface has been found.</p>{v.observations.length>0?<><p>Additional drawing observations to compare with the roof plan:</p>{v.observations.map((o,i)=><p key={i}>Page {o.page}: {o.excerpt}</p>)}</>:<p>No additional literal roof-level evidence is available in this review. Use elevations or other source drawings where supplied.</p>}</details>}
+  <details open={detailed}><summary>Original evidence and coverage</summary><p>{v.frame}. This view includes identified source geometry, not a guarantee that every roof or concealed surface has been found.</p>{v.observations.length>0?<><p>Additional drawing observations to compare with the roof plan:</p>{v.observations.map((o,i)=><p key={i}>Page {o.page}: {o.excerpt}</p>)}</>:<p>No additional literal roof-level evidence is available in this review. Use elevations or other source drawings where supplied.</p>}</details>
  </section>;
 }

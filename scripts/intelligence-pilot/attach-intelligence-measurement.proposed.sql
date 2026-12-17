@@ -12,6 +12,7 @@ DECLARE
   q uuid := (p->>'quote_id')::uuid;
   m uuid := (p->>'measurement_id')::uuid;
   v integer := (p->>'version')::integer;
+  library_snapshot jsonb := p->'library';
   x jsonb := p->'native';
   e jsonb := x->'entry';
   actor jsonb;
@@ -89,7 +90,27 @@ BEGIN
   SELECT * INTO product FROM public.component_library
     WHERE id=(x->>'library_id')::uuid AND company_id=c AND is_active IS NOT FALSE
       AND is_system IS FALSE AND pricing_setup_practice IS FALSE FOR SHARE;
-  IF NOT FOUND OR to_jsonb(product) IS DISTINCT FROM p->'library'
+  -- Match the scalar planner's fields using database types so equivalent
+  -- PostgREST timestamps and numbers compare equal.
+  IF NOT FOUND OR jsonb_typeof(library_snapshot) IS DISTINCT FROM 'object'
+     OR product.id IS DISTINCT FROM (library_snapshot->>'id')::uuid
+     OR product.company_id IS DISTINCT FROM (library_snapshot->>'company_id')::uuid
+     OR product.collection_id IS DISTINCT FROM (library_snapshot->>'collection_id')::uuid
+     OR product.name IS DISTINCT FROM library_snapshot->>'name'
+     OR product.component_type::text IS DISTINCT FROM library_snapshot->>'component_type'
+     OR product.measurement_type::text IS DISTINCT FROM library_snapshot->>'measurement_type'
+     OR product.default_material_rate IS DISTINCT FROM (library_snapshot->>'default_material_rate')::numeric
+     OR product.default_labour_rate IS DISTINCT FROM (library_snapshot->>'default_labour_rate')::numeric
+     OR product.default_waste_type::text IS DISTINCT FROM library_snapshot->>'default_waste_type'
+     OR product.default_waste_percent IS DISTINCT FROM (library_snapshot->>'default_waste_percent')::numeric
+     OR product.default_waste_fixed IS DISTINCT FROM (library_snapshot->>'default_waste_fixed')::numeric
+     OR product.pricing_strategy::text IS DISTINCT FROM library_snapshot->>'pricing_strategy'
+     OR product.pack_price IS DISTINCT FROM (library_snapshot->>'pack_price')::numeric
+     OR product.pack_size IS DISTINCT FROM (library_snapshot->>'pack_size')::numeric
+     OR product.pack_coverage_m2 IS DISTINCT FROM (library_snapshot->>'pack_coverage_m2')::numeric
+     OR product.quantity_display::text IS DISTINCT FROM library_snapshot->>'quantity_display'
+     OR product.cover_width_mm IS DISTINCT FROM (library_snapshot->>'cover_width_mm')::numeric
+     OR product.updated_at IS DISTINCT FROM (library_snapshot->>'updated_at')::timestamptz
      OR product.measurement_type::text IS DISTINCT FROM expected_type
      OR product.sold_by='lineal' OR product.units_per_area_enabled IS TRUE
      OR coalesce(product.quantity_spacing_m,0)<>0 OR (expected_type='lineal' AND coalesce(product.cover_width_mm,0)<>0) THEN

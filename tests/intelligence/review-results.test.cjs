@@ -137,12 +137,14 @@ test('switching review detail keeps the native geometry, prices and saved choice
     assert.equal(panel('Job drawings').open,false);
     await click('Measurements');
     await act(async () => { await import('../../app/components/intelligence/UnifiedRoofReview.tsx'); });
-    assert.doesNotMatch(window.document.body.textContent,/All face and edge measurements/);
+    assert.equal(panel('All face and edge measurements').open,false);
+    await act(async()=>{panel('All face and edge measurements').open=true;});
+    assert.ok(panel('All face and edge measurements').open);
     await click('Detailed');
     assert.equal(panel('All face and edge measurements').open,true);
     await click('Standard');
     await click('3D Roof');
-    assert.doesNotMatch(window.document.body.textContent,/Original evidence and coverage/);
+    assert.equal(panel('Original evidence and coverage').open,false);
     await click('Detailed');
     assert.ok(panel('Original evidence and coverage').open);
     await click('Standard');

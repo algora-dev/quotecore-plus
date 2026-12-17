@@ -246,7 +246,7 @@ test('the builder updates its live native rows and totals, while the customer vi
  const lines=()=>[...document.querySelectorAll('.qb-review-table tbody tr')];
  const openReview=async()=>{
   await click(get('.qb-guided-stage-nav button:last-child'));
-  await click(get('details summary'));
+  assert.equal(get('details').open,true);
  };
  await act(async()=>root.render(builder([])));
  await openReview();
@@ -272,6 +272,7 @@ test('the builder updates its live native rows and totals, while the customer vi
  assert.equal(line.cells[4].lastChild.textContent,'$11.00');
 
  await act(async()=>root.render(createElement(UnassignedMeasurements,{...source,quoteId:scope.quoteId})));
+ assert.equal(get('details').open,false);
  assert.match(document.body.textContent,/Reviewed/);
  assert.equal(get('button,select,input'),null);
  assert.equal(calls.at(-1).operation,'read');
@@ -305,7 +306,9 @@ test('PostgreSQL rejects stale or partial attachments, preserves native edits an
     ADD COLUMN name text,ADD COLUMN component_type public.component_type,ADD COLUMN measurement_type public.measurement_type,
     ADD COLUMN default_material_rate numeric(18,4),ADD COLUMN default_labour_rate numeric(18,4),ADD COLUMN default_waste_type public.waste_type,
     ADD COLUMN default_waste_percent numeric(18,4),ADD COLUMN default_waste_fixed numeric(18,4),ADD COLUMN default_pitch_type public.pitch_type,
-    ADD COLUMN pricing_strategy text,ADD COLUMN is_system boolean,ADD COLUMN sold_by text,ADD COLUMN units_per_area_enabled boolean;
+    ADD COLUMN pricing_strategy text,ADD COLUMN is_system boolean,ADD COLUMN sold_by text,ADD COLUMN units_per_area_enabled boolean,
+    ADD COLUMN pack_price numeric(18,4),ADD COLUMN pack_size numeric(18,4),ADD COLUMN pack_coverage_m2 numeric(18,4),
+    ADD COLUMN created_at timestamptz,ADD COLUMN updated_at timestamptz;
    ALTER TABLE public.quote_components ADD COLUMN measurement_import_line_id uuid;
    CREATE TABLE public.intelligence_native_workspaces(company_id uuid,job_id uuid PRIMARY KEY,user_id uuid,quote_id uuid UNIQUE);
    CREATE TABLE public.intelligence_unassigned_measurements(id uuid PRIMARY KEY,company_id uuid,job_id uuid,quote_id uuid,
@@ -324,17 +327,23 @@ test('PostgreSQL rejects stale or partial attachments, preserves native edits an
   await db.query("INSERT INTO public.quotes VALUES ($1,$2,$3,'draft','manual','metric','roofing','NZD',$4)",[quoteId,companyId,actorId,collection]);
   await db.query("INSERT INTO public.intelligence_owner_jobs VALUES ($1,$2,$3,4,'{}')",[jobId,companyId,actorId]);
   await db.query("INSERT INTO public.intelligence_native_workspaces VALUES ($1,$2,$3,$4)",[companyId,jobId,actorId,quoteId]);
-  const h=fixture(),area={...product,id:uuid(15),measurement_type:'area',name:'Covering'};
-  h.tables.component_library.push(area);
+  const at='2026-12-16T12:00:00.123Z';
+  const withMetadata=lib=>({...lib,created_at:at,updated_at:at});
+  const h=fixture(),area=withMetadata({...product,id:uuid(15),measurement_type:'area',name:'Covering'});
+  const linear=withMetadata(product),outletProduct=withMetadata(outlet);
+  h.tables.component_library=[linear,outletProduct,area];
   const requests=[];
-  for(const [key,lib] of [['gutter',product],['downpipe:outlets',outlet],['covering',area]]){
+  for(const [key,lib] of [['gutter',linear],['downpipe:outlets',outletProduct],['covering',area]]){
    const row=h.row(key);
    await db.query('INSERT INTO public.component_library SELECT * FROM jsonb_populate_record(NULL::public.component_library,$1)',[lib]);
    await db.query('INSERT INTO public.intelligence_unassigned_measurements VALUES ($1,$2,$3,$4,$5,$6,$7)',
     [row.id,companyId,jobId,quoteId,row.measurement_value,row.source_geometry_id,row.entry_inputs]);
    await h.attach(h.body(key,lib));
-   const {library}=await one('SELECT to_jsonb(t) AS library FROM public.component_library t WHERE t.id=$1',[lib.id]);
-   requests.push({...h.calls.at(-1),library});
+   requests.push(h.calls.at(-1));
+   const stored=await one('SELECT updated_at::text AS timestamp, default_material_rate::text AS rate FROM public.component_library WHERE id=$1',[lib.id]);
+   assert.notEqual(stored.timestamp,lib.updated_at);
+   assert.equal(stored.rate,'10.0000');
+   assert.equal(typeof lib.default_material_rate,'number');
   }
   const [p,count,surface]=requests;
   for(const role of ['anon','authenticated']){
@@ -349,6 +358,11 @@ test('PostgreSQL rejects stale or partial attachments, preserves native edits an
     [{native:{...p.native,material_cost:55.00001}},/attach_storage_mismatch/]]){
    await assert.rejects(invoke({...p,...bad}),pattern);
   }
+  for(const [field,value] of Object.entries({
+   default_material_rate:12,default_labour_rate:4,default_waste_type:'fixed',default_waste_percent:11,default_waste_fixed:2,
+   pricing_strategy:'per_pack_length',pack_price:32,pack_size:3,pack_coverage_m2:7.5,
+   quantity_display:'hidden',cover_width_mm:500,updated_at:'2026-12-16T12:00:00.124Z',
+  }))await assert.rejects(invoke({...p,library:{...p.library,[field]:value}}),/attach_library_changed/,field);
   await db.exec("UPDATE public.quotes SET acceptance_token='already-sent'");
   await assert.rejects(invoke(p),/attach_quote_changed/);
   await db.exec('UPDATE public.quotes SET acceptance_token=NULL; UPDATE public.component_library SET is_active=false;');

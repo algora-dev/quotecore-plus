@@ -179,15 +179,65 @@ test('Standard and Detailed show the same preview warning and preserve measureme
     assert.match(markup,/does not affect measurements or pricing/);
     assert.match(markup,/largest remaining gap/);
   }
-  assert.doesNotMatch(standard,/Failed joins|Gap after fitting|Join checks and assumptions/);
-  assert.match(detailed,/Failed joins/);
+  assert.match(standard,/<details><summary>3D join diagnostics/);
+  assert.match(detailed,/<details open=""><summary>3D join diagnostics/);
+  assert.match(standard,/Failed joins/);
   assert.match(detailed,/Gap after fitting/);
   const plan = render(state,false,'plan'), expanded = render(state,true,'plan');
   assert.match(plan,/Use downpipe rule on this job/);
-  assert.doesNotMatch(plan,/All face and edge measurements|Drawing notes/);
-  assert.match(expanded,/All face and edge measurements/);
-  assert.match(expanded,/Drawing notes/);
+  for(const name of ['All face and edge measurements','Drawing notes','Original evidence and coverage']){
+    assert.match(plan,new RegExp(`<details><summary>${name}`));
+    assert.match(expanded,new RegExp(`<details open=""><summary>${name}`));
+  }
   assert.equal(commercialSnapshot(state),before);
+});
+
+test('Standard disclosures open on demand and a failed join selects both adjacent faces',async t=>{
+  const {JSDOM}=require('jsdom');
+  const {act}=require('react');
+  const {createRoot}=require('react-dom/client');
+  const {window}=new JSDOM('<div id="root"></div>',{pretendToBeVisual:true});
+  window.HTMLCanvasElement.prototype.getContext=()=>null;
+  const globals={window,document:window.document,IS_REACT_ACT_ENVIRONMENT:true};
+  const prior=Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis,globals);
+  const root=createRoot(window.document.getElementById('root'));
+  t.after(async()=>{
+    await act(async()=>root.unmount());
+    for(const key of Object.keys(globals)){
+      if(prior[key])Object.defineProperty(globalThis,key,prior[key]);
+      else delete globalThis[key];
+    }
+    window.close();
+  });
+
+  const state=fixture({groups:2});
+  state.dossier={sourceHash:hash,pages:[{page:1,hits:[{excerpt:'80 mm downpipe and skylight'}]}]};
+  state.attempts[0].scan.drawingPitches=[{
+    kind:'elevation',view:'Elevation A',degrees:30,faceMatches:[{faceNumber:1,reason:'Slope shown in Elevation A'}],
+  }];
+  const view=buildRoofReview(state),join=view.groups[0].diagnostics.failedJoins[0];
+  assert.deepEqual(view.edges.find(edge=>edge.id===join.edgeId).faces,[]);
+  const document=window.document;
+  const disclosure=title=>[...document.querySelectorAll('details > summary')].find(summary=>summary.textContent.startsWith(title));
+  const highlighted=()=>[...document.querySelectorAll('[data-face-color][aria-pressed="true"]')];
+  const click=async element=>await act(async()=>element.dispatchEvent(new window.MouseEvent('click',{bubbles:true})));
+  await act(async()=>root.render(createElement(UnifiedRoofReview,{state,initialTab:'compare'})));
+  const drainage=disclosure('Drainage, catchments & roof features');
+  const diagnostics=disclosure('3D join diagnostics');
+  assert.equal(drainage.parentElement.open,false);
+  assert.equal(diagnostics.parentElement.open,false);
+  await act(async()=>{diagnostics.parentElement.open=true;});
+  assert.equal(diagnostics.parentElement.open,true);
+  await click(diagnostics.parentElement.querySelector('tbody button'));
+  assert.equal(highlighted().length,2);
+  assert.doesNotMatch(document.body.textContent,/Faces Not associated/);
+
+  await click(highlighted()[0]);
+  assert.match(document.body.textContent,/Slope shown in Elevation A/);
+  await act(async()=>root.render(createElement(UnifiedRoofReview,{state,initialTab:'compare',detailed:true})));
+  assert.equal(drainage.parentElement.open,true);
+  assert.equal(diagnostics.parentElement.open,true);
 });
 
 test('Detailed lists native mismatches without switching to an image preview',()=>{

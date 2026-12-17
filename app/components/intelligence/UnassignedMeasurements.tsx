@@ -138,7 +138,7 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
    <summary className="cursor-pointer py-2 font-medium">Retained drawings and files ({sources.length})</summary>
    <div className="mt-2 flex flex-wrap gap-2">{sources.map(source=><QcButton key={source.id} size="sm" disabled={busy} onClick={()=>void openSource(source.id)}>{source.name} ↗</QcButton>)}</div>
   </details>}
-  <details className="rounded-xl border border-slate-200 bg-white px-4">
+  <details open={!!builder} className="rounded-xl border border-slate-200 bg-white px-4">
    <summary className="cursor-pointer py-4 font-semibold">Measurements from Intelligence{view?' ('+view.rows.length+')':''}</summary>
    <section aria-label="Measurements from Intelligence" aria-busy={busy} className="space-y-3 pb-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
