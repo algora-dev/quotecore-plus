@@ -49,6 +49,8 @@ export async function attachDraftMeasurement(
   await check();
   return savedAttachment(db,scope,row.id);
  }
+ ensure(record.scope!=='excluded'&&row.entry_inputs.evidence.scope!=='excluded',
+  'This measurement is excluded from the quote. Restore it to the quote scope in Intelligence before attaching a product.');
  ensure(record.version===body.version&&record.status==='current'&&record.reviewStatus!=='held',
   'Review this measurement against the current drawing before attaching it.');
  ensure((record.reviewStatus==='confirmed'&&record.scope==='applicable')||body.confirmed===true,

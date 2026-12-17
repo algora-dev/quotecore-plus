@@ -14,7 +14,8 @@ Module._load=function(name,parent,main){
 const {attachDraftMeasurement}=require('../../app/lib/intelligence/owner-pilot/attach-measurement.server.ts');
 const {compatibleMeasurementComponent,measurementComponentSnapshot}=require('../../app/lib/intelligence/owner-pilot/measurement-component.ts');
 const {draftMeasurementPlan,editDraftMeasurement,readDraftView,measurementStore,transferredMeasurements}=require('../../app/lib/intelligence/owner-pilot/unassigned-measurements.server.ts');
-const {syncMeasurementPlan}=require('../../app/lib/intelligence/owner-pilot/unassigned-measurements.ts');
+const {eligibleMeasurementRoof,syncMeasurementPlan}=require('../../app/lib/intelligence/owner-pilot/unassigned-measurements.ts');
+const {appendScopeDecision}=require('../../app/lib/intelligence/roofing/requirements.ts');
 const {initialState}=require('../../app/lib/intelligence/owner-pilot/core.ts');
 const {scopeText}=require('../../app/lib/intelligence/roofing/intake-scope.ts');
 const {defaultDrainageRule}=require('../../app/lib/intelligence/owner-pilot/drainage-rule.ts');
@@ -44,8 +45,17 @@ const outlet={...product,id:uuid(7),name:'Outlet',measurement_type:'count',defau
 
 // Only persistence is simulated. The signed-in actor, measurement plan,
 // source checks, native pricing, scalar audit, views and UI use production code.
-function fixture(){
- const job=sourceJob(),plan=draftMeasurementPlan(scope,job,packet);
+function setScope(job,requirement,applicability){
+ const roof=eligibleMeasurementRoof(job);
+ job.state.roofScopeHistory=appendScopeDecision(roof,job.state.roofScopeHistory??[],{
+  requirement,applicability,approved:true,reason:'Scope test',fingerprint:roof.inputFingerprint,
+ },actorId,job.revision,'2026-12-16T12:00:00Z');
+}
+
+function fixture(initialScopes={}){
+ const job=sourceJob();
+ for(const [requirement,scope] of Object.entries(initialScopes))setScope(job,requirement,scope);
+ const plan=draftMeasurementPlan(scope,job,packet);
  const quote={id:scope.quoteId,company_id:scope.companyId,created_by_user_id:actorId,currency:'NZD',trade:'roofing',
   status:'draft',entry_mode:'manual',measurement_system:'metric',component_collection_id:collection,tax_rate:15};
  const tables={quotes:[quote],component_library:[{...product},{...outlet}],quote_measurement_imports:[],
@@ -117,6 +127,37 @@ test('scalar attachment requires a matching active library product, exact quanti
  assert.equal(calls.length,0);assert.equal(tables.quote_components.length,0);
 });
 
+test('excluded rows reject editing and attachment and keep manual edits through scope transitions',async()=>{
+ const h=fixture();
+ const {job,db,calls,tables,row,view,body,attach,sync}=h;
+ const record=async()=>(await view()).rows.find(r=>r.id===row('gutter').id);
+ const edit=change=>editDraftMeasurement(db,scope,actorId,job,packet,change,async()=>{});
+ await edit({...body('gutter'),operation:'edit',value:5.25});
+ for(const chosen of ['excluded','unknown','applicable']){
+  setScope(job,'gutter',chosen);
+  const pending=await record();
+  assert.equal(pending.status,'changed');
+  assert.deepEqual([pending.incoming.scope,pending.incoming.scopeOnly],[chosen,true]);
+  await sync();await sync();
+  assert.equal(row('gutter').measurement_value,5.25);
+  await assert.rejects(attach(body('gutter')),/current drawing|excluded from the quote/);
+  await edit({...body('gutter'),operation:'accept',fingerprint:pending.incoming.fingerprint});
+  assert.equal((await record()).scope,chosen);
+  assert.equal(row('gutter').entry_inputs.edited,true);
+  assert.equal(row('gutter').measurement_value,5.25);
+  if(chosen==='excluded'){
+   await assert.rejects(edit({...body('gutter'),operation:'edit',value:6}),/Restore this item/);
+   await assert.rejects(attach(body('gutter')),/excluded from the quote/);
+   assert.equal(calls.length,0);assert.deepEqual(tables.quote_components,[]);
+  }
+ }
+ await assert.rejects(attach({...body('gutter'),confirmed:false}),/Confirm the saved quantity/);
+ assert.ok(await attach(body('gutter')));
+ setScope(job,'gutter','excluded');
+ assert.equal((await record()).status,'reviewed');
+ assert.equal(tables.quote_components.length,1);
+});
+
 test('physical quantities with unknown scope still need confirmation; held reference areas cannot be priced',async()=>{
  const {body,attach,tables,row,view}=fixture();
  const area={...product,id:uuid(8),name:'Roof covering',measurement_type:'area',default_waste_type:'none',default_waste_percent:0};
@@ -186,7 +227,8 @@ test('the builder updates its live native rows and totals, while the customer vi
  const {JSDOM}=require('jsdom');
  const dom=new JSDOM('<div id="root"></div>',{url:'https://local.test/',pretendToBeVisual:true});
  const {window}=dom;
- const app=fixture();
+ const app=fixture({outlets:'excluded',barge:'excluded'});
+ setScope(app.job,'barge','unknown');
  const {tables,quote}=app;
  const calls=[];
  const globals={window,document:window.document,IS_REACT_ACT_ENVIRONMENT:true,
@@ -251,6 +293,13 @@ test('the builder updates its live native rows and totals, while the customer vi
  await act(async()=>root.render(builder([])));
  await openReview();
  assert.equal(total(),'$28.75');
+ const excluded=[...document.querySelectorAll('article')].find(r=>r.querySelector('strong').textContent.startsWith('Downpipe outlets'));
+ assert.match(excluded.textContent,/Excluded from quote/);
+ assert.equal(excluded.querySelector('button,input,select'),null);
+ assert.match(document.body.textContent,/Reference only \(excluded from quote\)/);
+ const restored=[...document.querySelectorAll('article')].find(r=>r.querySelector('strong').textContent.startsWith('Barge'));
+ assert.match(restored.textContent,/Scope changed to Restored for review/);
+ assert.ok(button(restored,'Apply current scope'));
  assert.equal(lines().filter(r=>r.textContent.includes('Existing extra')).length,1);
  await click(button(document,'Sync measurements'));
  const gutter=[...document.querySelectorAll('article')].find(r=>r.querySelector('strong').textContent.startsWith('Gutter'));
@@ -286,6 +335,21 @@ test('the builder updates its live native rows and totals, while the customer vi
  assert.equal(total(),'$104.65');
  assert.equal(lines().filter(r=>r.textContent.includes('Gutter')).length,1);
  assert.equal(calls.filter(c=>c.operation==='attach').length,1);
+
+ for(const [target,label] of [['applicable','Included in quote'],['excluded','Excluded from quote']]){
+  setScope(app.job,'barge',target);
+  await act(async()=>root.render(createElement(UnassignedMeasurements,{
+   key:target,...source,quoteId:scope.quoteId,builder:{library:picker,currency:'NZD',disabled:false,onComponentAttached:assert.fail},
+  })));
+  const changed=[...document.querySelectorAll('article')].find(r=>r.querySelector('strong').textContent.startsWith('Barge'));
+  assert.ok(changed.textContent.includes('Scope changed to '+label));
+  assert.ok(button(changed,'Apply current scope'));
+  const row=(await app.view()).rows.find(r=>r.id===app.row('barge').id);
+  await editDraftMeasurement(app.db,scope,actorId,app.job,packet,{
+   operation:'accept',measurementId:row.id,version:row.version,fingerprint:row.incoming.fingerprint,
+  },async()=>{});
+ }
+ assert.equal(calls.filter(c=>c.operation==='attach').length,1);
 });
 
 // The optional database exercise uses only the existing disposable synthetic
@@ -318,6 +382,7 @@ test('PostgreSQL rejects stale or partial attachments, preserves native edits an
    CREATE TABLE public.quote_measurement_import_lines(id uuid PRIMARY KEY,import_id uuid,status text,component_id uuid,source_excerpt text);
   `);
   await db.exec(read('scripts/intelligence-pilot/attach-intelligence-measurement.proposed.sql'));
+  await db.exec(read('scripts/intelligence-pilot/attach-intelligence-measurement-excluded-scope.proposed.sql'));
   const {companyId,quoteId,jobId}=scope;
   await db.query("INSERT INTO public.companies VALUES ($1,'NZD')",[companyId]);
   await db.query("INSERT INTO auth.users VALUES ($1)",[actorId]);
@@ -346,6 +411,11 @@ test('PostgreSQL rejects stale or partial attachments, preserves native edits an
    assert.equal(typeof lib.default_material_rate,'number');
   }
   const [p,count,surface]=requests;
+  const changeScope=scope=>db.query("update public.intelligence_unassigned_measurements set entry_inputs=jsonb_set(entry_inputs, '{evidence,scope}', to_jsonb($1::text)) where id=$2",[scope,p.measurement_id]);
+  await changeScope('excluded');
+  await assert.rejects(invoke({...p,confirmed:true}),/attach_review_required/);
+  assert.equal((await one('select count(*)::int as n from public.quote_components')).n,0);
+  await changeScope('unknown');
   for(const role of ['anon','authenticated']){
    await db.exec('SET ROLE '+role);
    await assert.rejects(invoke(p),err=>err.code==='42501');await db.exec('RESET ROLE');

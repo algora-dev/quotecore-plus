@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {agentGeometryFingerprint} from '../../app/lib/intelligence/roofing/agent-review';
+import {scopeText} from '../../app/lib/intelligence/roofing/intake-scope';
+import {jobSourceSummaries} from '../../app/lib/intelligence/owner-pilot/job-sources';
 import {agentCandidateRoof} from '../../app/lib/intelligence/roofing/agent-candidate';
-import {requirementReview} from '../../app/lib/intelligence/roofing/requirements';
+import {appendScopeDecision,requirementReview,type RequirementId} from '../../app/lib/intelligence/roofing/requirements';
 import {initialState,type State,type Scan} from '../../app/lib/intelligence/owner-pilot/core';
 import {deriveDownpipeRuns,drawingOutletNotes} from '../../app/lib/intelligence/structured-geometry/downpipe-review';
 import {derivePerimeterFeatures} from '../../app/lib/intelligence/structured-geometry/roof-perimeter-features';
 import {buildRoofReview} from '../../app/lib/intelligence/structured-geometry/roof-review-view';
 import {defaultDrainageRule} from '../../app/lib/intelligence/owner-pilot/drainage-rule';
 import {carriedDrainageReview,carryReviewAcrossDrainageEdit} from '../../app/lib/intelligence/owner-pilot/drainage-review-revision';
+import {buildReviewTasks,isHardTransferBlocker} from '../../app/lib/intelligence/owner-pilot/review-tasks';
 import {measurementObservations} from '../../app/lib/intelligence/owner-pilot/measurement-observations';
 import {buildMeasurementPlan,checkedMeasurement,eligibleMeasurementRoof,syncMeasurementPlan,changeMeasurement,
  type MeasurementStore,type MeasurementRow} from '../../app/lib/intelligence/owner-pilot/unassigned-measurements';
@@ -19,7 +22,7 @@ const id='10000000-0000-4000-8000-000000000001';
 const scope={jobId:id,companyId:'10000000-0000-4000-8000-000000000002',quoteId:'10000000-0000-4000-8000-000000000003'};
 const points=[{x:100,y:100},{x:350,y:100},{x:350,y:350},{x:100,y:350}];
 function job(){
- const s=initialState('Roof','Roofing, ridge, valley, barge, gutter, fascia, downpipes');
+ const s=initialState('Roof',scopeText(['covering','flashings','drainage'],''));
  s.source={name:'retained.pdf',hash:sourceHash,bytes:1};
  s.plan={hash:imageHash,page:3,width:1000,height:800,bytes:1};
  s.calibration={points:points.slice(0,2),metres:5};
@@ -47,6 +50,88 @@ test('projected scan aliases preserve observations while canonical requirements 
  assert.deepEqual(plan.rows.filter(r=>r.entry_inputs.evidence.reviewStatus==='projected-only').map(r=>r.entry_inputs.evidence.requirement),
   ['ridge','valley','barge','gutter','fascia']);
  assert.ok(plan.rows.every(record=>checkedMeasurement(scope,record)));
+});
+
+function exclude(row:ReturnType<typeof job>,keys:RequirementId[]){
+ const roof=eligibleMeasurementRoof(row)!;
+ for(const requirement of keys){
+  row.state.roofScopeHistory=appendScopeDecision(roof,row.state.roofScopeHistory??[],{
+   requirement,applicability:'excluded',reason:'Outside the priced job',fingerprint:roof.inputFingerprint,approved:true,
+  },id,row.revision,'2026-12-16T12:00:00Z');
+ }
+ return roof;
+}
+
+test('excluded roof lines and enabled drainage persist privately across repeated sync',async()=>{
+ const row=job(),roof=exclude(row,['ridge','valley','outlets']);
+ const plan=()=>buildMeasurementPlan(scope,row,roof);
+ const reference=(key:string)=>plan().rows.find(r=>r.entry_inputs.evidence.requirement===key)!;
+ for(const [key,value] of [['ridge',4],['valley',2]] as const){
+  const stored=checkedMeasurement(scope,reference(key));
+  const evidence=stored.entry_inputs.evidence;
+  assert.deepEqual([stored.measurement_value,evidence.scope,evidence.reviewStatus,evidence.basis],
+   [value,'excluded','projected-only','projected-length']);
+ }
+ assert.ok(!plan().rows.some(r=>r.entry_inputs.evidence.requirement.startsWith('downpipe:')));
+ row.state.drainageRule={rule:{...defaultDrainageRule,storeyHeightM:3},origin:null};
+ for(const [key,value] of [['downpipe:outlets',1],['downpipe:vertical-pipe',3]] as const){
+  const r=reference(key);
+  assert.deepEqual([r.measurement_value,r.entry_inputs.evidence.scope,r.entry_inputs.evidence.reviewStatus],[value,'excluded','pending']);
+ }
+ assert.ok(plan().heldItems?.some(r=>r.key==='downpipe:fittings'));
+ let stored:MeasurementRow[]=[];
+ const store:MeasurementStore={read:async()=>structuredClone(stored),insert:async rows=>{stored=[...stored,...rows];},
+  update:async()=>assert.fail('Sync updated a saved row')};
+ await syncMeasurementPlan(plan(),store);
+ await syncMeasurementPlan(plan(),store);
+ const reopened=await store.read();
+ assert.equal(new Set(reopened.map(r=>r.id)).size,plan().rows.length);
+ assert.deepEqual(reopened,plan().rows);
+});
+
+test('manual physical lengths survive scope updates across regrouping but refresh when geometry changes',async()=>{
+ const row=job(),roof=eligibleMeasurementRoof(row)!;
+ const setLength=(physical:number)=>({...roof,edgeGroupHeld:roof.edgeGroupHeld?.filter(kind=>kind!=='ridge'),edges:roof.edges.map(edge=>edge.kind==='ridge'?{...edge,physical}:edge)});
+ const candidate=setLength(4);
+ const ridge=(candidateRoof:typeof roof)=>buildMeasurementPlan(scope,row,candidateRoof).rows.find(r=>r.entry_inputs.evidence.requirement==='ridge')!;
+ let stored=ridge(candidate);
+ const store:MeasurementStore={read:async()=>[stored],insert:async()=>assert.fail('Unexpected insert'),
+  update:async(_before,after)=>{stored=after;}};
+ await changeMeasurement(store,stored,{kind:'edit',value:4.25});
+ const decide=(applicability:'excluded'|'unknown'|'applicable')=>{
+  row.state.roofScopeHistory=appendScopeDecision(candidate,row.state.roofScopeHistory??[],{
+   requirement:'ridge',applicability,reason:'Scope changed',fingerprint:candidate.inputFingerprint,approved:true,
+  },id,row.revision,'2026-12-16T12:00:00Z');
+ };
+ decide('excluded');
+ const reference=ridge(candidate);
+ assert.equal(reference.entry_inputs.evidence.basis,'physical-length');
+ assert.equal(reference.entry_inputs.evidence.reviewStatus,'confirmed');
+ assert.notEqual(stored.entry_inputs.evidence.groups[0].id,reference.entry_inputs.evidence.groups[0].id);
+ await changeMeasurement(store,stored,{kind:'accept',source:reference});
+ assert.equal(stored.measurement_value,4.25);
+ for(const chosen of ['unknown','applicable'] as const){
+  decide(chosen);
+  await changeMeasurement(store,stored,{kind:'accept',source:ridge(candidate)});
+  assert.equal(stored.measurement_value,4.25);
+  assert.equal(stored.entry_inputs.edited,true);
+ }
+ await changeMeasurement(store,stored,{kind:'accept',source:ridge(setLength(5))});
+ assert.equal(stored.measurement_value,5);
+ assert.equal(stored.entry_inputs.edited,false);
+});
+
+test('projected gutter, fascia and barge observations produce actionable, non-transfer-blocking review tasks',()=>{
+ const row=job(),packet=buildReviewTasks({state:row.state,jobId:id,revision:row.revision,actorId:id});
+ for(const key of ['gutter','fascia','barge']){
+  const task=packet.tasks.find(task=>task.id==='quantity:'+key);
+  assert.ok(task);
+  assert.doesNotMatch(task.title,/^No /);
+  assert.match(task.found,/projected on plan is available/);
+  assert.equal(task.status,'held');
+  assert.equal(task.priority,'blocker');
+  assert.equal(isHardTransferBlocker(task),false);
+ }
 });
 
 test('older jobs adopt a private rule without disturbing geometry, native review identity or manual quantities',async()=>{
@@ -116,6 +201,13 @@ test('retained six-face fixture reconciles plan runs and finds both downpipe dra
  const view=buildRoofReview(adopted,{conditionalPreview:false})!;
  const runs=deriveDownpipeRuns(view,derivePerimeterFeatures(view),defaultDrainageRule,drawingOutletNotes(adopted,view).map(note=>note.excerpt));
  assert.deepEqual(runs.map(run=>run.faces.map(face=>face.id).sort()),[['scan-face-5'],['scan-face-4','scan-face-6']]);
+ const scopedRoof=eligibleMeasurementRoof(older)!;
+ // This projection predates the saved commercial exclusions. Apply the
+ // observed live scope choices against the retained geometry for the replay.
+ const existing=requirementReview(scopedRoof,older.state.roofScopeHistory);
+ const missing=(['ridge','valley','outlets'] as const).filter(key=>!existing.some(r=>r.id===key&&r.applicability==='excluded'));
+ exclude(older,missing);
+ adopted.roofScopeHistory=older.state.roofScopeHistory;
  const priced=new Set(['covering','underlay']);
  const before=buildMeasurementPlan(scope,older,eligibleMeasurementRoof(older),priced);
  const after=buildMeasurementPlan(scope,next,eligibleMeasurementRoof(next),priced);
@@ -123,6 +215,21 @@ test('retained six-face fixture reconciles plan runs and finds both downpipe dra
  assert.equal(!!after.blocked,false);
  const outlet=after.rows.find(row=>row.entry_inputs.evidence.requirement==='downpipe:outlets');
  assert.equal(outlet?.measurement_value,2);
+ assert.equal(outlet?.entry_inputs.evidence.scope,'excluded');
+ const recorded=new Map(before.rows.map(r=>[r.entry_inputs.evidence.requirement,r]));
+ const readinessState={...older.state,scope:scopeText(['covering','flashings','drainage'],'')};
+ const readiness=buildReviewTasks({state:readinessState,jobId:id,revision:older.revision,actorId:id,sources:jobSourceSummaries(readinessState)});
+ for(const key of ['barge','gutter','fascia']){
+  const task=readiness.tasks.find(t=>t.id==='quantity:'+key);
+  assert.ok(task);
+  assert.match(task.found,/projected on plan is available/);
+  assert.equal(isHardTransferBlocker(task),false);
+ }
+ for(const [key,value] of [['ridge',14.1573],['valley',7.6132]] as const){
+  assert.equal(recorded.get(key)?.measurement_value,value);
+  assert.equal(recorded.get(key)?.entry_inputs.evidence.scope,'excluded');
+ }
+ assert.equal(recorded.get('gutter')?.entry_inputs.evidence.reviewStatus,'projected-only');
  const stored=structuredClone(before.rows.filter(row=>['fixings','labour'].includes(row.entry_inputs.evidence.requirement)));
  const store:MeasurementStore={read:async()=>stored,insert:async rows=>{stored.push(...rows);},update:async()=>assert.fail('Sync must preserve existing rows')};
  await syncMeasurementPlan(after,store);

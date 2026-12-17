@@ -29,7 +29,7 @@ const evidenceSchema=z.object({
  requirement:z.string().refine(value=>ROOF_REQUIREMENTS.some(([id])=>id===value)||supplementalMeasurementKeys.some(key=>key===value)),
  reviewStatus:z.enum(['confirmed','projected-only','pending','held']).optional(),
  label:z.string(),unit:z.enum(['m','m2','each']),basis:z.string(),measured:positive,
- scope:z.enum(['applicable','unknown']),
+ scope:z.enum(['applicable','unknown','excluded']),
  groups:z.array(z.object({id:z.string(),label:z.string(),value:positive,featureIds:z.array(z.string()).nonempty()})).nonempty(),
 });
 const inputsSchema=z.object({
@@ -196,16 +196,25 @@ export async function syncMeasurementPlan(plan:MeasurementPlan,store:Measurement
   heldMeasurementCount:plan.held,measuredTransferComplete:!plan.blocked&&!missingMeasurementCount&&!changedMeasurementCount} satisfies NativeMeasurementSummary;
 }
 
+export function sameMeasurementBasis(saved:MeasurementRow,incoming:MeasurementRow){
+ const a=saved.entry_inputs.evidence,b=incoming.entry_inputs.evidence;
+ if(a.unit!==b.unit||a.basis!==b.basis||a.measured!==b.measured)return false;
+ const features=(evidence:typeof a)=>evidence.groups.flatMap(group=>group.featureIds).sort();
+ const before=features(a),after=features(b);
+ return before.length===after.length&&before.every((id,i)=>id===after[i]);
+}
+
 export async function changeMeasurement(store:MeasurementStore,before:MeasurementRow,change:
  {kind:'edit';value:number}|{kind:'accept';source:MeasurementRow}){
  const inputs=before.entry_inputs;
  const source=change.kind==='accept'?change.source:before;
  ensure(before.id===source.id&&before.quote_id===source.quote_id&&before.company_id===source.company_id,'Source measurement changed.');
- const value=change.kind==='edit'?change.value:source.measurement_value;
+ const keepManual=change.kind==='accept'&&before.entry_inputs.edited&&sameMeasurementBasis(before,source);
+ const value=change.kind==='edit'?change.value:keepManual?before.measurement_value:source.measurement_value;
  ensure(validMeasurementValue(value,source.entry_inputs.evidence.unit),'Enter a positive quantity with up to four decimal places, or a whole count.');
  const {attachment:_,...sourceInputs}=source.entry_inputs;
  const next={...source,measurement_value:value,entry_inputs:{...sourceInputs,version:inputs.version+1,
-  edited:value!==source.entry_inputs.evidence.measured}};
+  edited:keepManual||value!==source.entry_inputs.evidence.measured}};
  await store.update(before,next);
  const actual=(await store.read()).find(row=>row.id===next.id);
  ensure(actual&&digest(actual.entry_inputs)===digest(next.entry_inputs)&&actual.measurement_value===value,'Measurement changed in another tab. Reload Job Space.');

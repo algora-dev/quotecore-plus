@@ -1,6 +1,6 @@
 import type {State} from './core';
 import type {CanonicalRoof} from '../roofing/canonical-review';
-import type {RequirementRow} from '../roofing/requirements';
+import {requirementEdgeKinds,type RequirementRow} from '../roofing/requirements';
 import {buildRoofReview} from '../structured-geometry/roof-review-view';
 import {derivePerimeterFeatures} from '../structured-geometry/roof-perimeter-features';
 import {deriveDownpipeRuns,drawingOutletNotes} from '../structured-geometry/downpipe-review';
@@ -15,7 +15,7 @@ export const supplementalMeasurementKeys=[
  'downpipe:outlets','downpipe:vertical-pipe','downpipe:fittings',
 ] as const;
 export type MeasurementObservation={key:string;label:string;unit:Unit;basis:string;value:number;groups:Group[];
- scope:'applicable'|'unknown';reviewStatus:MeasurementReviewStatus};
+ scope:RequirementRow['applicability'];reviewStatus:MeasurementReviewStatus};
 
 function normalized(groups:Group[],value:number):Group[]{
  const result=groups.map(group=>({...group,value:storageNumber(group.value)})).filter(group=>group.value>0);
@@ -29,14 +29,17 @@ function normalized(groups:Group[],value:number):Group[]{
 
 export function measurementObservations(state:State,roof:CanonicalRoof,reviews:RequirementRow[]){
  const rows:MeasurementObservation[]=[],held:HeldMeasurementItem[]=[];
- const add=(key:string,label:string,unit:Unit,basis:string,status:MeasurementReviewStatus,groups:Group[],scope:'applicable'|'unknown'='unknown')=>{
+ const add=(key:string,label:string,unit:Unit,basis:string,status:MeasurementReviewStatus,groups:Group[],scope:RequirementRow['applicability']='unknown')=>{
   const value=storageNumber(groups.reduce((sum,group)=>sum+group.value,0));
   const stored=normalized(groups,value);
   if(value>0&&value<=1e8&&stored.length)rows.push({key,label,unit,basis,value,groups:stored,scope,reviewStatus:status});
  };
 
  for(const review of reviews){
-  if(!['ridge','hip','valley','barge','gutter','fascia'].includes(review.id)||review.applicability==='excluded'||review.quantity)continue;
+  const kinds=requirementEdgeKinds(review.id);
+  // An explicit restore goes through unknown scope before the native priced
+  // path can take over. Keep a physical reference available during that review.
+  if(!kinds||review.quantity&&review.decision?.applicability!=='unknown')continue;
   const observed=review.observedQuantity;
   if(!observed?.value||observed.unit!=='m')continue;
   const projected=observed.basis==='projected-length';
@@ -45,7 +48,11 @@ export function measurementObservations(state:State,roof:CanonicalRoof,reviews:R
    const value=projected?edge.projected:edge.physical;
    return value!==null&&value>0?[{id:edge.id,label:edge.id,value,featureIds:[edge.id]}]:[];
   });
-  add(review.id,review.label,'m',projected?'projected-length':'partial-physical-length',projected?'projected-only':'pending',groups,review.applicability);
+  const fullPhysical=!projected&&!kinds.some(kind=>roof.edgeGroupHeld?.includes(kind))
+   &&roof.edges.every(edge=>!kinds.includes(edge.kind)||observed.features.includes(edge.id));
+  const basis=projected?'projected-length':fullPhysical?'physical-length':'partial-physical-length';
+  const reviewStatus=projected?'projected-only':fullPhysical?'confirmed':'pending';
+  add(review.id,review.label,'m',basis,reviewStatus,groups,review.applicability);
  }
 
  let view:ReturnType<typeof buildRoofReview>;
@@ -67,6 +74,7 @@ export function measurementObservations(state:State,roof:CanonicalRoof,reviews:R
  const rule=state.drainageRule?.rule;
  if(!rule?.enabled)return {rows,held};
  const runs=deriveDownpipeRuns(view,perimeter,rule,drawingOutletNotes(state,view).map(note=>note.excerpt));
+ const outletScope=reviews.some(row=>row.id==='outlets'&&row.applicability==='excluded')?'excluded':'unknown';
  const counts:Group[]=[],drops:Group[]=[];
  let missingCounts=0,missingDrops=0;
  for(const [index,run] of runs.entries()){
@@ -79,8 +87,8 @@ export function measurementObservations(state:State,roof:CanonicalRoof,reviews:R
   if(drop===null){missingDrops++;continue;}
   drops.push({id:run.id,label:`Gutter run ${index+1}`,value:count*drop,featureIds});
  }
- add('downpipe:outlets','Downpipe outlets','each',missingCounts?'partial-gutter-run-outlet-count':'gutter-run-outlet-count','pending',counts);
- add('downpipe:vertical-pipe','Vertical downpipe','m',missingDrops||missingCounts?'partial-vertical-drop-length':'vertical-drop-length','pending',drops);
+ add('downpipe:outlets','Downpipe outlets','each',missingCounts?'partial-gutter-run-outlet-count':'gutter-run-outlet-count','pending',counts,outletScope);
+ add('downpipe:vertical-pipe','Vertical downpipe','m',missingDrops||missingCounts?'partial-vertical-drop-length':'vertical-drop-length','pending',drops,outletScope);
  if(runs.length){
   if(!counts.length)held.push({key:'downpipe:outlets',label:'Downpipe outlets',unit:'each',
    reason:missingCounts?'Confirm the outstanding gutter runs.':'The saved gutter review has zero suggested outlets.',...(missingCounts?{}:{value:0})});

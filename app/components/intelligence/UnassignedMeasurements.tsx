@@ -29,12 +29,18 @@ async function request(body:Record<string,unknown>,signal?:AbortSignal){
  return result;
 }
 
+const scopeLabels:Record<DraftMeasurementView['scope'],string>={
+ applicable:'Included in quote',unknown:'Restored for review (confirm scope)',excluded:'Excluded from quote',
+};
+const referenceOnly=(row:DraftMeasurementView)=>row.scope==='excluded'&&row.status!=='changed'&&row.status!=='reviewed';
+
 function AttachmentControls({row,builder,busy,onAttach}:{
  row:DraftMeasurementView;builder:Builder;busy:boolean;
  onAttach:(product:ComponentLibraryRow,confirmed:boolean)=>void;
 }){
  const [libraryId,setLibraryId]=useState('');
  const [confirmation,setConfirmation]=useState('');
+ if(row.scope==='excluded')return null;
  const options=builder.library.filter(product=>compatibleMeasurementComponent(row.unit,product));
  const product=options.find(item=>item.id===libraryId);
  const snapshot=product?measurementComponentSnapshot(product):'';
@@ -132,6 +138,8 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
   }catch(err){setError(err instanceof Error?err.message:'Save was not confirmed.');}
   finally{setBusy(false);}
  }
+ const references=view?.rows.filter(referenceOnly)??[];
+ const measurements=view?.rows.filter(row=>!referenceOnly(row))??[];
  return <div className="mb-4 space-y-3 text-sm text-slate-800" data-qc-ui="v2">
   {sourceReview}
   {!!sources.length&&<details>
@@ -139,7 +147,7 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
    <div className="mt-2 flex flex-wrap gap-2">{sources.map(source=><QcButton key={source.id} size="sm" disabled={busy} onClick={()=>void openSource(source.id)}>{source.name} ↗</QcButton>)}</div>
   </details>}
   <details open={!!builder} className="rounded-xl border border-slate-200 bg-white px-4">
-   <summary className="cursor-pointer py-4 font-semibold">Measurements from Intelligence{view?' ('+view.rows.length+')':''}</summary>
+   <summary className="cursor-pointer py-4 font-semibold">Measurements from Intelligence{view?' ('+view.rows.length+(references.length?' · '+references.length+' excluded':'')+')':''}</summary>
    <section aria-label="Measurements from Intelligence" aria-busy={busy} className="space-y-3 pb-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
      <p className="max-w-2xl text-slate-600">{editable
@@ -150,30 +158,40 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
     {!view&&!error&&<p role="status">Checking saved quantities…</p>}
     {view&&!view.rows.length&&<p>No measurements saved yet. Check the drawing and its scale in Intelligence.</p>}
     {message&&<p role="status" className="font-medium">{message}</p>}
-    {view?.rows.map(row=>{
+    {[{title:'',rows:measurements},{title:'Reference only (excluded from quote)',rows:references}].map(({title,rows})=>rows.length>0&&
+     <div key={title} className="space-y-3">
+      {title&&<h4 className="font-semibold">{title}</h4>}
+      {rows.map(row=>{
      const value=drafts[row.id]??String(row.value),n=Number(value),changed=n!==row.value;
      const valid=Number.isFinite(n)&&n>0&&n<=1e8&&Number(n.toFixed(4))===n&&(row.unit!=='each'||Number.isInteger(n));
-     const expanded=row.id===activeId,reviewed=row.status==='reviewed';
+     const expanded=row.id===activeId,reviewed=row.status==='reviewed',excluded=referenceOnly(row);
+     const incoming=row.incoming;
+     const scopeUpdate=incoming?.scopeOnly&&incoming.scope!==row.scope;
      return <article key={row.id} className="space-y-2 border-t border-slate-200 pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
        <strong>{row.label} · {amount(row.value,row.unit)}</strong>
        <div className="flex flex-wrap items-center gap-2">
-        <QcStatusBadge tone={reviewed?'success':row.status==='current'&&row.reviewStatus==='confirmed'?'info':'warning'}>
-         {reviewed?'Reviewed':row.status==='held'?'Source held':row.status==='changed'?'Source changed':reviewLabels[row.reviewStatus]}
+        <QcStatusBadge tone={reviewed?'success':excluded?'neutral':row.status==='current'&&row.reviewStatus==='confirmed'?'info':'warning'}>
+         {reviewed?'Reviewed':row.status==='changed'?(scopeUpdate?'Scope changed':'Source changed'):excluded?'Excluded from quote':row.status==='held'?'Source held':reviewLabels[row.reviewStatus]}
         </QcStatusBadge>
-        {editable&&row.status==='current'&&<QcButton size="sm" aria-expanded={expanded} disabled={busy}
+        {editable&&row.status==='current'&&!excluded&&<QcButton size="sm" aria-expanded={expanded} disabled={busy}
          onClick={()=>setActiveId(expanded?'':row.id)}>{expanded?'Close':row.reviewStatus==='held'?'Edit measurement':'Review and attach'}</QcButton>}
        </div>
       </div>
       <p className="break-words text-xs text-slate-600">{row.source} · {row.calibration} · {row.basis.replaceAll('-',' ')} · {row.groupCount} measurement group{row.groupCount===1?'':'s'}</p>
       {row.value!==row.original&&<p>Edited in Job Space. Original measurement {amount(row.original,row.unit)}.</p>}
       {reviewed&&<p>Attached to a product. Edit the priced quantity in Quote Builder.</p>}
-      {row.status==='held'&&<p>Check the current drawing and scope in Intelligence before editing.</p>}
-      {row.status==='changed'&&row.incoming&&<div className="space-y-2">
-       <p>The current source gives {amount(row.incoming.value,row.incoming.unit)} from {row.incoming.source}. Your saved amount is unchanged.</p>
-       {editable&&<QcButton size="sm" disabled={busy} onClick={()=>void save({operation:'accept',row})}>Replace saved value with {amount(row.incoming.value,row.incoming.unit)}</QcButton>}
+      {excluded&&<p>Reference only. Restore this item to the quote scope in Intelligence to review and attach it. The quantity stays private and out of pricing.</p>}
+      {row.status==='held'&&!excluded&&<p>Check the current drawing and scope in Intelligence before editing.</p>}
+      {row.status==='changed'&&incoming&&<div className="space-y-2">
+       {incoming.scopeOnly
+        ?<p>{scopeUpdate?'Scope changed to '+scopeLabels[incoming.scope]+'.':'Source details changed.'} Your saved {amount(row.value,row.unit)} is kept.</p>
+        :<p>The current source gives {amount(incoming.value,incoming.unit)} from {incoming.source}. Your saved amount is unchanged.</p>}
+       {editable&&<QcButton size="sm" disabled={busy} onClick={()=>void save({operation:'accept',row})}>
+        {incoming.scopeOnly?(scopeUpdate?'Apply current scope':'Apply source details'):'Replace saved value with '+amount(incoming.value,incoming.unit)}
+       </QcButton>}
       </div>}
-      {builder&&editable&&row.status==='current'&&expanded&&<>
+      {builder&&editable&&row.status==='current'&&!excluded&&expanded&&<>
        {row.reviewStatus==='projected-only'&&<p>Plan projection only. Check the installed length, including the effect of pitch.</p>}
        {row.reviewStatus==='pending'&&<p>Check the measured scope and any missing runs before pricing.</p>}
        {row.reviewStatus==='held'&&<p>This reference stays out of pricing. Review the product and its calculation in Intelligence.</p>}
@@ -192,7 +210,8 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
           onAttach={(product,confirmed)=>void save({operation:'attach',row,product,confirmed})}/>}
       </>}
      </article>;
-    })}
+      })}
+     </div>)}
     {view?.heldItems?.map(item=><p key={item.key} className="border-t border-slate-200 pt-3">
      <strong>{item.label} · {item.value===0?amount(0,item.unit):unit(item.unit)} · Held</strong> — {item.reason}
     </p>)}

@@ -1,7 +1,7 @@
 import 'server-only';
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {ensure} from '../contracts/validation';
-import {buildMeasurementPlan,changeMeasurement,checkedMeasurement,eligibleMeasurementRoof,
+import {buildMeasurementPlan,changeMeasurement,checkedMeasurement,eligibleMeasurementRoof,sameMeasurementBasis,
  type MeasurementRow,type MeasurementScope,type MeasurementStore,type MeasurementJob} from './unassigned-measurements';
 import {attachedMeasurements} from './measurement-attachments.server';
 import type {HeldMeasurementItem,MeasurementReviewStatus} from './measurement-observations';
@@ -51,8 +51,8 @@ export function draftMeasurementPlan(scope:MeasurementScope,job:MeasurementJob,p
 
 export type DraftMeasurementView={
  id:string;version:number;label:string;unit:'m2'|'m'|'each';value:number;original:number;basis:string;source:string;
- reviewStatus:MeasurementReviewStatus;calibration:string;scope:'applicable'|'unknown';groupCount:number;status:'current'|'changed'|'held'|'reviewed';
- incoming?:{value:number;source:string;fingerprint:string;unit:'m2'|'m'|'each'};
+ reviewStatus:MeasurementReviewStatus;calibration:string;scope:MeasurementRow['entry_inputs']['evidence']['scope'];groupCount:number;status:'current'|'changed'|'held'|'reviewed';
+ incoming?:{value:number;source:string;fingerprint:string;unit:'m2'|'m'|'each';scope:DraftMeasurementView['scope'];scopeOnly:boolean};
 };
 export type DraftView={rows:DraftMeasurementView[];revision:number;editable:boolean;held:number;heldItems?:HeldMeasurementItem[]};
 const sourceLabel=(e:MeasurementRow['entry_inputs']['evidence'])=>e.sourceName+(e.page?' · page '+e.page:'')+' · '+e.sourceHash.slice(0,10);
@@ -102,7 +102,8 @@ export async function readDraftView(
   const next=plan.rows.find(r=>r.id===row.id);
   const changed=!!next&&next.source_geometry_id!==row.source_geometry_id;
   const incoming=changed?{value:next.measurement_value,source:sourceLabel(next.entry_inputs.evidence),
-   fingerprint:next.source_geometry_id,unit:next.entry_inputs.evidence.unit}:undefined;
+   fingerprint:next.source_geometry_id,unit:next.entry_inputs.evidence.unit,
+   scope:next.entry_inputs.evidence.scope,scopeOnly:sameMeasurementBasis(row,next)}:undefined;
   let status:DraftMeasurementView['status']=!next?'held':changed?'changed':'current';
   if(transferred.has(e.requirement))status='reviewed';
   rows.push({id:row.id,version,label:e.label,value:row.measurement_value,original:e.measured,unit:e.unit,basis:e.basis,
@@ -127,6 +128,7 @@ export async function editDraftMeasurement(
   ensure(source&&source.source_geometry_id===body.fingerprint&&record.status==='changed','Drawing changed. Review the current source again.');
   await changeMeasurement(store,row,{kind:'accept',source});
  }else if(body.operation==='edit'){
+  ensure(record.scope!=='excluded','Restore this item to the quote scope before editing its quantity.');
   ensure(typeof body.value==='number'&&record.status==='current','Review this measurement against the current drawing first.');
   await changeMeasurement(store,row,{kind:'edit',value:body.value});
  }else throw Error('Choose a measurement action.');

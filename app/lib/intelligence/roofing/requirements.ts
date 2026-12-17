@@ -34,6 +34,17 @@ export const ROOF_REQUIREMENTS=[
 export type RequirementId=typeof ROOF_REQUIREMENTS[number][0];
 export type ScopeDecision={requirement:RequirementId;applicability:'applicable'|'excluded'|'unknown';reason:string;fingerprint:string;actor:string;at:string;jobRevision:number};
 export type RequirementRow={id:RequirementId;label:string;detail:string;applicability:ScopeDecision['applicability'];state:'proposed'|'unresolved'|'excluded';quantity:RoofQuantity|null;observedQuantity?:RoofQuantity|null;decision:ScopeDecision|null;reason:string};
+export function requirementEdgeKinds(id:RequirementId):readonly string[]|null{
+ switch(id){
+  case 'fascia':return ['eave-candidate','gutter','rake-candidate','barge'];
+  case 'barge':return ['rake-candidate','barge'];
+  case 'gutter':return ['eave-candidate','gutter'];
+  case 'ridge':
+  case 'hip':
+  case 'valley':return [id];
+  default:return null;
+ }
+}
 export function requirementReview(roof:CanonicalRoof,history:readonly ScopeDecision[]=[]):RequirementRow[]{
  return ROOF_REQUIREMENTS.map(([id,label,detail])=>{
   const decision=[...history].reverse().find(x=>x.requirement===id&&x.fingerprint===roof.inputFingerprint)??null;
@@ -44,8 +55,8 @@ export function requirementReview(roof:CanonicalRoof,history:readonly ScopeDecis
   // do not substitute whole-roof area or a printed schedule total here.
   if(id==='covering'||id==='underlay'||id==='labour'||id==='fixings')quantity=roof.quantities.find(x=>x.basis==='gross-surface'&&x.value!==null)??null;
   if(id==='penetrations')quantity=roof.quantities.find(x=>x.basis==='opening-count'&&x.value!==null)??null;
-  if(id==='ridge'||id==='hip'||id==='valley'||id==='barge'||id==='gutter'||id==='fascia'){
-   const kinds:string[]=id==='fascia'?['eave-candidate','gutter','rake-candidate','barge']:id==='barge'?['rake-candidate','barge']:id==='gutter'?['eave-candidate','gutter']:[id];
+  const kinds=requirementEdgeKinds(id);
+  if(kinds){
    const es=roof.edges.filter(e=>kinds.includes(e.kind));
    const known=es.filter(e=>e.physical!==null);if(known.length)partial={basis:'physical-length',unit:'m',value:known.reduce((n,e)=>n+e.physical!,0),features:known.map(e=>e.id)};
    // Keep measured plan runs visible when no physical length qualifies. This
