@@ -134,6 +134,27 @@ test('projected gutter, fascia and barge observations produce actionable, non-tr
  }
 });
 
+test('a calibrated image with pending pitch saves only plan references without releasing pricing',()=>{
+ const row=job(),scan=row.state.attempts[0].scan!;
+ scan.geometry.faces[0].pitch=null;
+ const packet=buildReviewTasks({state:row.state,jobId:id,revision:row.revision,actorId:id});
+ assert.ok(packet.tasks.some(task=>task.id==='geometry:pitch'&&isHardTransferBlocker(task)));
+ const candidate=eligibleMeasurementRoof(row,packet);
+ assert.ok(candidate);
+ const draft=buildMeasurementPlan(scope,row,candidate);
+ assert.equal(draft.blocked,true);
+ const byKey=new Map(draft.rows.map(r=>[r.entry_inputs.evidence.requirement,r]));
+ for(const [key,value,basis] of [['plan:roof-area',25,'projected-area'],['ridge',4,'projected-length'],['valley',2,'projected-length']] as const){
+  const saved=byKey.get(key);
+  assert.ok(saved);
+  assert.deepEqual([saved.measurement_value,saved.entry_inputs.evidence.basis,saved.entry_inputs.evidence.reviewStatus],
+   [value,basis,'held']);
+ }
+ for(const key of ['covering','underlay','fixings','labour'])assert.equal(byKey.has(key),false);
+ row.state.scanCalibration!.status='provisional';
+ assert.equal(eligibleMeasurementRoof(row,packet),null);
+});
+
 test('older jobs adopt a private rule without disturbing geometry, native review identity or manual quantities',async()=>{
  const older=job(),geometry=agentGeometryFingerprint(older.state),candidate=eligibleMeasurementRoof(older)!;
  const original=buildMeasurementPlan(scope,older,candidate);

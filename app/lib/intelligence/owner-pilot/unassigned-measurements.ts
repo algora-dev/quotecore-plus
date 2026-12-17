@@ -72,9 +72,10 @@ export function eligibleMeasurementRoof(job:MeasurementJob,packet?:ReviewTaskPac
  const receipt=carriedDrainageReview(s,job.revision);
  if(!agent||agent.running||agent.revision!==job.revision&&(!receipt||receipt.jobRevision!==agent.revision))return null;
  if(s.jobSources&&(!file||file.status!=='ready'||file.excluded||file.id!==s.jobSources.primaryId))return null;
- if(packet&&(packet.jobId!==job.id||packet.revision!==job.revision||packet.tasks.some(isHardTransferBlocker)))return null;
+ if(packet&&(packet.jobId!==job.id||packet.revision!==job.revision))return null;
  const candidate=agentCandidateRoof(s);
  if(!candidate||candidate.sourceHash!==currentSourceHash(s))return null;
+ if(packet?.tasks.some(task=>isHardTransferBlocker(task)&&!(candidate.source==='scan'&&task.id==='geometry:pitch'&&candidate.faces.some(face=>face.pitch===null))))return null;
  let roof:CandidateRoof;
  try{roof={...candidate,inputFingerprint:agentGeometryFingerprint(s)};}catch{return null;}
  if(roof.calibrationStatus!=='verified'&&roof.calibrationStatus!=='owner-confirmed')return null;
@@ -98,9 +99,11 @@ export function buildMeasurementPlan(
  if(!roof||!['verified','owner-confirmed'].includes(roof.calibrationStatus)||roof.sourceHash!==currentSourceHash(s)
   ||s.jobSources&&(!s.jobSources.activeId||s.jobSources.activeId!==s.jobSources.primaryId)
   ||scope.jobId!==job.id||!hash.safeParse(roof.inputFingerprint).success||transferHeld(s,roof))return {rows:[],held:requested.size,blocked:true};
- const reviews=requirementReview(roof,s.roofScopeHistory);
+ const projectedOnly=roof.source==='scan'&&roof.faces.some(face=>face.pitch===null);
+ const measurementRoof=projectedOnly?{...roof,edges:roof.edges.map(edge=>({...edge,physical:null})),edgeGroupQuantities:undefined}:roof;
+ const reviews=requirementReview(measurementRoof,s.roofScopeHistory);
  const eligible=reviews.filter(r=>!priced.has(r.id)&&r.applicability!=='excluded'&&(requested.has(r.id)||r.applicability==='applicable'));
- const measured=eligible.filter(r=>r.decision?.applicability!=='unknown'&&r.quantity?.value!=null&&r.quantity.value>0&&r.quantity.features.length);
+ const measured=eligible.filter(r=>!projectedOnly&&r.decision?.applicability!=='unknown'&&r.quantity?.value!=null&&r.quantity.value>0&&r.quantity.features.length);
  const skip=new Set(reviews.filter(r=>!measured.includes(r)).map(r=>r.id));
  const selection=resolveSelectedPlanSelection(s),file=activeJobSource(s);
  const calibrationFingerprint=digest({selection:selection??null,calibration:roof.source==='scan'
@@ -132,7 +135,7 @@ export function buildMeasurementPlan(
    source_geometry_id:digest(evidence),entry_inputs:{origin:'intelligence-draft-v1',evidence,jobRevision:job.revision,version:1,edited:false},
   });
  }
- const observations=measurementObservations(s,roof,reviews);
+ const observations=measurementObservations(s,measurementRoof,reviews,projectedOnly);
  for(const item of observations.rows){
   if(priced.has(item.key)||rows.some(row=>row.entry_inputs.evidence.requirement===item.key))continue;
   const evidence=evidenceSchema.parse({
@@ -150,7 +153,7 @@ export function buildMeasurementPlan(
   });
  }
  const held=eligible.filter(review=>!rows.some(row=>row.entry_inputs.evidence.requirement===review.id)).length;
- return {rows,held:held+observations.held.length,...(observations.held.length?{heldItems:observations.held}:{})};
+ return {rows,held:held+observations.held.length,...(projectedOnly?{blocked:true as const}:{}),...(observations.held.length?{heldItems:observations.held}:{})};
 }
 
 export function checkedMeasurement(scope:MeasurementScope,raw:MeasurementRow):MeasurementRow{

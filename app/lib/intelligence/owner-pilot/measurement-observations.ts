@@ -11,6 +11,7 @@ type Unit='m'|'m2'|'each';
 type Group={id:string;label:string;value:number;featureIds:string[]};
 export type HeldMeasurementItem={key:string;label:string;unit:Unit;reason:string;value?:0};
 export const supplementalMeasurementKeys=[
+ 'plan:roof-area',
  'perimeter:external-corners','perimeter:internal-corners','perimeter:gable-apexes',
  'downpipe:outlets','downpipe:vertical-pipe','downpipe:fittings',
 ] as const;
@@ -27,13 +28,19 @@ function normalized(groups:Group[],value:number):Group[]{
  return result.every(group=>group.value>0)?result:[];
 }
 
-export function measurementObservations(state:State,roof:CanonicalRoof,reviews:RequirementRow[]){
+export function measurementObservations(state:State,roof:CanonicalRoof,reviews:RequirementRow[],projectedOnly=false){
  const rows:MeasurementObservation[]=[],held:HeldMeasurementItem[]=[];
  const add=(key:string,label:string,unit:Unit,basis:string,status:MeasurementReviewStatus,groups:Group[],scope:RequirementRow['applicability']='unknown')=>{
   const value=storageNumber(groups.reduce((sum,group)=>sum+group.value,0));
   const stored=normalized(groups,value);
   if(value>0&&value<=1e8&&stored.length)rows.push({key,label,unit,basis,value,groups:stored,scope,reviewStatus:status});
  };
+
+ if(projectedOnly){
+  add('plan:roof-area','Roof area on plan','m2','projected-area','held',roof.faces.map((face,index)=>({
+   id:face.id,label:`Face ${index+1}`,value:face.projected,featureIds:[face.id],
+  })));
+ }
 
  for(const review of reviews){
   const kinds=requirementEdgeKinds(review.id);
@@ -51,7 +58,7 @@ export function measurementObservations(state:State,roof:CanonicalRoof,reviews:R
   const fullPhysical=!projected&&!kinds.some(kind=>roof.edgeGroupHeld?.includes(kind))
    &&roof.edges.every(edge=>!kinds.includes(edge.kind)||observed.features.includes(edge.id));
   const basis=projected?'projected-length':fullPhysical?'physical-length':'partial-physical-length';
-  const reviewStatus=projected?'projected-only':fullPhysical?'confirmed':'pending';
+  const reviewStatus=projectedOnly?'held':projected?'projected-only':fullPhysical?'confirmed':'pending';
   add(review.id,review.label,'m',basis,reviewStatus,groups,review.applicability);
  }
 
