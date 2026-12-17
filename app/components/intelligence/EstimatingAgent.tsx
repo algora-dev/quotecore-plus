@@ -19,7 +19,7 @@ import {RoofSkeletonReview} from './RoofSkeletonReview';
 import type {ProposalCorrection} from '@/app/lib/intelligence/structured-geometry/roof-proposal-correction';
 const fmt=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:2});
 type Props={
- state:State;revision:number;busy:boolean;live:boolean;budget?:{used:number;cap:number};workerStatus?:string;
+ state:State;revision:number;busy:boolean;live:boolean;budget?:{used:number;cap:number|null};workerStatus?:string;
  inspect:()=>void;checkWorker:()=>void;start:(mode:'native'|'agent',page?:number)=>void;resume:()=>void;recover:()=>void;
  calibrate:(input:unknown)=>void;reprice:()=>void;correct:(input:ProposalCorrection)=>void;open:()=>Promise<string>;advanced:()=>void;
  chooseGroup?:(group:number)=>void;chooseComponent?:(requirement:string,libraryId:string,libraryRevision:string)=>void;
@@ -75,7 +75,7 @@ export function CalibrationEditor({document:p,state,ids,open,busy,save,detailed=
 export function EstimatingAgent(props:Props){
  const {state:s,revision,busy,live,budget,workerStatus}=props,a=currentAgent(s),p=s.pdfEvidence?.document,d=s.dossier;
  const [mode,setMode]=useState<'agent'|'native'>(live?'agent':'native'),[consent,setConsent]=useState(false),[page,setPage]=useState(''),[editCalibration,setEditCalibration]=useState(false),[showGeometry,setShowGeometry]=useState(false),[showGroups,setShowGroups]=useState(false),[reviewAcknowledgement,setReviewAcknowledgement]=useState<{fingerprint:string;revision:number}|null>(null);
- const current=!!a&&a.revision===revision,stage=current?a.stage:null,preferred=d?suggestedScanPage(d):null,available=budget?Math.max(0,budget.cap-budget.used):0,jobAllowance=Math.max(0,AGENT_MAX_CALLS-(a?.receipts.length??0)),ai=live&&available>0&&jobAllowance>0;
+ const current=!!a&&a.revision===revision,stage=current?a.stage:null,preferred=d?suggestedScanPage(d):null,available=budget?.cap===null?Infinity:budget?Math.max(0,budget.cap-budget.used):0,jobAllowance=budget?.cap===null?Infinity:Math.max(0,AGENT_MAX_CALLS-(a?.receipts.length??0)),ai=live&&available>0&&jobAllowance>0;
  const groups=useMemo(()=>p?candidateGroups(p):[],[p]);
  const selectedMode=mode==='agent'&&!ai?'native':mode,ids=a&&a.group!==null?groups[a.group]?.ids:undefined,cal=s.pdfEvidence?.agentCalibration;
  const calibrated=!!p&&calibrationReadyForHandoff(p,cal,ids),provisional=cal?.method==='provisional'||cal?.status==='provisional';
@@ -99,7 +99,7 @@ export function EstimatingAgent(props:Props){
     <p>Use original vectors where supported. Reasoning resolves evidence-backed choices about pages, roof regions and company components. Straightforward steps run without an AI request.</p>
     <p>{live?`${AGENT_MODEL} · ${AGENT_REASONING} reasoning${!ai?' · reasoning allowance used; native preparation remains available':''}`:'AI reasoning is not connected. Native preparation remains available.'}</p>
     {preferred===null&&<label>Roof-plan page (optional)<select className="qc-owner-input" value={page} disabled={busy} onChange={e=>setPage(e.target.value)}><option value="">Assess page evidence automatically</option>{d.pages.filter(x=>!x.drawingIndex&&x.status!=='unreadable').map(x=><option key={x.page} value={x.page}>Page {x.page}{x.roles.length?` · ${x.roles.join(', ')}`:''}</option>)}</select></label>}
-    {selectedMode==='agent'&&<label className="qc-owner-check"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/> Allow up to {Math.min(jobAllowance,available)} reasoning requests for this job using drawing evidence and approved business instructions. {available} workspace requests remain.</label>}
+    {selectedMode==='agent'&&<label className="qc-owner-check"><input type="checkbox" checked={consent} disabled={busy} onChange={e=>setConsent(e.target.checked)}/> {budget?.cap===null?'Allow reasoning requests for this test job using drawing evidence and approved business instructions.':`Allow up to ${Math.min(jobAllowance,available)} reasoning requests for this job using drawing evidence and approved business instructions. ${available} workspace requests remain.`}</label>}
     <QcButton variant="primary" disabled={busy||d.truncated||selectedMode==='agent'&&!consent} onClick={()=>props.start(selectedMode,page?Number(page):undefined)}>Prepare estimate</QcButton>
     {d.truncated&&<p className="qc-owner-warning">The drawing inventory exceeds supported limits. Review the retained source in advanced tools.</p>}
    </>}

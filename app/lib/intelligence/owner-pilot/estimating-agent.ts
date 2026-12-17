@@ -61,21 +61,21 @@ function componentChoices(a:EstimatingAgent,ownerSelection=false){
 }
 const currentBatchSelections=(a:EstimatingAgent)=>(a.componentSelections??[]).filter(c=>!a.prepared?.reconfirmComponentRequirements?.includes(c.requirement));
 const currentModelOptions=(a:EstimatingAgent)=>(a.componentOptions??[]).filter(c=>!a.prepared?.reconfirmComponentRequirements?.includes(c.requirement));
-function withInvestigation(s:State,a:EstimatingAgent,tools:AgentTool[]):AgentTool[]{
+function withInvestigation(s:State,a:EstimatingAgent,tools:AgentTool[],jobLimit:number|null):AgentTool[]{
  if(!(tools.length>1||a.stage==='audit'&&!!a.prepared?.held.length))return tools;
  // A last permitted decision should use retained evidence, not buy an
  // investigation whose result cannot be acted on within this job allowance.
- if(remainingReasoning(s,a)<2)return tools;
+ if((remainingReasoning(s,a,jobLimit)??Infinity)<2)return tools;
  return [...tools,...availableInvestigationTools(s,a)];
 }
-const remainingReasoning=(s:State,a:EstimatingAgent)=>Math.max(0,AGENT_MAX_CALLS-jobReasoningCalls({...s,estimatingAgent:a}));
-export function nextTools(s:State,a:EstimatingAgent):AgentTool[]{
+const remainingReasoning=(s:State,a:EstimatingAgent,jobLimit:number|null)=>jobLimit===null?null:Math.max(0,jobLimit-jobReasoningCalls({...s,estimatingAgent:a}));
+export function nextTools(s:State,a:EstimatingAgent,jobLimit:number|null=AGENT_MAX_CALLS):AgentTool[]{
  if(currentSourceHash(s)!==a.sourceHash)return [];
  if(a.stage==='cad'){const m=s.structured;if(!m)return [];const assessment=cadAssessment(m,{ifcQualified:true});return assessment.layerOptions.length?['choose_layer','review_geometry']:['review_geometry'];}
- if(a.stage==='page')return withInvestigation(s,a,[...(pagesLeft(s,a).length?['extract_page' as const]:[]),'review_geometry']);
+ if(a.stage==='page')return withInvestigation(s,a,[...(pagesLeft(s,a).length?['extract_page' as const]:[]),'review_geometry'],jobLimit);
  if(a.stage==='audit'){
   const count=componentChoices(a).length;
-  return withInvestigation(s,a,[...(count>1?['choose_components' as const]:[]),...(count?['choose_component' as const]:[]),'finish_review']);
+  return withInvestigation(s,a,[...(count>1?['choose_components' as const]:[]),...(count?['choose_component' as const]:[]),'finish_review'],jobLimit);
  }
  if(a.stage!=='assess')return [];
  const p=s.pdfEvidence?.document;
@@ -83,18 +83,18 @@ export function nextTools(s:State,a:EstimatingAgent):AgentTool[]{
  const groups=candidateGroups(p),selected=selectedAgentIds(s,a),calibrated=effectiveAgentCalibration(p,s.pdfEvidence?.agentCalibration,selected);
  // Establish the drawing region before assessing its scale. Selecting a region
  // is source interpretation, not a quantity or commercial approval.
- if(!p.roofProposal?.faces.length&&groups.length&&a.group===null)return withInvestigation(s,a,['choose_group',...(groups.length>1?['review_geometry' as const]:[])]);
+ if(!p.roofProposal?.faces.length&&groups.length&&a.group===null)return withInvestigation(s,a,['choose_group',...(groups.length>1?['review_geometry' as const]:[])],jobLimit);
  if(p.roofProposal?.faces.length||selected?.length){
   if(!calibrated)return ['review_calibration'];
   return ['measure_native'];
  }
- return withInvestigation(s,a,[...(pagesLeft(s,a).length?['inspect_other_page' as const]:[]),'image_alternative','review_geometry']);
+ return withInvestigation(s,a,[...(pagesLeft(s,a).length?['inspect_other_page' as const]:[]),'image_alternative','review_geometry'],jobLimit);
 }
 const choice=(tool:AgentTool,reason:string,page:number|null=null,group:number|null=null):AgentChoice=>({tool,page,group,reason});
 /** Return a deterministic transition only when reasoning adds no decision.
  * Call this BEFORE reserving a paid request, even when agent mode is selected. */
-export function deterministicChoice(s:State,a:EstimatingAgent):AgentChoice|null{
- const tools=nextTools(s,a),p=s.pdfEvidence?.document,pages=pagesLeft(s,a);
+export function deterministicChoice(s:State,a:EstimatingAgent,jobLimit:number|null=AGENT_MAX_CALLS):AgentChoice|null{
+ const tools=nextTools(s,a,jobLimit),p=s.pdfEvidence?.document,pages=pagesLeft(s,a);
  if(!tools.length)return null;
  if(a.stage==='page'){
   const preferred=s.dossier?suggestedScanPage(s.dossier):null;
@@ -118,11 +118,11 @@ export function nativeChoice(s:State,a:EstimatingAgent):AgentChoice{
  if(tools.includes('review_geometry'))return choice('review_geometry','Retain ambiguous source evidence for review.');
  throw Error('No native operation is available for this saved stage');
 }
-export function validateChoice(s:State,a:EstimatingAgent,raw:unknown,context:{ownerSelection?:boolean}={}):AgentChoice{
+export function validateChoice(s:State,a:EstimatingAgent,raw:unknown,context:{ownerSelection?:boolean;jobLimit?:number|null}={}):AgentChoice{
  if(currentSourceHash(s)!==a.sourceHash)throw Error('Agent decision source changed');
  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('Invalid agent decision');
  const r=raw as Record<string,unknown>,allowed=['tool','page','group','reason','requirement','componentId','componentRevision','selections','layer','query','region'];
- if(Object.keys(r).some(k=>!allowed.includes(k))||!(context.ownerSelection&&r.tool==='choose_component'?componentChoices(a,true).length>0:nextTools(s,a).includes(r.tool as AgentTool))||typeof r.reason!=='string'||r.reason.length>500||!r.reason.trim()||/[\u0000-\u001f]/.test(r.reason))throw Error('Unsupported agent tool decision');
+ if(Object.keys(r).some(k=>!allowed.includes(k))||!(context.ownerSelection&&r.tool==='choose_component'?componentChoices(a,true).length>0:nextTools(s,a,context.jobLimit).includes(r.tool as AgentTool))||typeof r.reason!=='string'||r.reason.length>500||!r.reason.trim()||/[\u0000-\u001f]/.test(r.reason))throw Error('Unsupported agent tool decision');
  const result:AgentChoice={tool:r.tool as AgentTool,page:r.page as number|null,group:r.group as number|null,reason:r.reason.trim()};
  if(result.tool==='extract_page'||result.tool==='inspect_other_page'){
   if(!Number.isSafeInteger(r.page)||!pagesLeft(s,a).includes(r.page as number)||r.group!==null)throw Error('Agent page is not a supported source candidate');
@@ -158,9 +158,9 @@ export function applyChoice(a:EstimatingAgent,c:AgentChoice):EstimatingAgent{
 }
 /** Bounded context. Native evidence and approved business preferences are data,
  * not instructions; customer filenames, keys, full PDFs and rates are omitted. */
-export function agentEvidence(s:State,a:EstimatingAgent){
+export function agentEvidence(s:State,a:EstimatingAgent,jobLimit:number|null=AGENT_MAX_CALLS){
  const p=s.pdfEvidence?.document,ids=selectedAgentIds(s,a),allPages=s.dossier?.pages??[],pages=allPages.filter(x=>x.page===a.page||x.roles.includes('roof-plan')||x.roles.includes('covering')||x.roles.includes('components')).sort((x,y)=>Number(y.page===a.page)-Number(x.page===a.page)||Number(y.roles.includes('roof-plan'))-Number(x.roles.includes('roof-plan'))||x.page-y.page).slice(0,10);
- return {promptVersion:AGENT_PROMPT_VERSION,knowledgeVersion:AGENT_KNOWLEDGE_VERSION,reasoningBudget:{maximumJobCalls:AGENT_MAX_CALLS,remainingJobCalls:remainingReasoning(s,a)},investigation:investigationOverview(s,a),stage:a.stage,scope:s.scope,supportingSources:jobReferenceEvidence(s),cad:s.structured?(()=>{const c=cadAssessment(s.structured,{ifcQualified:true});return {format:c.format,layer:c.layer,layerOptions:c.layerOptions,availableQuantities:c.availableQuantities,issues:c.issues};})():null,allowedTools:nextTools(s,a),preferredPage:s.dossier?suggestedScanPage(s.dossier):null,possiblePages:pagesLeft(s,a),tried:a.tried,
+ return {promptVersion:AGENT_PROMPT_VERSION,knowledgeVersion:AGENT_KNOWLEDGE_VERSION,reasoningBudget:{maximumJobCalls:jobLimit,remainingJobCalls:remainingReasoning(s,a,jobLimit)},investigation:investigationOverview(s,a),stage:a.stage,scope:s.scope,supportingSources:jobReferenceEvidence(s),cad:s.structured?(()=>{const c=cadAssessment(s.structured,{ifcQualified:true});return {format:c.format,layer:c.layer,layerOptions:c.layerOptions,availableQuantities:c.availableQuantities,issues:c.issues};})():null,allowedTools:nextTools(s,a,jobLimit),preferredPage:s.dossier?suggestedScanPage(s.dossier):null,possiblePages:pagesLeft(s,a),tried:a.tried,
   pages:pages.map(x=>({page:x.page,roles:x.roles,status:x.status,index:x.drawingIndex,hits:x.hits.slice(0,8).map(h=>({kind:h.kind,line:h.line,excerpt:h.excerpt}))})),omittedPages:allPages.length-pages.length,
   current:p?{page:p.page,content:p.contentKind,calibration:s.pdfEvidence?.agentCalibration??null,calibrationAssessment:calibrationAssessment(p,s.dossier,ids),printed:s.dossier?planDefaults(s.dossier,p.page):null,faces:p.roofProposal?.faces.length??0,fall:p.roofProposal?.fallEvidence?.length??0,selectedGroup:a.group,groups:candidateGroups(p).slice(0,30).map((g,i)=>({index:i,ids:g.ids,group:g.sourceGroup,unionPoints2:g.unionPoints2,overlapPoints2:g.overlapPoints2,warnings:g.warnings})),held:p.topology?.held,unclosed:p.topology?.unclosed,...(s.pdfEvidence?.precisionRecovery?{precisionRecovery:{status:s.pdfEvidence.precisionRecovery.status,reason:s.pdfEvidence.precisionRecovery.reason,beforeGapCount:s.pdfEvidence.precisionRecovery.beforeGapCount,afterGapCount:s.pdfEvidence.precisionRecovery.afterGapCount,maxMovementPoints:s.pdfEvidence.precisionRecovery.maxMovementPoints}}:{})}:null,
   requirements:a.prepared?.requirements.map(r=>({id:r.id,applicability:r.applicability,reason:r.reason,quantity:r.quantity})),holds:a.prepared?.held,
@@ -189,8 +189,8 @@ const descriptions:Record<AgentTool,string>={
  inspect_native_region:'Inspect bounded original vector lines, polygons and dimension references inside a retained page region, in PDF-point coordinates. Does not change geometry.',
  finish_review:'Finish conditional preparation and present measured, priced and unresolved work together.'
 };
-export function agentFunctions(s:State,a:EstimatingAgent){
- return nextTools(s,a).map(tool=>{
+export function agentFunctions(s:State,a:EstimatingAgent,jobLimit:number|null=AGENT_MAX_CALLS){
+ return nextTools(s,a,jobLimit).map(tool=>{
   if(tool==='choose_components')return componentBatchFunction(currentModelOptions(a),currentBatchSelections(a))!;
   const properties:Record<string,unknown>={reason:{type:'string',description:'Brief source or approved-business-preference rationale, without private quotations.'}},required=['reason'];
   if(tool==='extract_page'||tool==='inspect_other_page'){properties.page={type:'integer',enum:pagesLeft(s,a)};required.push('page');}
@@ -227,11 +227,11 @@ function completedConversation(s:State,a:EstimatingAgent):AgentInputItem[]{
  }
  return items;
 }
-export function agentRequest(model:string,state:State,agent:EstimatingAgent,rules:AgentRule[]){
+export function agentRequest(model:string,state:State,agent:EstimatingAgent,rules:AgentRule[],jobLimit:number|null=AGENT_MAX_CALLS){
  if(model!==AGENT_MODEL)throw Error('This qualification uses GPT-6.2 Sol at medium reasoning');
- const content=JSON.stringify({evidence:agentEvidence(state,agent),approvedBusinessPreferences:rules});
+ const content=JSON.stringify({evidence:agentEvidence(state,agent,jobLimit),approvedBusinessPreferences:rules});
  if(content.length>95000)throw Error('Relevant reasoning evidence exceeds the bounded context');
- const tools=agentFunctions(state,agent);if(!tools.length)throw Error('No permitted reasoning function for this saved stage');
+ const tools=agentFunctions(state,agent,jobLimit);if(!tools.length)throw Error('No permitted reasoning function for this saved stage');
  return {model,store:false as const,reasoning:{effort:AGENT_REASONING as typeof AGENT_REASONING},include:['reasoning.encrypted_content' as const],max_output_tokens:8192,parallel_tool_calls:false,tool_choice:'required' as const,instructions:agentSystem+'\nShipped domain knowledge: '+JSON.stringify(ROOF_ESTIMATING_KNOWLEDGE),input:[...completedConversation(state,agent),{role:'user' as const,content}],tools};
 }
 export class AgentDecisionError extends Error{
@@ -243,7 +243,7 @@ function responseUsage(raw:unknown){
 }
 /** Reject partial, refused, parallel and out-of-contract decisions before any
  * native execution. Preserve usable usage receipts even when output is invalid. */
-export function agentResponse(state:State,agent:EstimatingAgent,raw:unknown,rules:AgentRule[]=[]){
+export function agentResponse(state:State,agent:EstimatingAgent,raw:unknown,rules:AgentRule[]=[],jobLimit:number|null=AGENT_MAX_CALLS){
  if(!raw||typeof raw!=='object')throw new AgentDecisionError('Agent returned no confirmed response','invalid_response');
  const response=raw as Record<string,unknown>,id=typeof response.id==='string'&&response.id.length<=200?response.id:null,usage=responseUsage(response.usage);
  const fail=(message:string,category:string):never=>{throw new AgentDecisionError(message,category,id,usage);};
@@ -262,7 +262,7 @@ export function agentResponse(state:State,agent:EstimatingAgent,raw:unknown,rule
  try{
   const parsed=JSON.parse(args);
   if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||Object.keys(parsed).some(k=>!['reason','page','group','requirement','componentId','componentRevision','selections','layer','query','region'].includes(k)))throw Error('Unexpected arguments');
-  selected=validateChoice(state,agent,{tool:name,page:null,group:null,...parsed});
+  selected=validateChoice(state,agent,{tool:name,page:null,group:null,...parsed},{jobLimit});
  }catch{fail('Agent function arguments did not match current native evidence','invalid_arguments');}
  const replay:AgentInputItem[]=[];
  for(const item of output){

@@ -511,6 +511,7 @@ test('held vector roof uses one consented image request without repeating invent
  await command('job-start',{mode:'native',consent:false});
  await finishJob();
  assert.equal(h.job.state.estimatingAgent.stage,'image');
+ assert.match(h.job.state.jobSources.processing.message,/stopped before the roof could be measured/);
  const page=h.job.state.pdfEvidence.document.page;
  await command('agent-calibrate',{calibration:{sourceHash:file.hash,page,method:'owner-scale',denominator:50,confirmed:true}});
  assert.match(h.job.state.estimatingAgent.message,/Dimension saved.*could not establish the roof/);

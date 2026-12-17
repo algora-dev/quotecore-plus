@@ -2,6 +2,7 @@
  * this is not a background queue or a second geometry engine. */
 import type {State} from './core';
 import {currentAgent} from './estimating-agent';
+import {currentPageScan} from './page-image-binding';
 import {beginAgent,canRetryNativePdf,recoverNativePdf} from './agent-intake';
 import {activeJobSource,captureActiveSource,clearSourceWorkspace,ensureJobSources,markSourceContext,recommendedJobSource,selectJobSource,sourceHasRunningOperation} from './job-sources';
 
@@ -47,7 +48,11 @@ export function finishJobSource(s:State,revision:number,issue?:string):State{
  const explicit=next.jobSources!.primarySelection==='owner'&&next.jobSources!.files.find(f=>f.id===next.jobSources!.primaryId&&f.status==='ready'&&!f.excluded&&f.kind!=='reference');
  const best=recommendedJobSource(next),primary=explicit?explicit.id:best?.id??next.jobSources!.primaryId??active.id;
  next=selectJobSource(next,primary,revision);
- return {...next,jobSources:{...next.jobSources!,primaryId:primary,primarySelection:explicit?'owner':'recommended',primaryReason:explicit?'Owner selected this retained source for measurements. Other files remain available for comparison.':best?.reason??'Review the supported work from this retained source.',processing:{...set.processing,status:'review',message:'Preparation finished. Review supported measurements, the source comparison and remaining actions.'}}};
+ const savedAgent=currentAgent(next);
+ const message=savedAgent?.stage==='image'||savedAgent?.stage==='held'||savedAgent?.extraction==='image'&&!currentPageScan(next)
+  ?'Preparation stopped before the roof could be measured. Review the recovery options for the saved drawing.'
+  :'Review the retained drawing, available measurements and outstanding checks.';
+ return {...next,jobSources:{...next.jobSources!,primaryId:primary,primarySelection:explicit?'owner':'recommended',primaryReason:explicit?'Owner selected this retained source for measurements. Other files remain available for comparison.':best?.reason??'Review the supported work from this retained source.',processing:{...set.processing,status:'review',message}}};
 }
 
 export function jobStep(s:State):'start'|'step'|'finish'|'reference'|'paused'{

@@ -42,7 +42,7 @@ import type {ReviewTaskPacket,ReviewTaskActionRequest} from '@/app/lib/intellige
 
 export type JobWorkbenchProps={
  refresh?:()=>void;
- workspaceSlug?:string;state:State;revision:number;busy:boolean;busyMessage?:string;actionError?:string;linkedWorkspace?:LinkedWorkspaceSummary|null;nativeDestination?:{href:string;label:string};advancing?:boolean;live:boolean;budget?:{used:number;cap:number};workerStatus?:string;
+ workspaceSlug?:string;state:State;revision:number;busy:boolean;busyMessage?:string;actionError?:string;linkedWorkspace?:LinkedWorkspaceSummary|null;nativeDestination?:{href:string;label:string};advancing?:boolean;live:boolean;budget?:{used:number;cap:number|null};workerStatus?:string;
  review:ReviewTaskPacket|null;candidate:CanonicalRoof|null;preview?:CostPreview;reviewed?:boolean;handoffEnabled?:boolean;focusAction?:string;
  command:(action:string,fields?:Record<string,unknown>)=>Promise<unknown>;
  prepare:(mode:'native'|'agent',consent:boolean)=>void;resume:()=>void;pause?:()=>void;openSource:()=>Promise<string>;openPlan:()=>Promise<string>;
@@ -101,7 +101,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
  const groups=useMemo(()=>nativePdf?candidateGroups(nativePdf):[],[nativePdf]),ids=a&&a.group!==null?groups[a.group]?.ids:undefined;
  const requested=useMemo(()=>requestedRequirements(s.scope),[s.scope]);
  const requirements=useMemo(()=>candidate?requirementReview(candidate,s.roofScopeHistory).filter(r=>requested.has(r.id)||r.applicability==='applicable'||!!prepared?.requirements.some(p=>p.id===r.id)||!requested.size&&!!r.observedQuantity):[],[candidate,s.roofScopeHistory,requested,prepared]);
- const options=a?.componentOptions??prepared?.componentOptions??[],remaining=budget?Math.max(0,budget.cap-budget.used):undefined,agentAvailable=live&&(remaining===undefined||remaining>0);
+ const options=a?.componentOptions??prepared?.componentOptions??[],remaining=budget?.cap==null?undefined:Math.max(0,budget.cap-budget.used),agentAvailable=live&&(remaining===undefined||remaining>0);
  const coveringLine=prepared?.estimate?.lines.find(l=>l.requirement==='covering');
  const planProfile=useMemo(()=>coveringProfileEvidence(s),[s]);
  const sheetBinding=prepared?.sheetProduct;
@@ -202,8 +202,8 @@ export function JobWorkbench(props:JobWorkbenchProps){
  </section>;
  const heldPage=current?heldNativeRoofPage(s):null;
  const savedRoofFallback=heldPage&&!candidate&&<section className="qc-intel-spec-banner" aria-label="Saved drawing roof recovery">
-  <div><strong>Roof outline needs review on page {heldPage}</strong>
-   <p>{s.pdfEvidence?.agentCalibration?.method==='owner-points'?'Your dimension is saved. ':''}The native scan could not separate the roof outline from the dense linework.</p>
+  <div><strong>Native tools could not measure the roof on page {heldPage}</strong>
+   <p>{s.pdfEvidence?.agentCalibration?.method==='owner-points'?'Your dimension is saved. ':''}The drawing is saved. Use the image-assisted scan below or trace the roof in Digital Takeoff.</p>
    {!agentAvailable&&<p>{live?'The workspace AI request allowance is exhausted.':'The AI connection is unavailable.'}</p>}
   </div>
   {canUseSavedRoofImageFallback(s)&&<QcButton variant="primary" disabled={locked||!agentAvailable}
