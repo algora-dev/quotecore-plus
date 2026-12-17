@@ -153,6 +153,10 @@
 .qc-review-evidence>div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;border-top:1px solid var(--qc-border-divider);padding-top:8px;font-size:13px}
 .qc-review-evidence small{grid-column:1/-1}
 .qc-review-evidence span{font-variant-numeric:tabular-nums;text-align:right}
+.qc-review-filter .qc-intel-pill{min-height:36px;gap:4px;cursor:pointer}
+.qc-review-filter .qc-intel-pill:hover,.qc-review-filter .qc-intel-pill[aria-expanded="true"]{border-color:currentColor}
+.qc-review-filter .qc-intel-pill[aria-expanded="true"]{text-decoration:underline;text-underline-offset:3px}
+.qc-review-filter .qc-intel-pill:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 .qc-review-findings ul{list-style:none;padding:0;margin:0}
 .qc-review-findings ol{padding-left:20px;list-style:decimal;font-size:13px}
 .qc-review-findings li:focus-visible,.qc-intel-hub-tab:focus-visible,.qc-intel-subtab:focus-visible{outline:2px solid var(--qc-color-orange-ink);outline-offset:2px}
@@ -160,6 +164,7 @@
 .qc-owner .qc-intel-hub-tabs{grid-template-columns:repeat(5,minmax(0,1fr))}
 .qc-owner .qc-owner-form,.qc-owner .qc-owner-form>*,.qc-review-findings .qc-owner-line>div>div{min-width:0}
 @media(max-width:767px){
+ .qc-review-filter .qc-intel-pill{min-height:44px}
  .qc-review-modules{grid-template-columns:minmax(0,1fr)}
  .qc-owner .qc-intel-hub-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}
  .qc-intel-hub-tab:first-child{grid-column:1/-1}

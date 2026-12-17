@@ -27,7 +27,8 @@ import {carryReviewAcrossDrainageEdit} from './drainage-review-revision';
 import {defaultDrainageRule,parseDrainageRule} from './drainage-rule';
 import {buildTakeoffCanvas} from './takeoff-canvas';
 import {prepareSavedRoofReview} from './saved-roof-review';
-import {buildReviewTasks,validateReviewTaskAction,recordReviewTaskResolution,prepareReviewScopeAction,isHardTransferBlocker} from './review-tasks';
+import {blocksEstimateApproval} from './job-readiness';
+import {buildReviewTasks,validateReviewTaskAction,recordReviewTaskResolution,prepareReviewScopeAction} from './review-tasks';
 import {AGENT_MAX_CALLS,AGENT_MODEL,AGENT_REASONING,AGENT_PROMPT_VERSION,AGENT_KNOWLEDGE_VERSION,applyChoice,autoCalibration,candidateGroups,currentAgent,deterministicChoice,nativeChoice,ownerCalibration,possiblePages,validateChoice,selectedAgentIds,provisionalCalibration,nextCalibration,calibrationAssessment,calibrationReadyForHandoff,effectiveAgentCalibration,type EstimatingAgent,type AgentReceipt} from './estimating-agent';
 import {intelligenceRequestCap,intelligenceAllowanceExhausted} from './request-budget';
 import {requestAgentDecision,agentProviderReady} from './agent-provider.server';
@@ -962,7 +963,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(error||!Array.isArray(claim)||claim.length!==1)throw Error('Scale analysis was not started. Check saved progress and the workspace allowance.');
    const claimed=claim[0] as Row;
    let receipt:AgentReceipt={id,model:AGENT_MODEL,tool:null,usage:null,status:'failed',ruleVersions:[],promptVersion:IMAGE_SCALE_PROMPT_VERSION};
-   let nextAgent=prior;
+   let nextAgent=prior,verifiedNow=false;
    let next=claimed.state,message='Scale analysis did not complete. The saved roof remains available for review.';
    try{
     const fresh=await authorize(host);
@@ -985,9 +986,16 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
      if(next.scanCalibration?.status!=='owner-confirmed'&&next.scanCalibration?.status!=='verified'){
       const existingStatus=next.scanCalibration?.status;
       const calibrated=suggestedImageCalibration({...next,calibration:existingStatus==='provisional'?null:next.calibration,scanCalibration:existingStatus==='provisional'?undefined:next.scanCalibration});
-      next={...next,calibration:calibrated.calibration,scanCalibration:calibrated.binding};
+      verifiedNow=calibrated.binding?.status==='verified';
+      if(verifiedNow){
+       next={...invalidateAgentReview(next),calibration:calibrated.calibration,scanCalibration:calibrated.binding};
+       nextAgent={...nextAgent,mode:'native',stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined};
+      }else{
+       next={...next,calibration:calibrated.calibration,scanCalibration:calibrated.binding};
+      }
      }
-     message=evidence.calibration?'Roof scale evidence is ready to review. Use the highlighted roof scale if the evidence matches the drawing.':'Review the marked views and resolve the roof scale before using its measurements.';
+     message=verifiedNow?'Roof scale verified. Preparing quantities from the selected roof view.':next.scanCalibration?.status==='verified'||next.scanCalibration?.status==='owner-confirmed'
+      ?'The saved roof scale is still in use. Compare the additional evidence on the drawing.':evidence.calibration?'Roof scale evidence is ready to review. Use the highlighted roof scale if the evidence matches the drawing.':'Review the marked views and resolve the roof scale before using its measurements.';
     }
    }catch(failure){
     trace?.log('execute','error',failure);
@@ -1394,7 +1402,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
     const intent=parseQuoteCompletionIntent(command),alreadyReviewed=validateCompletionRevision(row,a.user,intent);
     await checkHandoff();
     const findings=await reviewPacket(a,row);
-    if(findings.tasks.some(isHardTransferBlocker))throw Error('Scale, geometry or current pricing still needs attention before transferring verified measurements. Resolve those items or finish manually in Job Space.');
+    if(findings.tasks.some(blocksEstimateApproval))throw Error('Resolve the scale, measurements or explicitly requested work before approving this estimate. You can still open the editable draft.');
     if(!alreadyReviewed)await executeCostReview(a.company,a.user,{action:'roof-cost-agent-confirm',revision:row.revision,fingerprint:intent.fingerprint,approved:true},ports);
     const saved=await get(a,row.id),preview=await reviewed(saved.revision,true);
     if(!isCurrentReviewedCompletion(saved,a.user,intent)||preview.fingerprint!==intent.fingerprint||preview.source!==intent.source)throw Error('Reviewed estimate changed. Review the current quantities and prices again.');

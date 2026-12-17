@@ -50,6 +50,10 @@ export function requestedRequirements(scope:string):Set<string>{
  const parsed=parseScopeText(scope);if(!parsed)return new Set();
  return new Set(roofScopeGroups.filter(group=>parsed.groups.includes(group[0])).flatMap(group=>[...group[2]]));
 }
+export function addedIntakeRequirements(scope:string):Set<string>{
+ const added=parseScopeText(scope)?.groups.filter(group=>!defaultRoofScope.includes(group))??[];
+ return new Set(roofScopeGroups.filter(([group])=>added.includes(group)).flatMap(([, , requirements])=>[...requirements]));
+}
 export const intakeName=(name:string)=>name.replace(/\.[^.]+$/,'').trim().slice(0,120)||'Roof estimate';
 
 const ADDRESS_PATTERN=/\b(?:lot\s+\d+[a-z]?(?:\s+[a-z0-9'/-]+){1,6}|\d{1,5}[a-z]?\s+[a-z][a-z'\-]+(?:\s+[a-z][a-z'\-]+){0,3}\s+(?:road|rd|street|st|avenue|ave|drive|dr|lane|ln|place|pl|crescent|cres|terrace|tce|way|close|cl|court|ct|parade|pde|boulevard|blvd|highway|hwy|grove|rise|view|green|downs|heights|park|walk|mews|esplanade))\b/i;

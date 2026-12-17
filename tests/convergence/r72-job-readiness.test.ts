@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildJobReadiness,isRoutineEstimateReview,type JobReadinessInput} from '../../app/lib/intelligence/owner-pilot/job-readiness';
+import {blocksEstimateApproval,buildJobReadiness,isRoutineEstimateReview,type JobReadinessInput} from '../../app/lib/intelligence/owner-pilot/job-readiness';
 import {parseQuoteCompletionIntent,isCurrentReviewedCompletion,validateCompletionRevision} from '../../app/lib/intelligence/owner-pilot/quote-completion-intent';
 import {initialState,type State} from '../../app/lib/intelligence/owner-pilot/core';
 import type {ReviewTask,ReviewTaskPacket} from '../../app/lib/intelligence/owner-pilot/review-tasks';
@@ -27,6 +27,8 @@ test('unproven scope stays accessible while only explicit scope and technical bl
  const input={...ready(),packet:packet(scope)};
  const draft=buildJobReadiness(input);
  assert.equal(draft.canPrepareEstimate,true);
+ assert.equal(draft.partialDraft,true);
+ assert.equal(blocksEstimateApproval(scope[0]),false);
  assert.deepEqual(draft.required,[]);
  assert.deepEqual(draft.scopeChecks,scope);
  const included={...scope[0],explicitScope:true as const};
@@ -35,6 +37,8 @@ test('unproven scope stays accessible while only explicit scope and technical bl
  assert.deepEqual(review.required,[included,pitch]);
  assert.equal(review.scopeChecks?.length,14);
  assert.equal(review.canPrepareEstimate,false);
+ assert.equal(blocksEstimateApproval({...included,status:'needs-review'}),true);
+ assert.equal(blocksEstimateApproval({...included,status:'resolved'}),false);
 });
 test('stale packets and unfinished or provisional preparations cannot announce readiness',()=>{
  for(const change of [{packet:packet([],3)},{packet:null},{agentCurrent:false},{agentStage:'audit'},{hasCandidate:false},{hasPrice:false},{scaleReady:false},{provisional:true},{primaryActive:false}]){

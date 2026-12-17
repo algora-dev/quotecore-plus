@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { QcButton } from '../ui/v2/QcButton';
 import { JobReviewAssistant } from '../smart-assistant/v2/JobReviewAssistant';
 import { onActiveSource } from '@/app/lib/smart-assistant/v2/job-review-wire';
@@ -12,10 +12,11 @@ import type {
 
 type Props = {
   readiness: Readiness;
+  actionRequest?: number;
   packet: ReviewTaskPacket | null;
   expanded: boolean;
   busy: boolean;
-  onOverview: () => void;
+  openCalibration?: () => void;
   onReview: (request: ReviewTaskActionRequest) => void;
   onReviewBatch?: (packetFingerprint: string, items: { taskId: string; actionId: string }[]) => void;
   openWorkspace?: () => void;
@@ -25,30 +26,44 @@ type Props = {
   openMeasurements?: () => void;
 };
 
-/** Required findings are never folded into the optional checks drawer. */
+type ReviewPanel = 'action' | 'suggested' | 'evidence';
 export function JobReadiness({
   readiness: r,
+  actionRequest = 0,
   packet,
   expanded,
   busy,
   onReview,
   onReviewBatch,
+  openCalibration,
   openWorkspace,
   saveForLater,
   refresh,
   workspaceSlug,
   openMeasurements,
 }: Props) {
-  const suggestions = useRef<HTMLDetailsElement>(null);
-  const scopeDetails = useRef<HTMLDetailsElement>(null);
-  const recorded = useRef<HTMLDetailsElement>(null);
+  const panelId = useId();
   const trigger = useRef<HTMLButtonElement | null>(null);
   const [assistant, setAssistant] = useState<{ packet: string; task: string | null; turn: number }>();
   const [notes, setNotes] = useState<Record<string, string>>({});
   const findingRows = useRef(new Map<string, HTMLLIElement>());
   const scopeChecks=r.scopeChecks??[];
   const secondary=[...scopeChecks,...r.suggested];
-  const findings = [...r.required, ...secondary];
+  const preparation = r.status === 'preparing' ? [] : r.missingPreparation;
+  const criticalCount = r.required.length + preparation.length;
+  const criticalKey = actionRequest + ':' + r.required.map(task => task.id).join(',') + '|' + preparation.join('|');
+  const [selection, setSelection] = useState<{key: string; panel: ReviewPanel | null}>();
+  const requestedPanel = selection?.key === criticalKey ? selection.panel : criticalCount ? 'action' : null;
+  const panel = requestedPanel === 'action' && !criticalCount || requestedPanel === 'suggested' && !secondary.length ? null : requestedPanel;
+  const [focusTask, setFocusTask] = useState<{id: string}>();
+  useEffect(() => {
+    if (focusTask) findingRows.current.get(focusTask.id)?.focus();
+  }, [focusTask]);
+  const tabs: {id: ReviewPanel; label: string; tone: string; count?: number}[] = [
+    {id:'action', label:'Needs action', tone:criticalCount ? 'danger' : 'neutral', count:criticalCount},
+    {id:'suggested', label:'Suggested checks', tone:secondary.length ? 'warning' : 'neutral', count:secondary.length},
+    {id:'evidence', label:'Evidence & notes', tone:'neutral'},
+  ];
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const packetFp = packet?.fingerprint ?? '';
   useEffect(() => {
@@ -65,11 +80,10 @@ export function JobReadiness({
       }}>Ask Smart Assistant</QcButton>
   );
   function focusFinding(task: ReviewTask) {
-    if (suggestions.current && r.suggested.includes(task)) suggestions.current.open = true;
-    if (scopeDetails.current && scopeChecks.includes(task)) scopeDetails.current.open = true;
-    if (recorded.current && r.recorded.includes(task)) recorded.current.open = true;
-    const row = findingRows.current.get(task.id);
-    row?.focus();
+    const destination = r.required.some(item => item.id === task.id) ? 'action'
+      : r.recorded.some(item => item.id === task.id) ? 'evidence' : 'suggested';
+    setSelection({key: criticalKey, panel: destination});
+    setFocusTask({id: task.id});
   }
 
   const dismissible = secondary.flatMap((task) => {
@@ -106,7 +120,8 @@ export function JobReadiness({
     const primary = task.actions.find((a) => a !== ignore);
     const checked = selectedIds.includes(task.id);
     const alternatives = task.actions.filter(action => action !== primary && action !== ignore);
-    const next = findings[findings.indexOf(task) + 1];
+    const visible = panel === 'action' ? r.required : secondary;
+    const next = visible[visible.indexOf(task) + 1];
     return (
       <li key={task.id} className="qc-owner-line" tabIndex={-1} ref={node => { if(node) findingRows.current.set(task.id,node); else findingRows.current.delete(task.id); }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
@@ -123,7 +138,7 @@ export function JobReadiness({
           <div>
             <strong>{task.title}</strong>
             <p style={{ margin: '2px 0 0', fontSize: 13 }}>{task.found}</p>
-            <details open={expanded}>
+            <details open={expanded || undefined}>
               <summary style={{ fontSize: 12 }}>Evidence and actions</summary>
               <p style={{ fontSize: 13 }}>{task.reason}</p>
               {task.evidence.map((e, i) => <p key={i}>{e.label}</p>)}
@@ -165,23 +180,11 @@ export function JobReadiness({
     );
   };
 
-  const statusTone =
-    r.status === 'ready'
-      ? 'success'
-      : r.status === 'preparing'
-        ? 'accent'
-        : r.canPrepareEstimate
-          ? 'success'
-          : 'warning';
-
-  const conciseStatus =
-    r.status === 'preparing'
-      ? 'Preparing measurements…'
-      : r.canPrepareEstimate
-        ? 'Ready to review the estimate'
-        : r.required.length > 0
-          ? `${r.required.length} check${r.required.length === 1 ? '' : 's'} need your attention`
-          : r.title;
+  const statusTone = r.status === 'preparing' ? 'accent' : r.partialDraft ? 'warning'
+    : r.canPrepareEstimate ? 'success' : 'warning';
+  const conciseStatus = r.status === 'preparing' ? 'Preparing measurements…'
+    : r.partialDraft && openWorkspace ? 'Partial draft ready'
+    : r.canPrepareEstimate ? 'Draft ready' : r.title;
 
   return (
     <section
@@ -199,7 +202,7 @@ export function JobReadiness({
         <div className="qc-owner-actions">
           {ask()}
           {saveForLater && <QcButton disabled={busy} onClick={saveForLater}>Save for later</QcButton>}
-          {openWorkspace && <QcButton variant="secondary" disabled={busy} onClick={openWorkspace}>Open Job Space</QcButton>}
+          {openWorkspace && <QcButton variant="primary" disabled={busy} onClick={openWorkspace}>Open editable draft</QcButton>}
         </div>
       </div>
       {packet?.assistant && assistant?.packet === packetFp && (
@@ -209,26 +212,29 @@ export function JobReadiness({
           close={() => { setAssistant(undefined); trigger.current?.focus(); }}
           refresh={refresh && (() => { setAssistant(undefined); refresh(); })} />
       )}
-      {openWorkspace && <p>Job Space keeps your drawings and eligible unassigned measurements. Provisional quantities stay in Intelligence. Opening a draft does not approve an estimate.</p>}
-
-      {(findings.length > 0 || r.recorded.length > 0 || r.missingPreparation.length > 0) && (
-          <div className="qc-owner-form qc-review-findings">
-            {(r.required.length > 0 || r.missingPreparation.length > 0) && <h3>Needs your review</h3>}
-            {r.missingPreparation.length > 0 && (
-              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
-                {r.missingPreparation.map(text => <li key={text}>{text}</li>)}
-              </ul>
-            )}
-            {r.required.length > 0 && <ul aria-label="Required checks" className="qc-owner-form">{r.required.map(row)}</ul>}
-            {scopeChecks.length > 0 && <details ref={scopeDetails} open={expanded}>
-              <summary>Scope and measurement details ({scopeChecks.length})</summary>
-              <p>These findings stay available while you prepare the draft. Add confirmed scope and quantities when they matter to this quote.</p>
+      <div className="qc-owner-actions qc-review-filter" role="group" aria-label="Review views">
+        {tabs.filter(tab => tab.count === undefined || tab.count > 0).map(tab => <button key={tab.id} type="button" id={panelId + '-' + tab.id + '-toggle'}
+          className="qc-intel-pill" data-tone={tab.tone} aria-expanded={panel === tab.id}
+          aria-controls={panelId + '-' + tab.id}
+          onClick={() => setSelection({key: criticalKey, panel: panel === tab.id ? null : tab.id})}>
+          {tab.label}{!!tab.count && <span> ({tab.count})</span>}
+        </button>)}
+      </div>
+      <div className="qc-review-findings" id={panelId + '-action'} hidden={panel !== 'action'}>
+        {preparation.length > 0 && <ul className="qc-owner-form">
+          {preparation.map(text => <li key={text}>{text}</li>)}
+        </ul>}
+        {r.required.length > 0 && <ul aria-label="Required checks" className="qc-owner-form">{r.required.map(row)}</ul>}
+        {!criticalCount && <p>No action needed right now.</p>}
+      </div>
+      <div className="qc-review-findings" id={panelId + '-suggested'} hidden={panel !== 'suggested'}>
+        <div className="qc-owner-form">
+            {!secondary.length && <p>No suggested checks.</p>}
+            {r.suggested.length > 0 && <ul aria-label="Suggested checks" className="qc-owner-form">{r.suggested.map(row)}</ul>}
+            {scopeChecks.length > 0 && <div className="qc-owner-form">
+              <h3>Scope and measurement details</h3>
               <ul aria-label="Scope and measurement details" className="qc-owner-form">{scopeChecks.map(row)}</ul>
-            </details>}
-            {r.suggested.length > 0 && <details ref={suggestions} open={expanded}>
-              <summary>Suggested checks ({r.suggested.length})</summary>
-              <ul aria-label="Suggested checks" className="qc-owner-form">{r.suggested.map(row)}</ul>
-            </details>}
+            </div>}
             {selectedCount > 0 && packet && onReviewBatch && (
               <div
                 className="qc-owner-actions"
@@ -259,11 +265,16 @@ export function JobReadiness({
                 </QcButton>
               </div>
             )}
+        </div>
+      </div>
+      <div className="qc-review-findings" id={panelId + '-evidence'} hidden={panel !== 'evidence'}>
+        <div className="qc-owner-actions">
+          {openCalibration && <QcButton size="sm" onClick={openCalibration}>Drawing and scale evidence</QcButton>}
+          {openMeasurements && <QcButton size="sm" onClick={openMeasurements}>Measured features</QcButton>}
+        </div>
             {r.recorded.length > 0 && (
-              <details ref={recorded} open={expanded} className="qc-owner-recorded-checks">
-                <summary style={{ fontSize: 13 }}>
-                  Excluded &amp; dismissed items ({r.recorded.length})
-                </summary>
+              <section className="qc-owner-recorded-checks">
+                <h3>Recorded decisions ({r.recorded.length})</h3>
                 <ul>
                   {r.recorded.map((task) => {
                     const restore = task.actions.find(
@@ -292,10 +303,9 @@ export function JobReadiness({
                     );
                   })}
                 </ul>
-              </details>
+              </section>
             )}
-          </div>
-      )}
+      </div>
     </section>
   );
 }

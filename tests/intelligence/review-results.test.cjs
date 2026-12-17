@@ -128,6 +128,15 @@ test('switching review detail keeps the native geometry, prices and saved choice
       assert.equal(summary(),before);
       assert.equal(JSON.stringify({state,candidate}),snapshot);
     }
+    const check = select('[aria-label="Required checks"]').parentElement;
+    assert.equal(check.hidden,false);
+    assert.equal(select('.qc-review-filter [aria-expanded=true]').dataset.tone,'danger');
+    await click('Evidence & notes');
+    assert.equal(check.hidden,true);
+    assert.equal(select('.qc-review-filter [aria-expanded=true]').dataset.tone,'neutral');
+    const actionButton = select('.qc-review-filter [data-tone=danger]');
+    await act(async () => actionButton.click());
+    assert.equal(check.hidden,false);
     await click('Calibration');
     const panel = title => [...window.document.querySelectorAll('summary')].find(el => el.textContent.startsWith(title)).parentElement;
     assert.equal(panel('Job drawings').open,false);
@@ -167,6 +176,14 @@ test('switching review detail keeps the native geometry, prices and saved choice
     assert.equal(panel('Individual measurements and allowances').querySelector('input[type=checkbox]').checked,true);
     assert.equal(summary(),before);
     assert.equal(JSON.stringify({state,candidate}),snapshot);
+    assert.deepEqual(calls,[]);
+    let opened = false;
+    await act(async () => root.render(createElement(JobWorkbench,{state,candidate,review:{...review,tasks:[]},workspaceSlug:'workspace',
+      revision:4,busy:false,live:false,command:async action => calls.push(action),openWorkspace:()=>{opened=true;}})));
+    assert.equal(select('.qc-owner-readiness .qc-intel-pill').textContent,'Draft ready');
+    assert.equal(select('.qc-review-filter [aria-expanded=true]'),null);
+    await act(async () => select('.qc-owner-readiness [data-qc-variant=primary]').click());
+    assert.equal(opened,true);
     assert.deepEqual(calls,[]);
   } finally { await act(async () => root.unmount()); }
 });

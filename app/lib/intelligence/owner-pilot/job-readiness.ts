@@ -10,7 +10,7 @@ export type JobReadinessInput={
 export type JobReadiness={
  status:'preparing'|'needs-input'|'review-suggested'|'ready';title:string;description:string;
  required:ReviewTask[];suggested:ReviewTask[];scopeChecks?:ReviewTask[];recorded:ReviewTask[];
- current:boolean;canPrepareEstimate:boolean;missingPreparation:string[];
+ current:boolean;canPrepareEstimate:boolean;partialDraft:boolean;missingPreparation:string[];
 };
 /** The routine estimate confirmation is the next action, not a warning that
  * every otherwise complete job has an unresolved problem. Other estimate
@@ -26,6 +26,9 @@ export function isHardTransferBlocker(task:ReviewTask):boolean{
  if(task.status!=='held'||task.priority!=='blocker')return false;
  return task.kind==='source'||task.kind==='calibration'||task.id==='geometry:unavailable'||task.id==='geometry:group'||task.id==='geometry:pitch'||task.id==='geometry:coverage'||task.id==='estimate:stale';
 }
+export function blocksEstimateApproval(task:ReviewTask):boolean{
+ return isHardTransferBlocker(task)||task.status!=='resolved'&&task.explicitScope===true&&task.id.startsWith('quantity:');
+}
 export function isDeferredScopeCheck(task:ReviewTask):boolean{
  return task.status!=='resolved'&&task.id.startsWith('quantity:')&&!task.explicitScope;
 }
@@ -35,8 +38,9 @@ export function buildJobReadiness(input:JobReadinessInput):JobReadiness{
  const tasks=packet?.tasks??[];
  const scopeChecks=tasks.filter(isDeferredScopeCheck);
  const remaining=tasks.filter(t=>!scopeChecks.includes(t));
- const required=remaining.filter(t=>t.status==='held'&&t.priority==='blocker');
- const suggested=remaining.filter(t=>t.status!=='resolved'&&!isRoutineEstimateReview(t)&&!(t.status==='held'&&t.priority==='blocker'));
+ const needsAction=(t:ReviewTask)=>blocksEstimateApproval(t)||t.status==='held'&&t.priority==='blocker';
+ const required=remaining.filter(needsAction);
+ const suggested=remaining.filter(t=>t.status!=='resolved'&&!isRoutineEstimateReview(t)&&!needsAction(t));
  const recorded=tasks.filter(t=>t.status==='resolved');
  const missingPreparation:string[]=[];
  if(!current)missingPreparation.push('Current preparation and review findings are not available yet.');
@@ -47,7 +51,9 @@ export function buildJobReadiness(input:JobReadinessInput):JobReadiness{
  if(!missingGeometry&&!input.hasPrice&&!required.some(t=>t.kind==='component'))missingPreparation.push('Current products and prices have not been prepared yet.');
  if(input.agentCurrent&&input.agentStage!=='review'&&!required.length)missingPreparation.push('Preparation has not reached its final estimate review.');
  const canPrepareEstimate=current&&input.agentStage==='review'&&input.primaryActive&&input.hasCandidate&&input.hasPrice&&input.scaleReady&&!input.provisional&&!required.length;
- const common={required,suggested,scopeChecks,recorded,current,canPrepareEstimate,missingPreparation};
+ const partialDraft=current&&input.primaryActive&&input.hasCandidate&&input.scaleReady&&!input.provisional
+  &&(required.length>0||scopeChecks.some(task=>task.status==='held'));
+ const common={required,suggested,scopeChecks,recorded,current,canPrepareEstimate,partialDraft,missingPreparation};
  if(input.processing==='running')return {...common,status:'preparing',title:'Preparing this job',description:'The engines are working through the retained drawings. Findings and editable work stay available as preparation progresses.'};
  if(required.length||!canPrepareEstimate)return {...common,status:'needs-input',title:required.length?'Some information needs attention':input.processing==='paused'?'Preparation is paused':'Preparation needs to continue',description:'You can address the items below or open the job workspace and finish the estimate there. Missing information remains recorded.'};
  if(suggested.length||scopeChecks.length)return {...common,status:'review-suggested',title:'Prepared · a few checks are suggested',description:'The current measurements and pricing are ready for estimate confirmation. Review the relevant findings when useful; you do not need to visit every view.'};

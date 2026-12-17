@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {agentGeometryFingerprint} from '../../app/lib/intelligence/roofing/agent-review';
-import {scopeText} from '../../app/lib/intelligence/roofing/intake-scope';
+import {defaultRoofScope,scopeText} from '../../app/lib/intelligence/roofing/intake-scope';
 import {jobSourceSummaries} from '../../app/lib/intelligence/owner-pilot/job-sources';
 import {agentCandidateRoof} from '../../app/lib/intelligence/roofing/agent-candidate';
 import {appendScopeDecision,requirementReview,type RequirementId} from '../../app/lib/intelligence/roofing/requirements';
@@ -134,6 +134,18 @@ test('projected gutter, fascia and barge observations produce actionable, non-tr
  }
 });
 
+test('scope added at intake stays visible without silently confirming it',()=>{
+ const row=job();
+ row.state.scope=scopeText([...defaultRoofScope,'insulation','structure'],'');
+ const packet=buildReviewTasks({state:row.state,jobId:id,revision:row.revision,actorId:id});
+ for(const key of ['insulation','battens','purlins']){
+  const task=packet.tasks.find(item=>item.id==='quantity:'+key);
+  assert.equal(task?.explicitScope,true);
+  assert.equal(task?.status,'held');
+  assert.ok(task?.actions.some(action=>action.kind==='ignore_scope'));
+  assert.ok(!task?.actions.some(action=>action.kind==='ignore_check'));
+ }
+});
 test('a calibrated image with pending pitch saves only plan references without releasing pricing',()=>{
  const row=job(),scan=row.state.attempts[0].scan!;
  scan.geometry.faces[0].pitch=null;

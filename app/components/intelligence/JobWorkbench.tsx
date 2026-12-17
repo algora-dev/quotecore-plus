@@ -13,7 +13,7 @@ import {PdfFootprintReview,footprintOverlay,type FootprintPage} from './PdfFootp
 import {JobReadiness} from './JobReadiness';
 import {QuoteEditReview} from './QuoteEditReview';
 import {JobScopeEditor} from './JobScopeEditor';
-import {buildJobReadiness,isHardTransferBlocker} from '@/app/lib/intelligence/owner-pilot/job-readiness';
+import {buildJobReadiness,blocksEstimateApproval} from '@/app/lib/intelligence/owner-pilot/job-readiness';
 import type {LinkedWorkspaceSummary} from '@/app/lib/intelligence/owner-pilot/native-workspace';
 import type {RoofReviewSelection} from '@/app/lib/intelligence/structured-geometry/roof-review-view';
 import {reviewStageForAction,type ReviewStage} from '@/app/lib/intelligence/owner-pilot/review-stages';
@@ -72,6 +72,8 @@ const HUB_TABS:{id:HubTab;step:string;label:string}[]=[
  * Job Space transfer. Every mutation goes through versioned native commands. */
 export function JobWorkbench(props:JobWorkbenchProps){
  const {state:s,revision,busy,live,budget}=props,a=currentAgent(s),set=s.jobSources,hash=currentSourceHash(s),kind=currentSourceKind(s),processing=set?.processing;
+ const reviewChecksSection=useRef<HTMLDivElement>(null);
+ const [actionRequest,setActionRequest]=useState(0);
  const defaultStage:ReviewStage=props.initialReviewStage??'overview';
  const [mode,setMode]=useState<'native'|'agent'>(processing?.mode??(live&&props.defaultAiFallback!==false?'agent':'native')),[consent,setConsent]=useState(props.defaultAiFallback===true),[focus,setFocus]=useState<Focus>(''),[stage,setStage]=useState<ReviewStage>(defaultStage),[materialsTab,setMaterialsTab]=useState<MaterialsSubTab>('list'),[selection,setSelection]=useState<RoofReviewSelection|null>(null),[showPreparation,setShowPreparation]=useState(!props.candidate),[showDrawings,setShowDrawings]=useState(false),[focusRequest,setFocusRequest]=useState(0),[error,setError]=useState(''),[pending,setPending]=useState(false),[ack,setAck]=useState<{fingerprint:string;revision:number;candidate:string}|null>(null),[layer,setLayer]=useState(s.structured?.selectedLayer??''),[page,setPage]=useState(String(s.plan?.page??a?.triage?.selectedPage??''));
  const suggestedName=useMemo(()=>suggestJobName(s.title,s.dossier,s.source?.name),[s.title,s.dossier,s.source?.name]);
@@ -125,8 +127,8 @@ export function JobWorkbench(props:JobWorkbenchProps){
  const legacyPricing=oldStock||!!prepared?.estimate?.lines.some(line=>
    (line.labourRate===0&&!a?.componentSelections?.some(c=>c.origin==='owner'&&c.requirement===line.requirement&&c.libraryId===line.componentId&&c.libraryRevision===line.componentRevision&&c.confirmedNoLabour))||
    (line.requirement==='covering'&&!!planProfile&&!sheetBinding));
- const hardBlockers=useMemo(()=>(packet?.tasks??[]).filter(isHardTransferBlocker),[packet]);
- const blocking=!!packet?.tasks.some(t=>t.status==='held'&&t.priority==='blocker'),hasPrice=!!prepared?.estimate?.lines.length||!!preview?.lines.length||!!(props.reviewed&&s.roofCostReview?.selections.length);
+ const hardBlockers=useMemo(()=>(packet?.tasks??[]).filter(blocksEstimateApproval),[packet]);
+ const blocking=hardBlockers.length>0||!!packet?.tasks.some(t=>t.status==='held'&&t.priority==='blocker'),hasPrice=!!prepared?.estimate?.lines.length||!!preview?.lines.length||!!(props.reviewed&&s.roofCostReview?.selections.length);
  // Legacy complete review gate (kept strict when legacy confirmReview mode is used)
  const canReviewStrict=!quantityHold&&!legacyPricing&&current&&a?.stage==='review'&&primaryActive&&!!candidate&&!!packet&&scaleReady&&!provisional&&!blocking&&hasPrice;
  // The review gate controls only the explicit estimate action. Drawing and
@@ -290,7 +292,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
    <QcButton variant="primary" disabled={locked} onClick={()=>chooseStage('calibration')}>{imageReview?.canConfirmDetectedScale?'Review and use detected scale':'Inspect detected scale'}</QcButton>
   </div>}
   {savedRoofFallback}
-  <JobReadiness readiness={readiness} packet={packet} workspaceSlug={props.workspaceSlug} refresh={props.refresh} openMeasurements={()=>chooseStage('plan')} expanded={detailed} busy={locked} onOverview={()=>chooseStage('overview')} onReview={reviewAction} onReviewBatch={props.onReviewBatch} saveForLater={registered?props.saveForLater:undefined} openWorkspace={registered&&props.openWorkspace?()=>props.openWorkspace!(jobName.trim()||suggestedName):undefined}/>
+  <div ref={reviewChecksSection} tabIndex={-1}><JobReadiness readiness={readiness} actionRequest={actionRequest} packet={packet} workspaceSlug={props.workspaceSlug} refresh={props.refresh} openMeasurements={()=>chooseStage('plan')} expanded={detailed} busy={locked} openCalibration={()=>chooseStage('calibration')} onReview={reviewAction} onReviewBatch={props.onReviewBatch} saveForLater={registered?props.saveForLater:undefined} openWorkspace={registered&&props.openWorkspace?()=>props.openWorkspace!(jobName.trim()||suggestedName):undefined}/></div>
 
   {(error||props.actionError||props.busyMessage||props.nativeDestination)&&<div ref={feedbackSection} tabIndex={-1} className="qc-owner-action-feedback">{(error||props.actionError)&&<p role="alert" className="qc-owner-warning">{error||props.actionError}</p>}{props.busyMessage&&<p role="status" aria-live="polite" className="qc-owner-progress">{props.busyMessage}</p>}{props.nativeDestination&&<p role="status">Your Job Space is ready. <a href={props.nativeDestination.href} className="underline font-semibold">{props.nativeDestination.label} →</a></p>}</div>}
 
@@ -524,12 +526,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
 
      {!primaryActive&&<p className="qc-owner-warning" style={{margin:0}}>Return to the measurement source before preparing its final review.</p>}
      {!scaleReady&&<p className="qc-owner-warning" style={{margin:0}}>{restricted?'The printed scale is for comparison only. Use an independent real dimension for takeoff.':'Confirm drawing scale in Calibration before importing measured quantities.'}</p>}
-     {hardBlockers.length>0&&<div className="qc-owner-warning" role="alert">
-      <strong>Resolve before approving an estimate</strong>
-      <ul style={{margin:'6px 0 0',paddingLeft:18}}>
-       {hardBlockers.map(t=><li key={t.id}><strong>{t.title}</strong> — {t.found} {t.actions[0]&&<QcButton size="sm" variant="ghost" disabled={locked} onClick={()=>navigate(t.actions[0].kind)}>{t.actions[0].label}</QcButton>}</li>)}
-      </ul>
-     </div>}
+     {hardBlockers.length>0&&<QcButton variant="secondary" disabled={locked} onClick={()=>{setActionRequest(value=>value+1);scroll(reviewChecksSection);}}>Review {hardBlockers.length} approval {hardBlockers.length===1?'check':'checks'}</QcButton>}
 
      <div className="qc-owner-actions" style={{justifyContent:'space-between'}}>
       <div className="qc-owner-actions">
