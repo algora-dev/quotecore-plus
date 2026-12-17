@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {agentGeometryFingerprint} from '../../app/lib/intelligence/roofing/agent-review';
-import {defaultRoofScope,scopeText} from '../../app/lib/intelligence/roofing/intake-scope';
+import {addedIntakeRequirements,defaultRoofScope,requestedRequirements,scopeText} from '../../app/lib/intelligence/roofing/intake-scope';
 import {jobSourceSummaries} from '../../app/lib/intelligence/owner-pilot/job-sources';
 import {agentCandidateRoof} from '../../app/lib/intelligence/roofing/agent-candidate';
 import {appendScopeDecision,requirementReview,type RequirementId} from '../../app/lib/intelligence/roofing/requirements';
@@ -132,6 +132,13 @@ test('projected gutter, fascia and barge observations produce actionable, non-tr
   assert.equal(task.priority,'blocker');
   assert.equal(isHardTransferBlocker(task),false);
  }
+});
+
+test('legacy combined underlay remains requested without becoming explicitly selected insulation',()=>{
+ const scope='Requested roofing scope: Underlay / insulation; Battens / purlins.';
+ assert.deepEqual([...requestedRequirements(scope)],['underlay','insulation','battens','purlins']);
+ assert.deepEqual([...addedIntakeRequirements(scope)],['battens','purlins']);
+ assert.deepEqual([...addedIntakeRequirements(scopeText(['underlay','insulation'],''))],['insulation']);
 });
 
 test('scope added at intake stays visible without silently confirming it',()=>{

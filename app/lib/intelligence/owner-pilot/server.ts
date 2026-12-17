@@ -25,7 +25,7 @@ import {derivePerimeterFeatures} from '../structured-geometry/roof-perimeter-fea
 import {deriveDownpipeRuns,drawingOutletNotes,saveDownpipeDraft} from '../structured-geometry/downpipe-review';
 import {carryReviewAcrossDrainageEdit} from './drainage-review-revision';
 import {defaultDrainageRule,parseDrainageRule} from './drainage-rule';
-import {buildTakeoffCanvas} from './takeoff-canvas';
+import {buildTakeoffCanvas,takeoffScaleNotice,type TakeoffScaleNotice} from './takeoff-canvas';
 import {prepareSavedRoofReview} from './saved-roof-review';
 import {blocksEstimateApproval} from './job-readiness';
 import {buildReviewTasks,validateReviewTaskAction,recordReviewTaskResolution,prepareReviewScopeAction} from './review-tasks';
@@ -108,6 +108,22 @@ type Access=Awaited<ReturnType<typeof authorize>>;
 import {OWNER_JOB_LIST_SELECT} from './client-result';
 const query=(a:Access)=>a.db.from(jobs).select('id,revision,state,updated_at').eq('company_id',a.company).eq('user_id',a.user).neq('id',bipId(a.company,a.user));
 async function get(a:Access,id:unknown):Promise<Row>{const {data,error}=await query(a).eq('id',uuid(id)).maybeSingle();if(error||!data)throw Error('Job unavailable');return data as Row;}
+
+export async function readTakeoffScaleNotices(host:string,quoteId:string,pages:readonly {id:string;receipt:unknown;calibration:unknown}[]){
+ const a=await authorize(host);
+ const {data,error}=await a.db.from('intelligence_native_workspaces').select('job_id')
+  .eq('quote_id',uuid(quoteId)).eq('company_id',a.company).eq('user_id',a.user).maybeSingle();
+ if(error||!data)return new Map<string,TakeoffScaleNotice>();
+ const job=await get(a,data.job_id);
+ const set=job.state.jobSources;
+ const state=set?.primaryId&&set.primaryId!==set.activeId?selectJobSource(job.state,set.primaryId,job.revision):job.state;
+ const notices=new Map<string,TakeoffScaleNotice>();
+ for(const page of pages){
+  const notice=takeoffScaleNotice(state,job.revision,page.receipt,page.calibration);
+  if(notice)notices.set(page.id,notice);
+ }
+ return notices;
+}
 async function save(a:Access,row:Row,state:State):Promise<Row>{state=captureActiveSource(state);const {data,error}=await a.db.from(jobs).update({state,revision:row.revision+1,updated_at:new Date().toISOString()}).eq('id',row.id).eq('company_id',a.company).eq('user_id',a.user).eq('revision',row.revision).select('id,revision,state,updated_at').maybeSingle();if(error||!data)throw Error('Job changed. Refresh to continue.');return data as Row;}
 const path=(a:Access,row:Row,kind:'pdf'|'png')=>`${a.company}/${a.user}/${row.id}/${sourceStorageSegment(row.state)}${kind==='png'?currentPlanAsset(row.state):'source.pdf'}`;
 const fileStorage=(a:Access,row:Row,file:JobSource)=>({bucket:file.kind==='pdf'||file.kind==='image'?bucket:modelBucket,path:`${a.company}/${a.user}/${row.id}/${file.legacy?'':`files/${file.id}/`}source.${file.kind==='image'?'png':file.kind==='reference'?'bin':file.kind}`});
@@ -564,13 +580,13 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    const canRead=fresh.permissions.draft_quotes!=='hidden'&&fresh.permissions.components!=='hidden';
    const canEdit=fresh.permissions.draft_quotes==='edit'&&fresh.permissions.components==='edit';
    if(fresh.userId!==a.user||fresh.companyId!==scope.companyId||!(reading?canRead:canEdit))throw Error('Native measurement access unavailable.');
-   const linked=await a.db.from('intelligence_native_workspaces').select('quote_id')
+   const linked=await a.db.from('intelligence_native_workspaces').select('quote_id,context_revision')
     .eq('company_id',scope.companyId).eq('user_id',a.user).eq('job_id',row.id).eq('quote_id',scope.quoteId).maybeSingle();
    if(linked.error||linked.data?.quote_id!==scope.quoteId)throw Error('This Job Space is no longer linked to this job.');
    current(await get(a,row.id),row.revision);
-   return canEdit;
+   return {canEdit,contextRevision:Number(linked.data.context_revision)};
   };
-  const canEdit=await check();
+  const {canEdit,contextRevision}=await check();
   const packet=await reviewPacket(a,row);
   let attachment:Awaited<ReturnType<typeof attachDraftMeasurement>>|undefined;
   if(!reading){
@@ -580,7 +596,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    else if(body.operation==='sync')await syncWorkspaceDraftMeasurements(a.db,access,row,scope.quoteId,{packet,check:async()=>{await check();}});
    else await editDraftMeasurement(a.db,scope,a.user,row,packet,body,async()=>{await check();});
   }
-  const {view}=await readDraftView(a.db,scope,a.user,row,packet);
+  const {view}=await readDraftView(a.db,scope,a.user,row,packet,{readOnly:reading,contextRevision});
   return {measurements:{...view,editable:view.editable&&canEdit},...(attachment?{attachment}:{})};
  }
  const completionRetry=action==='roof-cost-complete'&&isCurrentReviewedCompletion(row,a.user,{revision:body.revision,source:body.source,fingerprint:body.fingerprint,approved:body.approved});
@@ -656,12 +672,12 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   const meta=await sharp(data,{limitInputPixels:16000000}).metadata();
   if(digest(data)!==expectedHash||meta.format!=='png'||!meta.width||!meta.height)
    throw Error('The retained Takeoff drawing changed.');
-  const receipt={sourceHash:selection.sourceHash,page:selection.page,imageHash:expectedHash,jobRevision:row.revision};
+  const receipt={sourceHash:selection.sourceHash,page:selection.page,imageHash:expectedHash,jobRevision:row.revision,width:meta.width,height:meta.height};
   const canvas=buildTakeoffCanvas(s,{...receipt,hash:expectedHash,width:meta.width,height:meta.height});
   if(!canvas)return {takeoffImport:'no-marks' as const};
   const fresh=await freshIntelligenceNativeAccess(client,access,'p1');
   if(fresh.permissions.draft_quotes!=='edit')throw Error('Native Takeoff edit permission changed.');
-  const seeded=await a.db.rpc('qc_seed_intelligence_takeoff',{p:{...canvas,receipt,company_id:a.company,user_id:a.user,
+  const seeded=await a.db.rpc('qc_seed_intelligence_takeoff',{p:{...canvas,receipt:{...receipt,scale:canvas.calibration[0]?.scale??null},company_id:a.company,user_id:a.user,
    job_id:row.id,job_revision:row.revision,quote_id:quoteId,file_id:fileId}});
   if(seeded.error||!['imported','already-imported','existing-takeoff'].includes(seeded.data))
    throw Error('Intelligence marks could not be saved to Digital Takeoff. Your saved drawing is still available.');
@@ -983,9 +999,10 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
        :attempt),
      };
      if(recovered||prior.extraction!=='image')nextAgent={...prior,stage:'review',extraction:'image',page:plan.page,prepared:undefined,componentOptions:undefined,conversation:undefined};
-     if(next.scanCalibration?.status!=='owner-confirmed'&&next.scanCalibration?.status!=='verified'){
-      const existingStatus=next.scanCalibration?.status;
-      const calibrated=suggestedImageCalibration({...next,calibration:existingStatus==='provisional'?null:next.calibration,scanCalibration:existingStatus==='provisional'?undefined:next.scanCalibration});
+     const previous=next.scanCalibration;
+     const currentBinding=next.calibration&&previous?.sourceHash===source.hash&&previous.imageHash===plan.hash&&previous.page===plan.page;
+     if(!currentBinding||previous.status==='provisional'){
+      const calibrated=suggestedImageCalibration({...next,calibration:null});
       verifiedNow=calibrated.binding?.status==='verified';
       if(verifiedNow){
        next={...invalidateAgentReview(next),calibration:calibrated.calibration,scanCalibration:calibrated.binding};
@@ -1389,6 +1406,11 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   const methodEnabled=process.env.QC_INTELLIGENCE_ROOF_METHODS_QUALIFIED==='true'&&access.permissions.settings==='edit';
   const methodPorts=methodEnabled?{authorize:methodCheck,read:()=>visibleRules(a),insert:async(m:import('../contracts/memory').MemoryRecord)=>insertRoofMethod(a,m),revoke:async(id:string)=>revokeRoofMethod(a,id)}:undefined;
   if(action==='roof-cost-prepare-proposal'&&!scanRoutingQualified()&&!(agentEnabled()&&currentAgent(s)))throw Error('Derived PDF proposal preparation is not enabled');
+  if(action==='roof-cost-complete'||action==='roof-cost-agent-confirm'||action==='roof-cost-confirm'||action==='roof-cost-handoff'||action==='roof-cost-handoff-confirm'){
+   await check();
+   const findings=await reviewPacket(a,row);
+   if(findings.tasks.some(blocksEstimateApproval))throw Error('Resolve the scale, measurements or explicitly requested work before approving this estimate. You can still open the editable draft.');
+  }
   let verifiedActiveBytes:Buffer|null=null;
   if(action==='roof-cost-agent-preview'||action==='roof-cost-agent-confirm'||action==='roof-cost-complete'){if(!agentEnabled()||!currentAgent(s))throw Error('Current single-job estimate required');verifiedActiveBytes=await verifyAgentSources(a,row);}
   const {id,...command}=body;
@@ -1401,8 +1423,6 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(action==='roof-cost-complete'){
     const intent=parseQuoteCompletionIntent(command),alreadyReviewed=validateCompletionRevision(row,a.user,intent);
     await checkHandoff();
-    const findings=await reviewPacket(a,row);
-    if(findings.tasks.some(blocksEstimateApproval))throw Error('Resolve the scale, measurements or explicitly requested work before approving this estimate. You can still open the editable draft.');
     if(!alreadyReviewed)await executeCostReview(a.company,a.user,{action:'roof-cost-agent-confirm',revision:row.revision,fingerprint:intent.fingerprint,approved:true},ports);
     const saved=await get(a,row.id),preview=await reviewed(saved.revision,true);
     if(!isCurrentReviewedCompletion(saved,a.user,intent)||preview.fingerprint!==intent.fingerprint||preview.source!==intent.source)throw Error('Reviewed estimate changed. Review the current quantities and prices again.');

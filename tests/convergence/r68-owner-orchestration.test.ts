@@ -151,7 +151,7 @@ before(async()=>{
  owner=await import(pathToFileURL(resolve(root,'app/lib/intelligence/owner-pilot/server.ts')).href);
 });
 after(()=>{hook?.deregister();for(const [key,value]of Object.entries(oldEnv)){if(value===undefined)delete process.env[key];else process.env[key]=value;}delete(globalThis as Data).__QC_R68_ORCHESTRATION;});
-async function command(action:string,fields:Data={}){const access=await owner.authorize(host);return await owner.execute(access,host,{action,id:jobId,revision:h.job.revision,...fields}) as Data;}
+async function command(action:string,fields:Data={},nativeConfirm=false){const access=await owner.authorize(host);return await owner.execute(access,host,{action,id:jobId,revision:h.job.revision,...fields},undefined,nativeConfirm) as Data;}
 async function untilReview(){for(let i=0;i<25;i++){if(h.job.state.estimatingAgent?.stage==='review')return;await command('agent-next');}throw Error('Native process did not reach review');}
 function ai(){Object.assign(process.env,{QC_INTELLIGENCE_OWNER_OPENAI:'true',QC_INTELLIGENCE_OPENAI_API_KEY:'unused-test-only-key'});}
 
@@ -398,9 +398,11 @@ test('visual scale analysis recovers one failed PDF receipt and holds quantities
   {id:'floor',label:'Floor plan',kind:'floor',bounds:{x:20,y:350,width:700,height:370},denominator:50,notToScale:false,spans:[floorBar]},
  ];
  // The earlier native retry left the job awaiting an image. There is neither
- // a manually drawn dimension nor an independent PDF frame from the worker.
+ // a current approved dimension or an independent PDF frame from the worker.
  for(const s of [h.job.state,h.job.state.jobSources.files[0].workspace]){
   s.estimatingAgent.stage='image';s.estimatingAgent.extraction='native';
+  s.calibration={points:[roofBar.a,roofBar.b],metres:8};
+  s.scanCalibration={sourceHash:file.hash,imageHash:'f'.repeat(64),page:1,version:1,status:'owner-confirmed',reason:'Previous image'};
  }
  h.workerError=true;
  h.provider=async(input:Data)=>{
@@ -428,6 +430,7 @@ test('visual scale analysis recovers one failed PDF receipt and holds quantities
  assert.equal(s.estimatingAgent.extraction,'image');assert.equal(s.estimatingAgent.stage,'review');
  assert.equal(s.estimatingAgent.receipts.at(-1).id,'scale-only-1');assert.equal(jobReasoningCalls(s),2);
  assert.equal(s.scanCalibration.status,'provisional');
+ assert.equal(s.scanCalibration.imageHash,hash(image));
  assert.deepEqual(s.calibration,{points:[roofBar.a,roofBar.b],metres:5});
  assert(reopened.jobReview.tasks.some((task:Data)=>task.id==='calibration:image'&&task.status==='held'));
  assert.equal(s.agentRoofReview,undefined);assert.equal(s.roofCostReview,undefined);
@@ -562,6 +565,27 @@ test('real CAD dispatcher inventories layers, selects the native roof layer and 
  const preview=(await command('roof-cost-agent-preview')).agentReviewPreview;assert.equal(preview.source,'model');await command('roof-cost-agent-confirm',{fingerprint:preview.fingerprint,approved:true});
  assert.equal(h.job.state.agentRoofReview.source,'model');assert.equal(h.job.state.agentRoofReview.page,null);assert.equal((await command('roof-cost-read-reviewed',{source:'model'})).preview.fingerprint,preview.fingerprint);
  assert.equal(h.providerCalls,0);assert.equal(h.claims,0);
+});
+
+test('every estimate approval and handoff rejects unresolved explicitly requested scope',async()=>{
+ reset();
+ const file=await upload('dxf',Buffer.from('0\nSECTION\n2\nENTITIES\n999\nSYNTHETIC DXF\n0\nENDSEC\n0\nEOF\n'));
+ h.job.state.scope=scopeText(['covering','insulation'],'');
+ await command('file-primary',{fileId:file.id});
+ await command('agent-start',{mode:'native'});await untilReview();
+ const preview=(await command('roof-cost-agent-preview')).agentReviewPreview;
+ const task=(await command('get')).jobReview.tasks.find((item:Data)=>item.id==='quantity:insulation');
+ assert.equal(task.explicitScope,true);
+ assert.equal(task.status,'held');
+ const initialWrites=h.writes;
+ const fields={fingerprint:preview.fingerprint,approved:true};
+ await assert.rejects(command('roof-cost-agent-confirm',fields),/explicitly requested work/);
+ await assert.rejects(command('roof-cost-confirm',{...fields,source:'model',input:{}}),/explicitly requested work/);
+ await assert.rejects(command('roof-cost-complete',{...fields,source:'model'}),/explicitly requested work/);
+ await assert.rejects(command('roof-cost-handoff',{...fields,source:'model',quoteId:collection}),/explicitly requested work/);
+ await assert.rejects(command('roof-cost-handoff-confirm',{...fields,source:'model',quoteId:collection,importId:jobId},true),/explicitly requested work/);
+ assert.equal(h.writes,initialWrites);
+ assert.equal(h.claims,0);
 });
 
 test('review capture still rejects an unexpected storage mutation rather than relaxing exact saved-state verification',async()=>{

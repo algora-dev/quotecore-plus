@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {initialState,type State,type Scan} from '../../app/lib/intelligence/owner-pilot/core';
-import {buildTakeoffCanvas} from '../../app/lib/intelligence/owner-pilot/takeoff-canvas';
+import {buildTakeoffCanvas,takeoffScaleNotice} from '../../app/lib/intelligence/owner-pilot/takeoff-canvas';
 import {prepareImagePitchCorrection} from '../../app/lib/intelligence/owner-pilot/image-corrections';
 import {hydratedComponentId,REVIEW_EDGE_GROUP} from '../../app/lib/takeoff/intelligenceCanvas';
 
@@ -42,6 +42,22 @@ test('retained raster becomes native scene coordinates, scale and stable editabl
   assert.equal(second.marks[0].entry.source_geometry_id,first.marks[0].entry.source_geometry_id);
   assert.equal(second.marks[0].entry.intelligence_pitch_pending,false);
   assert.equal(second.marks[0].entry.intelligence_pitch,23);
+});
+
+test('Takeoff scale drift compares the imported scene scale and preserves manual replacements',()=>{
+  const state=job(),seed=buildTakeoffCanvas(state,page)!.calibration;
+  const receipt={sourceHash,imageHash:hash,page:3,jobRevision:4,width:3000,height:2100,scale:seed[0].scale};
+  const before=JSON.stringify(seed);
+  assert.equal(takeoffScaleNotice(state,5,receipt,seed),undefined);
+  state.calibration!.metres=18;
+  state.scanCalibration!.version=2;
+  assert.equal(takeoffScaleNotice(state,5,receipt,seed),'changed');
+  assert.equal(takeoffScaleNotice(state,5,receipt,[{...seed[0],unit:'feet',scale:seed[0].scale/0.3048}]),'changed');
+  assert.equal(takeoffScaleNotice(state,5,{sourceHash,imageHash:hash,page:3,jobRevision:4},seed),'changed');
+  assert.equal(takeoffScaleNotice(state,5,{...receipt,imageHash:'c'.repeat(64)},seed),'check');
+  assert.equal(takeoffScaleNotice(state,5,receipt,[{...seed[0],id:'manual'}]),undefined);
+  assert.equal(takeoffScaleNotice(state,5,receipt,[{...seed[0],scale:0.018}]),undefined);
+  assert.equal(JSON.stringify(seed),before);
 });
 
 test('other pages and unbound images cannot receive marks, provisional scale stays unset',()=>{

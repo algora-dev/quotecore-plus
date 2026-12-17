@@ -8230,6 +8230,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
   const freeToolMeasurementCount =
     roofAreas.length + componentMeasurements.reduce((n, c) => n + c.measurements.length, 0);
 
+  const intelligenceScaleNotice=hydrationData?.pages.find(page=>page.id===pages[currentPageIndex]?.id)?.intelligenceScaleNotice;
   return (
     <QcHostedDialogScope enabled={desktopAppearance}>
     <StorageBlockedModal open={storageBlocked} onClose={() => setStorageBlocked(false)} />
@@ -8238,6 +8239,9 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
       data-qc-takeoff={desktopAppearance ? 'desktop' : 'legacy-hidden'}
       className={`${freeToolMode ? 'h-full' : '-my-8 h-[calc(120vh-116px)]'} bg-gray-50 text-gray-900 flex flex-col p-2 md:p-4 overflow-hidden ${desktopAppearance ? 'qc-takeoff-workstation' : ''}`}>
       <div className="qc-takeoff-surface flex-1 flex flex-col bg-white rounded-xl shadow-lg overflow-hidden min-h-0">
+        {intelligenceScaleNotice&&<p role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          {intelligenceScaleNotice==='changed'?'Scale changed in Intelligence.':'Check this drawing against the current Intelligence scale.'} Compare the saved Takeoff measurements before using them in the quote.
+        </p>}
         <header className="qc-takeoff-header">
           <div className="qc-takeoff-identity">
             <Link href={`/${workspaceSlug}/quotes/${quote.id}`} className="qc-takeoff-back"

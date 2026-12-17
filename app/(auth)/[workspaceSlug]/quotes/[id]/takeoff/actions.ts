@@ -797,6 +797,7 @@ export interface TakeoffHydrationPage {
   /** AI Takeoff: stored scan result for "Reset AI Entries". */
   aiScanResult: unknown | null;
   intelligenceImported?: boolean;
+  intelligenceScaleNotice?: 'changed' | 'check';
 }
 
 export interface TakeoffHydrationMeasurement {
@@ -892,7 +893,14 @@ export async function loadTakeoffHydrationData(
 
   const imports = pages?.length ? await (supabase as unknown as SupabaseClient).from('takeoff_pages').select('id,intelligence_import')
     .eq('quote_id',quoteId).not('intelligence_import','is',null) : null;
-  const importedIds = new Set(imports?.data?.map(row=>row.id));
+  const importedPages = new Map(imports?.data?.map(row=>[row.id,row.intelligence_import]));
+  const scaleNotices = importedPages.size ? await (async()=>{
+    try {
+      const [{headers},{readTakeoffScaleNotices}] = await Promise.all([import('next/headers'),import('@/app/lib/intelligence/owner-pilot/server')]);
+      return await readTakeoffScaleNotices((await headers()).get('host')??'',quoteId,(pages??[]).filter(page=>importedPages.has(page.id))
+        .map(page=>({id:page.id,receipt:importedPages.get(page.id),calibration:page.scale_calibration})));
+    } catch { return undefined; }
+  })() : undefined;
   const hydratedPages: TakeoffHydrationPage[] = await Promise.all(
     (pages ?? []).map(async (p) => {
       let imageUrl: string | null = null;
@@ -915,7 +923,8 @@ export async function loadTakeoffHydrationData(
         calibrationMetadata: p.calibration_metadata ?? null,
         imageRevision: p.image_revision ?? null,
         aiScanResult: p.ai_scan_result ?? null,
-        intelligenceImported: importedIds.has(p.id),
+        intelligenceImported: importedPages.has(p.id),
+        intelligenceScaleNotice: scaleNotices?.get(p.id),
       };
     }),
   );

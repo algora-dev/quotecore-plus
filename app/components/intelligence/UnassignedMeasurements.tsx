@@ -142,6 +142,10 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
  const measurements=view?.rows.filter(row=>!referenceOnly(row))??[];
  return <div className="mb-4 space-y-3 text-sm text-slate-800" data-qc-ui="v2">
   {sourceReview}
+  {!!view?.staleImports?.length&&<p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+   Intelligence source measurements need comparison with these priced items: {view.staleImports.join(', ')}. Review the saved quantities before using the quote.
+  </p>}
+  {view?.olderImportsNeedReview&&<p role="status" className="text-slate-600">Some older Intelligence items could not be verified against the current drawing. Compare their saved quantities before using the quote.</p>}
   {!!sources.length&&<details>
    <summary className="cursor-pointer py-2 font-medium">Retained drawings and files ({sources.length})</summary>
    <div className="mt-2 flex flex-wrap gap-2">{sources.map(source=><QcButton key={source.id} size="sm" disabled={busy} onClick={()=>void openSource(source.id)}>{source.name} ↗</QcButton>)}</div>
@@ -156,7 +160,7 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
      {editable&&<QcButton disabled={busy} onClick={()=>void save({operation:'sync'})}>Sync measurements</QcButton>}
     </div>
     {!view&&!error&&<p role="status">Checking saved quantities…</p>}
-    {view&&!view.rows.length&&<p>No measurements saved yet. Check the drawing and its scale in Intelligence.</p>}
+    {view&&!view.rows.length&&!view.pricedImports&&!view.olderImportsNeedReview&&<p>No measurements saved yet. Check the drawing and its scale in Intelligence.</p>}
     {message&&<p role="status" className="font-medium">{message}</p>}
     {[{title:'',rows:measurements},{title:'Reference only (excluded from quote)',rows:references}].map(({title,rows})=>rows.length>0&&
      <div key={title} className="space-y-3">
@@ -171,8 +175,8 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
       <div className="flex flex-wrap items-center justify-between gap-2">
        <strong>{row.label} · {amount(row.value,row.unit)}</strong>
        <div className="flex flex-wrap items-center gap-2">
-        <QcStatusBadge tone={reviewed?'success':excluded?'neutral':row.status==='current'&&row.reviewStatus==='confirmed'?'info':'warning'}>
-         {reviewed?'Reviewed':row.status==='changed'?(scopeUpdate?'Scope changed':'Source changed'):excluded?'Excluded from quote':row.status==='held'?'Source held':reviewLabels[row.reviewStatus]}
+        <QcStatusBadge tone={row.sourceNeedsReview?'warning':reviewed?'success':excluded?'neutral':row.status==='current'&&row.reviewStatus==='confirmed'?'info':'warning'}>
+         {row.sourceNeedsReview?'Check source':reviewed?'Reviewed':row.status==='changed'?(scopeUpdate?'Scope changed':'Source changed'):excluded?'Excluded from quote':row.status==='held'?'Source held':reviewLabels[row.reviewStatus]}
         </QcStatusBadge>
         {editable&&row.status==='current'&&!excluded&&<QcButton size="sm" aria-expanded={expanded} disabled={busy}
          onClick={()=>setActiveId(expanded?'':row.id)}>{expanded?'Close':row.reviewStatus==='held'?'Edit measurement':'Review and attach'}</QcButton>}
@@ -181,6 +185,7 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
       <p className="break-words text-xs text-slate-600">{row.source} · {row.calibration} · {row.basis.replaceAll('-',' ')} · {row.groupCount} measurement group{row.groupCount===1?'':'s'}</p>
       {row.value!==row.original&&<p>Edited in Job Space. Original measurement {amount(row.original,row.unit)}.</p>}
       {reviewed&&<p>Attached to a product. Edit the priced quantity in Quote Builder.</p>}
+      {row.sourceNeedsReview&&<p className="text-amber-900">{incoming?.scope==='excluded'?'The current Intelligence scope excludes this item.':incoming?`The current drawing records ${amount(incoming.value,incoming.unit)} (${incoming.basis.replaceAll('-',' ')}) from ${incoming.source}.`:'This quantity has no current verified source in Intelligence.'} Compare it with the priced item in Quote Builder.</p>}
       {excluded&&<p>Reference only. Restore this item to the quote scope in Intelligence to review and attach it. The quantity stays private and out of pricing.</p>}
       {row.status==='held'&&!excluded&&<p>Check the current drawing and scope in Intelligence before editing.</p>}
       {row.status==='changed'&&incoming&&<div className="space-y-2">

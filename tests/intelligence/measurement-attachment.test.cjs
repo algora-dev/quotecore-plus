@@ -103,6 +103,25 @@ function fixture(initialScopes={}){
  return {job,db,quote,tables,calls,row,view,body,attach,sync};
 }
 
+test('attached quantities show changed and held evidence while preserving the priced item',async()=>{
+ const {job,tables,body,attach,view}=fixture();
+ await attach(body());
+ tables.quote_components[0].final_quantity=7;
+ const saved=structuredClone(tables.quote_components);
+ assert.equal((await view()).rows.find(row=>row.label==='Spouting')?.sourceNeedsReview,undefined);
+ job.state.calibration.metres=10;
+ job.state.scanCalibration.version++;
+ const find=async()=>(await view()).rows.find(row=>row.status==='reviewed');
+ const changed=await find();
+ assert.equal(changed.sourceNeedsReview,true);
+ assert.equal(changed.incoming.value,10);
+ job.state.scanCalibration.status='provisional';
+ const held=await find();
+ assert.equal(held.sourceNeedsReview,true);
+ assert.equal(held.incoming,undefined);
+ assert.deepEqual(tables.quote_components,saved);
+});
+
 test('scalar attachment requires a matching active library product, exact quantity and explicit review',async()=>{
  const {tables,body,attach,calls,quote}=fixture();
  for(const [unit,mt] of [['m2','area'],['m','lineal'],['each','count']]){

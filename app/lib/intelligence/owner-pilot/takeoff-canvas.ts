@@ -9,9 +9,11 @@ import type {XY} from '../structured-geometry/pdf-evidence';
 import {parseCalibration,type State} from './core';
 import {currentPageScan} from './page-image-binding';
 import {currentSavedRoofReview} from './saved-roof-review';
+import {resolveSelectedPlanSelection} from './native-workspace-helpers';
 import {suggestedRoofPitches} from './drawing-pitch-evidence';
 
 type Raster = {hash:string;width:number;height:number;page:number;sourceHash:string};
+const importedScaleId='intelligence-source-scale';
 type Point = {x:number;y:number};
 type Mark = {type:'area'|'line'|'point';points:Point[];value:number;entry:IntelligenceMark};
 
@@ -79,12 +81,40 @@ export function buildTakeoffCanvas(state:State,raster:Raster) {
     if (edge?.projected) span={point1:point(edge.a),point2:point(edge.b),actualDistance:edge.projected};
   }
   const pixelDistance = span ? Math.hypot(span.point1.x-span.point2.x,span.point1.y-span.point2.y) : 0;
-  const calibration = span && pixelDistance>0 ? [{...span,id:'intelligence-source-scale',unit:'meters',pixelDistance,scale:span.actualDistance/pixelDistance}] : [];
+  const calibration = span && pixelDistance>0 ? [{...span,id:importedScaleId,unit:'meters',pixelDistance,scale:span.actualDistance/pixelDistance}] : [];
   const calibrationMetadata = span && pixelDistance>0 ? encodeCalibrationMetadata({
     workingUnit:'meters',imageRevision:`sha256-${raster.hash.slice(0,16)}-on1`,
-    accepted:[{id:'intelligence-source-scale',source:'manual',candidateId:null,referenceId:null,candidateRevision:null,
+    accepted:[{id:importedScaleId,source:'manual',candidateId:null,referenceId:null,candidateRevision:null,
       sceneP1:span.point1,sceneP2:span.point2,confirmedDistance:span.actualDistance,confirmedUnit:'m',
       originalLabelText:null,valueCorrected:false}],
   }) : null;
   return {marks,calibration,calibration_metadata:calibrationMetadata};
+}
+
+export type TakeoffScaleNotice='changed'|'check';
+
+/** Compare the canvas scale in its scene coordinate frame, including the
+ * exact raster size. Older receipts without that frame can only ask for a check. */
+export function takeoffScaleNotice(state:State,revision:number,rawReceipt:unknown,savedCalibration:unknown):TakeoffScaleNotice|undefined{
+  if(!rawReceipt||typeof rawReceipt!=='object')return;
+  const receipt=rawReceipt as Partial<Raster>&{imageHash?:unknown;jobRevision?:number;scale?:number};
+  if(!Number.isSafeInteger(receipt.jobRevision)||receipt.jobRevision!>=revision)return;
+  const refs=Array.isArray(savedCalibration)?savedCalibration:[];
+  const seed=refs.find(ref=>ref?.id===importedScaleId);
+  if(refs.some(ref=>ref?.id!==importedScaleId))return; // A Takeoff calibration is already in use.
+  const savedScale=typeof seed?.scale==='number'?seed.scale*(seed.unit==='feet'?0.3048:1):NaN;
+  if(typeof receipt.scale==='number'&&receipt.scale>0&&Math.abs(savedScale/receipt.scale-1)>1e-4)return; // User edited the imported reference.
+  const selection=resolveSelectedPlanSelection(state);
+  if(!selection||selection.sourceHash!==receipt.sourceHash||selection.page!==receipt.page||
+    typeof receipt.imageHash!=='string'||!/^[a-f0-9]{64}$/.test(receipt.imageHash)||
+    selection.imageHash&&selection.imageHash!==receipt.imageHash)return 'check';
+  const basis=selection.imageHash===receipt.imageHash?selection.coordinateBasis:undefined;
+  const width=receipt.width??basis?.renderWidth,height=receipt.height??basis?.renderHeight;
+  if(!Number.isFinite(savedScale)||savedScale<=0||
+    !width||!height||!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width*height>16000000)return 'check';
+  try{
+    const current=buildTakeoffCanvas(state,{hash:receipt.imageHash,sourceHash:selection.sourceHash,page:selection.page,width,height})?.calibration[0]?.scale;
+    if(!current)return 'check';
+    return Math.abs(current/savedScale-1)>1e-4?'changed':undefined;
+  }catch{return 'check';}
 }

@@ -11,7 +11,7 @@ const plan={id:importId,sourceName:'Bound fixture candidate',lines:[{source_inde
 function reset(extra={}){state={link:null,quote:null,session:null,lines:[],measurements:[],components:[],created:0,staged:0,selected:0,confirmed:0,rules:[],readbackVisible:true,checks:0,...extra};}
 const ok=data=>({data,error:null});
 function builder(table){let filters=[],many=false;const q={};for(const method of ['select','order','limit','gt'])q[method]=()=>q;q.eq=(k,v)=>{filters.push([k,v]);return q;};q.is=q.eq;q.match=conditions=>{for(const [key,value] of Object.entries(conditions))q.eq(key,value);return q;};q.in=(key,values)=>{many=[key,values];return q;};
- const matches=r=>r&&filters.every(([k,v])=>k.startsWith('entry_inputs->>')?String(r.entry_inputs[k.split('->>')[1]])===v:r[k]===v)&&(!many||many[1].includes(r[many[0]]));
+ const matches=r=>r&&filters.every(([k,v])=>k.startsWith('entry_inputs->>')?String(r.entry_inputs[k.split('->>')[1]])===v:k==='calc_audit->>intelligenceUnpriced'?String(r.calc_audit?.intelligenceUnpriced)===v:r[k]===v)&&(!many||many[1].includes(r[many[0]]));
  if(table==='quote_files'&&state.planFiles){
   q.insert=row=>{const file={...row,id:lineId};state.planFiles.push(file);q.single=async()=>ok(file);return q;};
   q.then=(resolve,reject)=>Promise.resolve(ok(state.planFiles.filter(matches))).then(resolve,reject);
@@ -444,6 +444,31 @@ test('only an exact committed receipt with a linked native product retires an un
  const view=(await reopen(source)).view;
  assert.deepEqual(view.rows.map(row=>row.status),['reviewed','current','current']);
  await assert.rejects(edit(source,view.rows[0],51),/Review this measurement/);
+});
+
+test('priced-only and legacy drift notices survive reopening without private rows or writes',async()=>{
+ reset();const source=sourceJob();await openNativeWorkspace(access,source,draftOptions());
+ state.measurements=[];
+ const {reviewedHandoffImportId}=require('../../app/lib/intelligence/roofing/reviewed-handoff.ts');
+ const key=reviewedHandoffImportId(company,quoteId),fp=preview.fingerprint;
+ const candidate=eligibleMeasurementRoof(source,heldProduct);
+ state.session={id:key,quote_id:quoteId,company_id:company,user_id:userId,source_name:'Intelligence candidate '+fp+' '+jobId+' 4 model'};
+ state.lines=[{import_id:key,company_id:company,user_id:userId,id:lineId,component_id:lineId,status:'imported',
+  source_excerpt:'Candidate '+hash+'; measurement '+candidate.inputFingerprint+'; covering; component '+hash+'; review '+fp}];
+ state.components=[{quote_id:quoteId,id:lineId,name:'Roof covering',measurement_import_line_id:lineId,final_quantity:89}];
+ const read=async()=>(await readDraftView(db,scope,userId,source,heldProduct,{readOnly:true,contextRevision:3})).view;
+ const before=structuredClone(state.components);
+ assert.equal((await read()).pricedImports,1);
+ assert.equal((await read()).staleImports,undefined);
+ state.lines[0].source_excerpt=state.lines[0].source_excerpt.replace(candidate.inputFingerprint,'b'.repeat(64));
+ assert.deepEqual((await read()).staleImports,['Roof covering']);
+ assert.deepEqual(state.components,before);
+ state.session.source_name='Legacy estimate';
+ assert.equal((await read()).olderImportsNeedReview,true);
+ assert.equal((await read()).editable,false);
+ state.session=null;state.components[0].calc_audit={intelligenceUnpriced:true,jobRevision:3,sourceHash:hash};
+ assert.equal((await read()).olderImportsNeedReview,true);
+ assert.equal(state.components[0].final_quantity,89);
 });
 
 test('an owner-confirmed image keeps its page and scale, provisional or mismatched calibration never transfers',()=>{

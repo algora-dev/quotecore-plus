@@ -51,8 +51,11 @@ export function requestedRequirements(scope:string):Set<string>{
  return new Set(roofScopeGroups.filter(group=>parsed.groups.includes(group[0])).flatMap(group=>[...group[2]]));
 }
 export function addedIntakeRequirements(scope:string):Set<string>{
- const added=parseScopeText(scope)?.groups.filter(group=>!defaultRoofScope.includes(group))??[];
- return new Set(roofScopeGroups.filter(([group])=>added.includes(group)).flatMap(([, , requirements])=>[...requirements]));
+ const groups=parseScopeText(scope)?.groups;
+ if(!groups)return new Set();
+ const labels=new Set(scope.split(/\r?\n/,1)[0].slice(prefix.length,-1).split('; '));
+ return new Set(roofScopeGroups.filter(([group,label])=>groups.includes(group)&&!defaultRoofScope.includes(group)&&labels.has(label))
+  .flatMap(([, , requirements])=>[...requirements]));
 }
 export const intakeName=(name:string)=>name.replace(/\.[^.]+$/,'').trim().slice(0,120)||'Roof estimate';
 
