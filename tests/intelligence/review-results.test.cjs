@@ -185,6 +185,22 @@ test('switching review detail keeps the native geometry, prices and saved choice
     await act(async () => select('.qc-owner-readiness [data-qc-variant=primary]').click());
     assert.equal(opened,true);
     assert.deepEqual(calls,[]);
+
+    opened=false;
+    const agent=state.estimatingAgent;
+    const unpriced={...state,estimatingAgent:{...agent,prepared:{...agent.prepared,estimate:null}}};
+    await act(async () => root.render(createElement(JobWorkbench,{state:unpriced,candidate,review:{...review,tasks:[]},workspaceSlug:'workspace',
+      revision:4,busy:false,live:false,command:async action=>calls.push(action),openWorkspace:()=>{opened=true;}})));
+    assert.equal(select('.qc-owner-readiness .qc-intel-pill').textContent,'Measurements ready · pricing pending');
+    assert.equal(select('.qc-review-filter [data-tone=danger]'),null);
+    assert.equal(select('.qc-review-filter [aria-expanded=true]'),null);
+    await act(async()=>select('.qc-owner-readiness [data-qc-variant=primary]').click());
+    assert.equal(opened,true);
+    await click('Results');
+    await click('Suggested checks (1)');
+    await click('Review products and prices');
+    assert.equal(select('.qc-intel-hub-tab[aria-current=page]')?.lastElementChild?.textContent,'Materials');
+    assert.deepEqual(calls,[]);
   } finally { await act(async () => root.unmount()); }
 });
 

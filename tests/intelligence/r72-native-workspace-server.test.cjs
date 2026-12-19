@@ -430,6 +430,52 @@ test('approval checks cannot lock unassigned data, and the same empty draft can 
  assert.equal(linked[source.id].importedLineCount,1);
 });
 
+test('confirming requested scope on a priced line imports into the existing draft without editing its measurements',async()=>{
+ reset();
+ const source=sourceJob();
+ const opened=await openNativeWorkspace(access,source,draftOptions());
+ const snapshot=structuredClone(state.measurements);
+ const saved=snapshot.find(row=>row.entry_inputs.evidence.requirement==='underlay');
+ assert.equal(saved.entry_inputs.evidence.scope,'unknown');
+
+ const {appendRequestedScopeBatch}=require('../../app/lib/intelligence/roofing/requirements.ts');
+ const {requestedRequirements}=require('../../app/lib/intelligence/roofing/intake-scope.ts');
+ const {digest}=require('../../app/lib/intelligence/policy/approval.ts');
+ const roof=eligibleMeasurementRoof(source,heldProduct);
+ source.state.roofScopeHistory=appendRequestedScopeBatch(roof,[],{approved:true,fingerprint:roof.inputFingerprint,requirements:['underlay']},
+  requestedRequirements(source.state.scope),userId,source.revision,source.state.estimatingAgent.reviewPreparedAt);
+ const {store,plan:expected}=await reopen(source);
+ const priced=new Set(['underlay']);
+ const expectedRow=expected.rows.find(row=>row.id===saved.id);
+ const evidence=expectedRow.entry_inputs.evidence;
+ assert.equal(evidence.scope,'applicable');
+ assert.notEqual(expectedRow.source_geometry_id,saved.source_geometry_id);
+ for(const change of [
+  {calibrationFingerprint:'b'.repeat(64)},
+  {sourceFingerprint:'c'.repeat(64)},
+  {groups:evidence.groups.map(group=>({...group,featureIds:['different-face']}))},
+  {scope:'excluded'},
+ ]){
+  const changed={...evidence,...change};
+  const changedRow={...expectedRow,source_geometry_id:digest(changed),entry_inputs:{...expectedRow.entry_inputs,evidence:changed}};
+  await assert.rejects(checkReviewedMeasurements(store,{...expected,rows:[changedRow]},priced),/changed in Job Space/);
+ }
+ await assert.rejects(checkReviewedMeasurements({read:async()=>[{...saved,entry_inputs:{...saved.entry_inputs,edited:true}}]},expected,priced),/changed in Job Space/);
+
+ source.state.roofCostReview={...job.state.roofCostReview,actor:userId,sourceHash:hash,source:'model',jobRevision:3,selections:[{requirement:'underlay'}]};
+ const cost={...preview,lines:[{requirement:'underlay'}]};
+ for(let attempt=0;attempt<2;attempt++){
+  const completed=await completeNativeQuotation(access,source,cost,{},[],draftOptions());
+  assert.equal(completed.quoteId,opened.quoteId);
+  assert.equal(completed.unassignedCount,2);
+ }
+ assert.equal(state.created,1);
+ assert.equal(state.staged,1);
+ assert.equal(state.selected,1);
+ assert.deepEqual(state.lines.map(line=>line.status),['imported']);
+ assert.deepEqual(state.measurements,snapshot);
+});
+
 test('only an exact committed receipt with a linked native product retires an unassigned quantity',async()=>{
  reset();const source=sourceJob();await openNativeWorkspace(access,source,draftOptions());
  const {reviewedHandoffImportId}=require('../../app/lib/intelligence/roofing/reviewed-handoff.ts');

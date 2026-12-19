@@ -41,9 +41,29 @@ test('unproven scope stays accessible while only explicit scope and technical bl
  assert.equal(blocksEstimateApproval({...included,status:'resolved'}),false);
 });
 test('stale packets and unfinished or provisional preparations cannot announce readiness',()=>{
- for(const change of [{packet:packet([],3)},{packet:null},{agentCurrent:false},{agentStage:'audit'},{hasCandidate:false},{hasPrice:false},{scaleReady:false},{provisional:true},{primaryActive:false}]){
+ for(const change of [{packet:packet([],3)},{packet:null},{agentCurrent:false},{agentStage:'audit'},{hasCandidate:false},{scaleReady:false},{provisional:true},{primaryActive:false}]){
   const result=buildJobReadiness({...ready(),...change});assert.equal(result.status,'needs-input',JSON.stringify(change));assert.equal(result.canPrepareEstimate,false);assert.ok(result.missingPreparation.length);
  }
+});
+test('pricing stays optional for a current editable draft while technical and stale-estimate holds remain actionable',()=>{
+ const input={...ready(),hasPrice:false};
+ const unpriced=buildJobReadiness(input);
+ assert.equal(unpriced.status,'review-suggested');
+ assert.equal(unpriced.canPrepareEstimate,false);
+ assert.equal(unpriced.pricingNotice,true);
+ assert.deepEqual(unpriced.missingPreparation,[]);
+ const product=task('component:fascia','held','blocker','component');
+ const estimate=buildJobReadiness({...input,packet:packet([product])});
+ assert.equal(estimate.canPrepareEstimate,false);
+ assert.equal(estimate.pricingNotice,false);
+ assert.deepEqual(estimate.required,[]);
+ assert.deepEqual(estimate.suggested,[product]);
+ const stale=task('estimate:stale','held','blocker','component');
+ const pitch=task('geometry:pitch','held','blocker','geometry');
+ const held=buildJobReadiness({...input,packet:packet([product,stale,pitch])});
+ assert.equal(held.status,'needs-input');
+ assert.deepEqual(held.required,[stale,pitch]);
+ assert.deepEqual(held.suggested,[product]);
 });
 test('running and paused work keep findings without changing their status',()=>{
  const held=task('geometry:pitch','held','blocker','geometry'),input={...ready(),packet:packet([held]),processing:'running' as const},before=JSON.stringify(input);

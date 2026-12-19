@@ -24,6 +24,7 @@ type Props = {
   refresh?: () => void;
   workspaceSlug?: string;
   openMeasurements?: () => void;
+  openPricing?: () => void;
 };
 
 type ReviewPanel = 'action' | 'suggested' | 'evidence';
@@ -41,6 +42,7 @@ export function JobReadiness({
   refresh,
   workspaceSlug,
   openMeasurements,
+  openPricing,
 }: Props) {
   const panelId = useId();
   const trigger = useRef<HTMLButtonElement | null>(null);
@@ -49,19 +51,20 @@ export function JobReadiness({
   const findingRows = useRef(new Map<string, HTMLLIElement>());
   const scopeChecks=r.scopeChecks??[];
   const secondary=[...scopeChecks,...r.suggested];
+  const suggestedCount = secondary.length + Number(r.pricingNotice);
   const preparation = r.status === 'preparing' ? [] : r.missingPreparation;
   const criticalCount = r.required.length + preparation.length;
   const criticalKey = actionRequest + ':' + r.required.map(task => task.id).join(',') + '|' + preparation.join('|');
   const [selection, setSelection] = useState<{key: string; panel: ReviewPanel | null}>();
   const requestedPanel = selection?.key === criticalKey ? selection.panel : criticalCount ? 'action' : null;
-  const panel = requestedPanel === 'action' && !criticalCount || requestedPanel === 'suggested' && !secondary.length ? null : requestedPanel;
+  const panel = requestedPanel === 'action' && !criticalCount || requestedPanel === 'suggested' && !suggestedCount ? null : requestedPanel;
   const [focusTask, setFocusTask] = useState<{id: string}>();
   useEffect(() => {
     if (focusTask) findingRows.current.get(focusTask.id)?.focus();
   }, [focusTask]);
   const tabs: {id: ReviewPanel; label: string; tone: string; count?: number}[] = [
     {id:'action', label:'Needs action', tone:criticalCount ? 'danger' : 'neutral', count:criticalCount},
-    {id:'suggested', label:'Suggested checks', tone:secondary.length ? 'warning' : 'neutral', count:secondary.length},
+    {id:'suggested', label:'Suggested checks', tone:'warning', count:suggestedCount},
     {id:'evidence', label:'Evidence & notes', tone:'neutral'},
   ];
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -229,7 +232,10 @@ export function JobReadiness({
       </div>
       <div className="qc-review-findings" id={panelId + '-suggested'} hidden={panel !== 'suggested'}>
         <div className="qc-owner-form">
-            {!secondary.length && <p>No suggested checks.</p>}
+            {r.pricingNotice && <div className="qc-owner-line">
+              <p>Review products and prices before preparing an estimate. You can open your draft now.</p>
+              {openPricing && <QcButton size="sm" disabled={busy} onClick={openPricing}>Review products and prices</QcButton>}
+            </div>}
             {r.suggested.length > 0 && <ul aria-label="Suggested checks" className="qc-owner-form">{r.suggested.map(row)}</ul>}
             {scopeChecks.length > 0 && <div className="qc-owner-form">
               <h3>Scope and measurement details</h3>

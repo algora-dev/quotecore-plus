@@ -231,7 +231,12 @@ export async function checkReviewedMeasurements(store:MeasurementStore,plan:Meas
   const inputs=row.entry_inputs;
   if(!priced.has(inputs.evidence.requirement))continue;
   const expected=plan.rows.find(r=>r.id===row.id);
-  ensure(expected&&expected.source_geometry_id===row.source_geometry_id&&!inputs.edited,
+  // Estimate approval confirms scope for priced rows. Allow that promotion only
+  // when the full measurement evidence is otherwise identical.
+  const sameEvidence=expected&&(expected.source_geometry_id===row.source_geometry_id
+   ||inputs.evidence.scope==='unknown'&&expected.entry_inputs.evidence.scope==='applicable'
+    &&expected.source_geometry_id===digest({...inputs.evidence,scope:'applicable'}));
+  ensure(sameEvidence&&!inputs.edited,
    'A measured amount changed in Job Space. Review the saved value and source before approving this estimate.');
  }
 }
