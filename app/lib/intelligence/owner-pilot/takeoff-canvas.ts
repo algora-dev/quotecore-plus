@@ -51,13 +51,23 @@ export function buildTakeoffCanvas(state:State,raster:Raster) {
     const pitch = face.pitch ?? suggestion[index]?.degrees;
     const pitchConfirmed = imageScan ? confirmed.has(face.id) : face.groups.some(id=>view.groups.some(g=>g.id===id&&g.datum==='evidenced'));
     marks.push({type:'area',points:face.ring.map(point),value:view.provisional?0:face.projected??0,
-      entry:{...entry(face.id,face.label),...(pitch!=null?{intelligence_pitch:pitch}:{}),intelligence_pitch_pending:!pitchConfirmed || pitch==null}});
+      entry:{...entry(face.id,face.label),intelligence_kind:'roof-face',intelligence_face:face.id,...(pitch!=null?{intelligence_pitch:pitch}:{}),intelligence_pitch_pending:!pitchConfirmed || pitch==null}});
   }
   for (const edge of view.edges) {
     if (imageScan && edge.id.startsWith('native-scan-edge-')) continue;
     if (original.kind==='pdf' && edge.projected===null) continue;
-    marks.push({type:'line',points:[point(edge.a),point(edge.b)],value:view.provisional?0:edge.projected??0,
-      entry:entry(edge.id,`${edge.label} · ${edge.kind.replace(/[-_]/g,' ')}`)});
+    const points=[point(edge.a),point(edge.b)];
+    const adjacent=edge.faces.map(id=>marks.find(mark=>mark.entry.intelligence_face===id)?.entry);
+    const pitches=adjacent.map(mark=>mark?.intelligence_pitch);
+    const commonPitch=pitches[0];
+    marks.push({type:'line',points,value:view.provisional?0:edge.projected??0,
+      entry:{...entry(edge.id,`${edge.label} · ${edge.kind.replace(/[-_]/g,' ')}`),
+        intelligence_kind:edge.kind.replaceAll('_','-'),intelligence_faces:edge.faces,intelligence_seed_points:points,
+        intelligence_seed_pitches:pitches.map(pitch=>pitch??null),
+        ...(edge.projected!==null?{intelligence_projection:edge.projected}:{}),
+        ...(edge.physical!==null?{intelligence_physical:edge.physical}:{}),
+        ...(commonPitch!=null&&pitches.every(pitch=>pitch===commonPitch)?{intelligence_pitch:commonPitch}:{}),
+        intelligence_pitch_pending:adjacent.some(mark=>!mark||mark.intelligence_pitch_pending)}});
   }
   if (!marks.length) return null;
   const perimeter=derivePerimeterFeatures(view);
@@ -65,7 +75,8 @@ export function buildTakeoffCanvas(state:State,raster:Raster) {
   const markers=rule?.enabled ? deriveDownpipeRuns(view,perimeter,rule,drawingOutletNotes(state,view).map(note=>note.excerpt))
     .flatMap(run=>run.marker&&!state.downpipeDrafts?.some(draft=>draft.binding===run.binding&&draft.count===0)?[run.marker]:[]) : [];
   for (const marker of [...perimeter.points,...markers]) {
-    marks.push({type:'point',points:[point(marker.point)],value:1,entry:entry(marker.id,marker.label)});
+    const source=entry(marker.id,marker.label);
+    marks.push({type:'point',points:[point(marker.point)],value:1,entry:{...source,intelligence_kind:marker.kind==='downpipe'?'downpipe-outlet':marker.kind}});
   }
 
   let span: {point1:Point;point2:Point;actualDistance:number}|undefined;

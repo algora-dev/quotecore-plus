@@ -1569,12 +1569,12 @@ export async function splitLinealEntries(quoteComponentId: string): Promise<{
  * through the individual component server actions (e.g. save_takeoff_atomic).
  * Gerald round-6 H-03 fix.
  */
-export async function recalcAllQuoteComponents(quoteId: string): Promise<void> {
+export async function recalcAllQuoteComponents(quoteId: string, intelligenceTakeoffOnly=false): Promise<void> {
   const supabase = await createSupabaseServerClient();
-  const { data: components, error: componentsError } = await supabase
-    .from('quote_components')
-    .select('id')
-    .eq('quote_id', quoteId);
+  const query=supabase.from('quote_components').select('id').eq('quote_id',quoteId);
+  const {data:components,error:componentsError}=await (intelligenceTakeoffOnly
+    ? query.filter('intelligence_takeoff_owned','eq',true).is('measurement_import_line_id',null)
+    : query);
   if (componentsError || !components) throw new Error('Cannot load quote components for recalculation');
   if (!components.length) return;
   await Promise.all(components.map((c) => recalcComponentFromEntries(c.id)));

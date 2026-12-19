@@ -127,6 +127,10 @@ export function JobWorkbench(props:JobWorkbenchProps){
  const legacyPricing=oldStock||!!prepared?.estimate?.lines.some(line=>
    (line.labourRate===0&&!a?.componentSelections?.some(c=>c.origin==='owner'&&c.requirement===line.requirement&&c.libraryId===line.componentId&&c.libraryRevision===line.componentRevision&&c.confirmedNoLabour))||
    (line.requirement==='covering'&&!!planProfile&&!sheetBinding));
+ const activeReviewTasks=packet?.tasks.filter(task=>task.status!=='resolved')??[];
+ const hasScaleCheck=activeReviewTasks.some(task=>task.kind==='calibration');
+ const hasPitchCheck=activeReviewTasks.some(task=>task.id==='geometry:pitch');
+ const hasCoverageCheck=activeReviewTasks.some(task=>task.id==='geometry:coverage');
  const hardBlockers=useMemo(()=>(packet?.tasks??[]).filter(blocksEstimateApproval),[packet]);
  const blocking=hardBlockers.length>0||!!packet?.tasks.some(t=>t.status==='held'&&t.priority==='blocker'),hasPrice=!!prepared?.estimate?.lines.length||!!preview?.lines.length||!!(props.reviewed&&s.roofCostReview?.selections.length);
  // Legacy complete review gate (kept strict when legacy confirmReview mode is used)
@@ -212,8 +216,8 @@ export function JobWorkbench(props:JobWorkbenchProps){
    onClick={()=>void command('agent-saved-roof-fallback',{consent:true},true)}>Scan saved roof with AI (1 request)</QcButton>}
  </section>;
  const linked=props.linkedWorkspace;
- const drawingTools=props.openTakeoff?<QcButton disabled={locked||!registered} onClick={()=>props.openTakeoff!(jobName.trim()||suggestedName)}>Trace roof in Digital Takeoff</QcButton>:
-  linked?.takeoffHref?<a href={linked.takeoffHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Trace roof in Digital Takeoff</a>:null;
+ const drawingTools=props.openTakeoff?<QcButton disabled={locked||!registered} onClick={()=>props.openTakeoff!(jobName.trim()||suggestedName)}>Edit in Digital Takeoff</QcButton>:
+  linked?.takeoffHref?<a href={linked.takeoffHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Edit in Digital Takeoff</a>:null;
  const footprintAction=footprintRequest&&<section className="qc-intel-spec-banner" aria-label="Check the saved PDF footprint">
   <span>Check page {footprintRequest.page} for the proposed roof outline, addition and scale bar. This uses the saved PDF and makes no AI request.</span>
   <QcButton variant="primary" disabled={locked} onClick={async()=>{
@@ -252,7 +256,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
   {(candidate||current&&a?.stage==='review')&&<ReviewHeader controls={controls}/>}
   {activeHubTab==='overview'&&!focus&&footprint&&<PdfFootprintReview page={footprint} actions={<>
    <QcButton variant="primary" disabled={locked} onClick={()=>chooseStage('calibration')}>Inspect footprint and scale bar</QcButton>
-   {drawingTools}
+
   </>}/>}
   {legacyPricing&&<div className="qc-owner-warning" role="alert">Check the current covering and labour rates before using this saved estimate. <QcButton size="sm" disabled={locked} onClick={()=>void command('agent-reprice')}>Refresh prices</QcButton></div>}
   {/* Top KPI Summary Strip */}
@@ -271,7 +275,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
   {activeHubTab==='overview'&&!focus&&<>{footprintAction}{scaleAnalysis}
    {quickScale&&<ImageScaleEvidenceReview detailed={detailed} state={s} busy={locked} open={props.openPlan} command={command} compact canApply
      planAreaM2={null} onManual={()=>navigate('calibrate')}/>}
-   {image&&retainedScan?.geometry.faces.some(face=>face.pitch===null)&&candidate?.faces.some(face=>face.pitch===null)&&
+   {!hasPitchCheck&&image&&retainedScan?.geometry.faces.some(face=>face.pitch===null)&&candidate?.faces.some(face=>face.pitch===null)&&
     <section className="qc-intel-spec-banner" aria-label="Roof pitch review">
      <p>{retainedScan.drawingPitches?.length?'Pitch evidence is ready to check.':'Check the roof pitches to calculate sloped area.'}</p>
      <QcButton disabled={locked} onClick={()=>navigate('edit_geometry')}>Review pitches</QcButton>
@@ -282,17 +286,17 @@ export function JobWorkbench(props:JobWorkbenchProps){
    <p>Your PDF is saved. Retry the native measurement tools without uploading it again or using another AI request. Check the roof view and its scale before using any measurements.</p>
    <div className="qc-owner-actions"><QcButton variant="primary" disabled={locked} onClick={()=>void command('agent-retry-native',{},true)}>Retry saved PDF measurements</QcButton></div>
   </section>}
-  {coverageIssue&&<div className="qc-owner-warning" role="status"><strong>Partial roof trace</strong><p>{coverageIssue}</p>
+  {coverageIssue&&!hasCoverageCheck&&<div className="qc-owner-warning" role="status"><strong>Partial roof trace</strong><p>{coverageIssue}</p>
    <div className="qc-owner-actions">
     {activeHubTab!=='plan'&&<QcButton disabled={locked} onClick={()=>chooseStage('plan')}>Show the roof outline</QcButton>}
-    {(!footprint||activeHubTab!=='overview')&&drawingTools}
+
    </div>
   </div>}
-  {reviewDetectedScale&&!footprint&&activeHubTab!=='calibration'&&!(quickScale&&activeHubTab==='overview')&&<div className="qc-owner-actions">
+  {reviewDetectedScale&&!hasScaleCheck&&!footprint&&activeHubTab!=='calibration'&&!(quickScale&&activeHubTab==='overview')&&<div className="qc-owner-actions">
    <QcButton variant="primary" disabled={locked} onClick={()=>chooseStage('calibration')}>{imageReview?.canConfirmDetectedScale?'Review and use detected scale':'Inspect detected scale'}</QcButton>
   </div>}
   {savedRoofFallback}
-  <div ref={reviewChecksSection} tabIndex={-1}><JobReadiness readiness={readiness} actionRequest={actionRequest} packet={packet} workspaceSlug={props.workspaceSlug} refresh={props.refresh} openMeasurements={()=>chooseStage('plan')} openPricing={()=>chooseStage('materials')} expanded={detailed} busy={locked} openCalibration={()=>chooseStage('calibration')} onReview={reviewAction} onReviewBatch={props.onReviewBatch} saveForLater={registered?props.saveForLater:undefined} openWorkspace={registered&&props.openWorkspace?()=>props.openWorkspace!(jobName.trim()||suggestedName):undefined}/></div>
+  <div ref={reviewChecksSection} tabIndex={-1}><JobReadiness takeoffAction={drawingTools} readiness={readiness} actionRequest={actionRequest} packet={packet} workspaceSlug={props.workspaceSlug} refresh={props.refresh} openMeasurements={()=>chooseStage('plan')} openPricing={()=>chooseStage('materials')} expanded={detailed} busy={locked} openCalibration={()=>chooseStage('calibration')} onReview={reviewAction} onReviewBatch={props.onReviewBatch} saveForLater={registered?props.saveForLater:undefined} openWorkspace={registered&&props.openWorkspace?()=>props.openWorkspace!(jobName.trim()||suggestedName):undefined}/></div>
 
   {(error||props.actionError||props.busyMessage||props.nativeDestination)&&<div ref={feedbackSection} tabIndex={-1} className="qc-owner-action-feedback">{(error||props.actionError)&&<p role="alert" className="qc-owner-warning">{error||props.actionError}</p>}{props.busyMessage&&<p role="status" aria-live="polite" className="qc-owner-progress">{props.busyMessage}</p>}{props.nativeDestination&&<p role="status">Your Job Space is ready. <a href={props.nativeDestination.href} className="underline font-semibold">{props.nativeDestination.label} →</a></p>}</div>}
 
@@ -358,7 +362,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
   {footprint&&!focus&&(activeHubTab==='calibration'||activeHubTab==='plan')&&
    <PdfFootprintReview page={footprint} actions={<>
     {activeHubTab==='plan'&&imageOverlay&&<QcButton disabled={locked} onClick={()=>chooseStage('calibration')}>Compare footprint and scan</QcButton>}
-    {!coverageIssue&&drawingTools}
+
    </>}>
     {!imageOverlay&&<PdfFootprintDrawing detailed={detailed} page={footprint} preview={sharedPreview}/>}
    </PdfFootprintReview>}
@@ -383,9 +387,9 @@ export function JobWorkbench(props:JobWorkbenchProps){
   {/* Measurements and 3D share one selection and load only on demand */}
   {!focus&&footprintOnly&&activeHubTab==='model'&&<section className="qc-owner-card"><h3>Roof planes still needed</h3>
    <p>The proposed footprint shows the roof from above. Each face needs its own boundary, pitch and direction before a 3D roof can be shown.</p>
-   <div className="qc-owner-actions"><QcButton onClick={()=>chooseStage('plan')}>Inspect the footprint</QcButton>{drawingTools}</div>
+   <div className="qc-owner-actions"><QcButton onClick={()=>chooseStage('plan')}>Inspect the footprint</QcButton></div>
   </section>}
-  {!focus&&!footprintOnly&&(activeHubTab==='plan'||activeHubTab==='model')&&<div ref={reviewSection} tabIndex={-1}><UnifiedRoofReview state={s} busy={locked} detailed={detailed} adoptDrainage={()=>command('job-adopt-drainage-rule',{approved:true})} saveDownpipeDraft={draft=>command('job-save-downpipe-draft',{draft})} sourceIdentity={set?.activeId??hash??undefined} openSource={props.openSource} openPlan={props.openPlan} sharedPreview={sharedPreview} reviewMode={activeHubTab==='model'?'3d':'plan'} focusSelection={selection} onSelect={setSelection} focusRequest={focusRequest} takeoffHref={linked?.takeoffHref} onOpenTakeoff={props.openTakeoff?()=>props.openTakeoff!(jobName.trim()||suggestedName):undefined} onEdit={()=>navigate('edit_geometry')}/></div>}
+  {!focus&&!footprintOnly&&(activeHubTab==='plan'||activeHubTab==='model')&&<div ref={reviewSection} tabIndex={-1}><UnifiedRoofReview state={s} busy={locked} detailed={detailed} adoptDrainage={()=>command('job-adopt-drainage-rule',{approved:true})} saveDownpipeDraft={draft=>command('job-save-downpipe-draft',{draft})} sourceIdentity={set?.activeId??hash??undefined} openSource={props.openSource} openPlan={props.openPlan} sharedPreview={sharedPreview} reviewMode={activeHubTab==='model'?'3d':'plan'} focusSelection={selection} onSelect={setSelection} focusRequest={focusRequest} onEdit={()=>navigate('edit_geometry')}/></div>}
 
   {/* Tab 4: Materials Hub (Materials List | Cut List | Offcuts Map) */}
   {activeHubTab==='materials'&&!focus&&<div ref={estimateSection} tabIndex={-1} className="qc-owner-form">
@@ -494,8 +498,8 @@ export function JobWorkbench(props:JobWorkbenchProps){
        <div className="qc-owner-actions">
         {canApprove&&props.completeQuotation&&<QcButton variant="primary" disabled={locked||!props.handoffEnabled} onClick={approveEstimate}>{readyFingerprint?'Approve estimate':'Review estimate'}</QcButton>}
         {canRetry&&props.openWorkspace&&<QcButton disabled={locked} onClick={()=>props.openWorkspace!(jobName.trim()||suggestedName)}>Retry measurements</QcButton>}
-        <a href={linked.href} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">View saved Job Space →</a>
-        {props.openTakeoff?<QcButton variant="ghost" disabled={locked} onClick={()=>props.openTakeoff!(jobName.trim()||suggestedName)}>Digital Takeoff</QcButton>:linked.takeoffHref&&<a href={linked.takeoffHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Digital Takeoff</a>}
+        {!props.openWorkspace&&<a href={linked.href} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">View saved Job Space →</a>}
+
         <a href={linked.customerHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Customer quote</a>
        </div>
       </div>
@@ -525,13 +529,13 @@ export function JobWorkbench(props:JobWorkbenchProps){
      </div>
 
      {!primaryActive&&<p className="qc-owner-warning" style={{margin:0}}>Return to the measurement source before preparing its final review.</p>}
-     {!scaleReady&&<p className="qc-owner-warning" style={{margin:0}}>{restricted?'The printed scale is for comparison only. Use an independent real dimension for takeoff.':'Confirm drawing scale in Calibration before importing measured quantities.'}</p>}
+     {!scaleReady&&!hasScaleCheck&&<p className="qc-owner-warning" style={{margin:0}}>{restricted?'The printed scale is for comparison only. Use an independent real dimension for takeoff.':'Confirm drawing scale in Calibration before importing measured quantities.'}</p>}
      {hardBlockers.length>0&&<QcButton variant="secondary" disabled={locked} onClick={()=>{setActionRequest(value=>value+1);scroll(reviewChecksSection);}}>Review {hardBlockers.length} approval {hardBlockers.length===1?'check':'checks'}</QcButton>}
 
      <div className="qc-owner-actions" style={{justifyContent:'space-between'}}>
       <div className="qc-owner-actions">
        {props.completeQuotation?<>
-        {props.openWorkspace&&<QcButton variant="secondary" disabled={locked||!registered} onClick={()=>props.openWorkspace!(jobName.trim()||suggestedName)}>Open editable draft</QcButton>}
+
         {hasPrice&&<QcButton variant="primary" disabled={locked||!canCompletePriced||!props.handoffEnabled} onClick={approveEstimate}>
          {readyFingerprint?'Approve estimate':'Review estimate'}
         </QcButton>}

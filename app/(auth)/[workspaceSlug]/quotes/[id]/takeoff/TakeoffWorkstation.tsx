@@ -33,7 +33,7 @@ import { drawModeForMeasurementType, groupsFromEntries, polygonAreaCanvas, type 
 import type { RecomputeMeasurementRecord } from '@/app/lib/takeoff/calibrationRecompute';
 import { usePdfPagePicker } from '@/app/components/PdfPagePicker';
 import { PitchInput } from '@/app/components/PitchInput';
-import {hydratedComponentId,intelligenceMark,REVIEW_EDGE_GROUP,type IntelligenceMark} from '@/app/lib/takeoff/intelligenceCanvas';
+import {hydratedComponentId,intelligenceCountLabels,intelligenceLineQuantity,intelligenceMark,intelligenceMarkKind,INTELLIGENCE_CANVAS,REVIEW_EDGE_GROUP,type IntelligenceCountKind,type IntelligenceMark} from '@/app/lib/takeoff/intelligenceCanvas';
 import {IntelligenceMarkEditor} from './IntelligenceMarkEditor';
 import { reconstructCanvas } from '@/app/lib/takeoff/reconstructCanvas';
 import type { TakeoffHydrationData } from './actions';
@@ -788,6 +788,7 @@ export function TakeoffWorkstation({
   const [pendingLineMeasurement, setPendingLineMeasurement] = useState<{ points: { x: number; y: number }[], length: number } | null>(null);
   const [_showAreaMeasurementPrompt, _setShowAreaMeasurementPrompt] = useState(false);
   const [_pendingAreaMeasurement, _setPendingAreaMeasurement] = useState<{ points: { x: number; y: number }[], area: number } | null>(null);
+  const [countKind,setCountKind]=useState<IntelligenceCountKind|null>(null);
   const [showPointMeasurementPrompt, setShowPointMeasurementPrompt] = useState(false);
   const [pendingPointLocation, setPendingPointLocation] = useState<{ x: number; y: number } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -1596,7 +1597,7 @@ export function TakeoffWorkstation({
             componentId: null, type: 'area' as const, value: area.area,
             pitch: area.pitch, name: area.name, points: area.points,
             visible: area.visible, entryInputs:area.intelligence ?? null, pageId: currentPageDbId,
-            quoteRoofAreaId: area.quoteRoofAreaId ?? activeAreaId,
+            quoteRoofAreaId: area.intelligence ? area.quoteRoofAreaId : area.quoteRoofAreaId ?? activeAreaId,
           });
         });
 
@@ -1775,7 +1776,7 @@ export function TakeoffWorkstation({
             componentId: null, type: 'area' as const, value: area.area,
             pitch: area.pitch, name: area.name, points: area.points,
             visible: area.visible, entryInputs:area.intelligence ?? null, pageId: currentPid,
-            quoteRoofAreaId: area.quoteRoofAreaId ?? activeAreaId,
+            quoteRoofAreaId: area.intelligence ? area.quoteRoofAreaId : area.quoteRoofAreaId ?? activeAreaId,
           });
         });
 
@@ -3269,7 +3270,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
           // to active area. NEVER use area.id (that's a measurement id for
           // hydrated areas, not a quote_roof_areas.id - using it fails RPC
           // validation: "quote_roof_area_id does not belong to quote").
-          quoteRoofAreaId: area.quoteRoofAreaId ?? activeAreaId ?? activeSaveRoofAreaId,
+          quoteRoofAreaId: area.intelligence ? area.quoteRoofAreaId : area.quoteRoofAreaId ?? activeAreaId ?? activeSaveRoofAreaId,
         });
       });
       
@@ -3550,7 +3551,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
             componentId: null, type: 'area' as const, value: area.area,
             pitch: area.pitch, name: area.name, points: area.points,
             visible: area.visible, entryInputs:area.intelligence ?? null, pageId: pid,
-            quoteRoofAreaId: area.quoteRoofAreaId ?? cachedAreaId,
+            quoteRoofAreaId: area.intelligence ? area.quoteRoofAreaId : area.quoteRoofAreaId ?? cachedAreaId,
           });
         });
         const flushUnit = cachedState.calibrations?.[0]?.unit || calibrations[0]?.unit || 'feet';
@@ -7290,13 +7291,70 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
   // Behaves exactly as if the user had selected the target component and
   // drawn the line themselves: the pink dashed line turns solid in the
   // component's colour and the measurement becomes a normal entry under it.
+  const importedTakeoffPage=hydrationData?.pages.find(page=>page.id===pages[currentPageIndex]?.id&&page.intelligenceImported);
+  const currentMark=(mark:ComponentMeasurement)=>!mark.fromPageId||mark.fromPageId===pages[currentPageIndex]?.id;
+
+  const reclassifyIntelligenceMark=(groupId:string,mark:ComponentMeasurement,target:string)=>{
+    const source=intelligenceMark(mark.entryInputs);
+    if(!source||!target||target===groupId)return;
+    const component=components.find(item=>item.id===target&&item.is_system);
+    const key=component?resolveSemanticKey(component.name):null;
+    const kinds:Partial<Record<SemanticKey,string>>={ridges:'ridge',valleys:'valley',hips:'hip',broken_hips:'broken-hip',barges:'barge',spouting:'gutter'};
+    const kind=key?kinds[key]:target===REVIEW_EDGE_GROUP&&mark.type==='line'?'uncertain':undefined;
+    const moved={...mark,canvasObjects:[],entryInputs:kind&&kind!==intelligenceMarkKind(source,mark.type)
+      ? {...source,intelligence_kind:kind,intelligence_physical:undefined}:source};
+    pushHistorySnapshot();
+    setComponentMeasurements(groups=>{
+      const remaining=groups.map(group=>group.componentId===groupId?{...group,measurements:group.measurements.filter(item=>item.id!==mark.id)}:group)
+        .filter(group=>group.measurements.length);
+      const current=remaining.find(group=>group.componentId===target);
+      return current?remaining.map(group=>group===current?{...group,expanded:true,measurements:[...group.measurements,moved]}:group)
+        :[...remaining,{componentId:target,expanded:true,measurements:[moved]}];
+    });
+    setActiveComponentIds(ids=>ids.includes(target)?ids:[...ids,target]);
+    if(key)setComponentColors(colors=>colors.some(item=>item.componentId===target)?colors:[...colors,{componentId:target,color:getSemanticColour(key)}]);
+    setIsDirty(true);
+    setRedrawNonce(n=>n+1);
+  };
+
+  const takeoffLineLabel=(mark:ComponentMeasurement)=>{
+    const source=intelligenceMark(mark.entryInputs);
+    const unit=calibrations[0]?.unit??'ft';
+    if(!source||mark.type!=='line')return mark.value.toFixed(2)+' '+unit;
+    if(!calibrations.length)return 'Scale to check';
+    const pitches=(source.intelligence_faces??[]).flatMap(id=>{
+      const area=roofAreas.find(face=>face.intelligence?.intelligence_face===id);
+      return area&&!area.intelligence?.intelligence_pitch_pending?[area.pitch]:[];
+    });
+    const quantity=intelligenceLineQuantity(source,mark.value,mark.points,pitches);
+    return quantity.value.toFixed(2)+' '+unit+(quantity.planOnly?' plan':'');
+  };
+
+  const intelligenceControls=(groupId:string,mark:ComponentMeasurement)=>{
+    const source=intelligenceMark(mark.entryInputs);
+    if(!source||!currentMark(mark)||!mark.points||!['line','point'].includes(mark.type))return null;
+    const label=source.intelligence_label;
+    const compatible=components.filter(component=>component.id!==groupId&&(mark.type==='point'
+      ? !component.is_system&&POINT_LIKE_MT.has(String(component.measurement_type))
+      : ['line','lineal'].includes(String(component.measurement_type))&&(!component.is_system||resolveSemanticKey(component.name))));
+    return <div className="grid gap-1">
+      {sceneDimsRef.current.width>0&&<IntelligenceMarkEditor key={JSON.stringify(mark.points)} label={label} points={mark.points}
+        width={sceneDimsRef.current.width} height={sceneDimsRef.current.height} save={points=>handleEditIntelligenceMark(mark.id,points)}/>}
+      {(compatible.length>0||groupId!==REVIEW_EDGE_GROUP)&&<select aria-label={'Reclassify '+label} value="" onChange={event=>reclassifyIntelligenceMark(groupId,mark,event.target.value)}>
+        <option value="">Reclassify…</option>
+        {groupId!==REVIEW_EDGE_GROUP&&<option value={REVIEW_EDGE_GROUP}>{mark.type==='point'?'Counts & markers':'Uncertain'}</option>}
+        {compatible.map(component=><option key={component.id} value={component.id}>{component.name}</option>)}
+      </select>}
+    </div>;
+  };
+
   const handleEditIntelligenceMark = (id:string,points:{x:number;y:number}[]) => {
     pushHistorySnapshot();
     const scale=calibrations.length?effectiveScaleFromLegacyCalibrations(calibrations):0;
-    setComponentMeasurements(groups=>groups.map(group=>group.componentId!==REVIEW_EDGE_GROUP ? group : {
+    setComponentMeasurements(groups=>groups.map(group=>({
       ...group,measurements:group.measurements.map(mark=>mark.id!==id ? mark : {...mark,points,
         value:mark.type==='point'?1:scale&&points.length===2?Math.hypot(points[1].x-points[0].x,points[1].y-points[0].y)*scale:0}),
-    }));
+    })));
     setIsDirty(true);
     setRedrawNonce(n=>n+1);
   };
@@ -7906,7 +7964,44 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
   };
 
   const handleConfirmCalibration = () => {
-    pushHistorySnapshot();
+    if(importedTakeoffPage&&calibrations.length){
+      const previous=draftCalibrationRef.current?cancelDraftRecalibration(draftCalibrationRef.current):calibrations;
+      const workingUnit=calibrations[0].unit;
+      let result:ReturnType<typeof computeCalibrationRecompute>;
+      try{
+        const newCalibration=computeEffectiveCalibration(calibrations.map(ref=>({
+          id:ref.id,sceneP1:ref.point1,sceneP2:ref.point2,confirmedDistance:ref.actualDistance,
+          confirmedUnit:ref.unit==='feet'?'ft':'m',
+        })),workingUnit);
+        const oldScale=previous.length?effectiveScaleFromLegacyCalibrations(previous)*
+          (previous[0].unit===workingUnit?1:workingUnit==='meters'?.3048:1/.3048):null;
+        result=computeCalibrationRecompute({
+          measurements:componentMeasurements.flatMap(group=>group.measurements.filter(currentMark)),
+          roofAreas:roofAreas.filter(area=>!area.fromPageId||area.fromPageId===importedTakeoffPage.id),
+          newCalibration,oldScale,
+        });
+      }catch{
+        showAlert('Calibration not applied','Check the reference distance and endpoints.','error');
+        return;
+      }
+      if(!result.ok){
+        showAlert('Calibration not applied',result.errors[0]?.message??'Check the retained measurements.','error');
+        return;
+      }
+      pushHistorySnapshot();
+      const updates=new Map(result.measurementUpdates.map(update=>[update.id,update]));
+      const provenance=new Map(result.provenance.map(item=>[item.measurementId,item]));
+      const areas=new Map(result.roofAreaUpdates.map(area=>[area.id,area.area]));
+      setComponentMeasurements(groups=>groups.map(group=>({...group,measurements:group.measurements.map(mark=>{
+        const update=updates.get(mark.id);
+        if(!update)return mark;
+        return stampSourceProvenance({...mark,value:update.value,...(update.planValue!==undefined&&mark.entryInputs
+          ?{entryInputs:{...mark.entryInputs,plan_value:update.planValue}}:{})},provenance.get(mark.id));
+      })})));
+      setRoofAreas(old=>old.map(area=>areas.has(area.id)?{...area,area:areas.get(area.id)!}:area));
+      setRedrawNonce(n=>n+1);
+      setIsDirty(true);
+    }else pushHistorySnapshot();
     // 6.2: confirming promotes the draft to committed (calibrations in state
     // already hold the draft set) and invalidates any stale versioned metadata
     // envelope for this page - a fresh commit writes a new one.
@@ -7976,8 +8071,8 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
   };
 
   const handleSaveCalibration = (actualDistance: number, unit: 'feet' | 'meters', addAnother: boolean) => {
-    pushHistorySnapshot();
     if (calibrationPoints.length !== 2) return;
+    pushHistorySnapshot();
     
     const [point1, point2] = calibrationPoints;
     const dx = point2.x - point1.x;
@@ -8555,67 +8650,12 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
           {/* Batch 3: Area Switcher - left panel shows all areas for the quote.
               Click an area to switch the canvas + component list. */}
           <div>
-            {(() => {
-              const group=componentMeasurements.find(item=>item.componentId===REVIEW_EDGE_GROUP);
-              const pageId=pages[currentPageIndex]?.id;
-              const marks=group?.measurements.filter(mark=>intelligenceMark(mark.entryInputs)&&(!mark.fromPageId||mark.fromPageId===pageId))??[];
-              if(!marks.length)return null;
-              const lineComponents=components.filter(component=>!component.is_system&&['line','lineal'].includes(String(component.measurement_type??component.default_measurement_type??'')));
-              return <details className="mb-3">
-                <summary className="font-semibold">Unassigned plan marks ({marks.length})</summary>
-                <ul className="mt-2 space-y-3">{marks.map(mark=>{
-                  const label=intelligenceMark(mark.entryInputs)!.intelligence_label;
-                  return <li key={mark.id} className="text-xs">
-                    <strong>{label}</strong>
-                    {mark.type==='line'&&<span> · {calibrations.length?`${mark.value.toFixed(2)} ${calibrations[0].unit}`:'Scale to check'}</span>}
-                    {mark.points&&sceneDimsRef.current.width>0&&
-                      <IntelligenceMarkEditor key={JSON.stringify(mark.points)} label={label} points={mark.points}
-                        width={sceneDimsRef.current.width} height={sceneDimsRef.current.height} save={points=>handleEditIntelligenceMark(mark.id,points)}/>}
-                    <div className="flex flex-wrap gap-2">
-                      <QcHostedButton variant="ghost" size="sm" onClick={()=>handleToggleMeasurementVisibility(REVIEW_EDGE_GROUP,mark.id)}>{mark.visible?'Hide':'Show'}</QcHostedButton>
-                      <QcHostedButton variant="ghost" size="sm" onClick={()=>handleDeleteMeasurement(REVIEW_EDGE_GROUP,mark.id)}>Delete</QcHostedButton>
-                      {mark.type==='line'&&calibrations.length>0&&lineComponents.length>0&&
-                        <select aria-label={`Assign ${label} to a component`} value="" onChange={event=>{if(event.target.value)handleAssignUncertainToComponent(mark.id,event.target.value);}}>
-                          <option value="">Assign component</option>
-                          {lineComponents.map(component=><option key={component.id} value={component.id}>{component.name}</option>)}
-                        </select>}
-                    </div>
-                  </li>;
-                })}</ul>
-              </details>;
-            })()}
-            {roofAreas.some(area=>area.intelligence)&&<details open className="mb-3">
-              <summary className="font-semibold">Intelligence roof faces</summary>
-              <ul className="mt-2 space-y-2">{roofAreas.filter(area=>area.intelligence&&(!area.fromPageId||area.fromPageId===pages[currentPageIndex]?.id)).map(area=><li key={area.id} className="text-xs">
-                <span>{area.name} · {area.intelligence!.intelligence_pitch_pending
-                  ? area.intelligence!.intelligence_pitch!=null?`≈${area.intelligence!.intelligence_pitch}° pending`:'Pitch to check'
-                  : `${area.pitch}°`}</span>
-                <div className="flex flex-wrap gap-2">
-                  <QcHostedButton variant="ghost" size="sm" onClick={()=>{setLineMode(false);setPointMode(false);setAreaMode(false);setMultiLinealMode(false);setOutlineTool(null);setOutlineSelectedVertex(null);setOutlineEditingAreaId(area.id);}}>Edit {area.name} outline</QcHostedButton>
-                  <QcHostedButton variant="ghost" size="sm" onClick={()=>{
-                    pushHistorySnapshot();
-                    setRoofAreas(old=>old.filter(face=>face.id!==area.id));
-                    if(outlineEditingAreaId===area.id)setOutlineEditingAreaId(null);
-                    setRedrawNonce(n=>n+1);
-                    setIsDirty(true);
-                  }}>Delete {area.name}</QcHostedButton>
-                  <form className="flex items-center gap-2" onSubmit={event=>{
-                    event.preventDefault();
-                    const input=new FormData(event.currentTarget).get('pitch');
-                    if(typeof input!=='string'||input.trim()==='')return;
-                    const pitch=Number(input);
-                    if(!Number.isFinite(pitch)||pitch<0||pitch>75)return;
-                    setRoofAreas(old=>old.map(face=>face.id===area.id&&face.intelligence
-                      ? {...face,pitch,intelligence:{...face.intelligence,intelligence_pitch:pitch,intelligence_pitch_pending:false}}:face));
-                    setIsDirty(true);
-                  }}>
-                    <label>Pitch (°)<input name="pitch" type="number" min="0" max="75" step="any" required
-                      className="ml-1 w-16 border px-1" defaultValue={area.intelligence!.intelligence_pitch ?? ''}/></label>
-                    <button type="submit" className="underline">Apply pitch</button>
-                  </form>
-                </div>
-              </li>)}</ul>
-            </details>}
+            {importedTakeoffPage&&!importedTakeoffPage.intelligenceOrganized&&
+              <QcHostedButton size="sm" disabled={isDirty||isSaving} onClick={async()=>{
+                const result=await takeoffActions.organizeIntelligenceTakeoff(quote.id,importedTakeoffPage.id);
+                if(result.error)showAlert('Takeoff measurements',result.error,'error');
+                else window.location.reload();
+              }}>Organize detected marks</QcHostedButton>}
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-sm font-bold text-gray-900">{quoteIsGeneric ? 'Areas' : 'Roof Areas'}</h2>
                 <QcHostedButton variant="ghost"
@@ -9051,8 +9091,8 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
                                       <div className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider mb-1.5">Measurements{typeLabel ? ` (${typeLabel})` : ''}</div>
                                       <div className="space-y-1">
                                         {compData.measurements.map((m) => (
+                                          <div key={m.id} className="grid gap-1">
                                           <div
-                                            key={m.id}
                                             className="qc-takeoff-measurement-row flex items-center gap-1.5 text-xs text-gray-700"
                                             onMouseEnter={() => {
                                               const canvas = fabricRef.current;
@@ -9085,7 +9125,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
                                             }}
                                           >
                                             <span className="flex-1">
-                                              {(m.type === 'line' || m.type === 'multi_lineal') && `${m.value.toFixed(2)} ${calibrations[0]?.unit || 'ft'}`}
+                                              {(m.type === 'line' || m.type === 'multi_lineal') && takeoffLineLabel(m)}
                                               {m.type === 'multi_lineal_lxh' && `${m.value.toFixed(2)} ${calibrations[0]?.unit || 'ft'} ×-h`}
                                               {m.type === 'area' && (() => {
                                                 // Lineal display preference (owner spec 2026-10-12): lm derived
@@ -9126,6 +9166,8 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
                                               <QcIcon name="close" />
                                             </QcHostedButton>
                                           </div>
+                                          {intelligenceControls(id,m)}
+                                          </div>
                                         ))}
                                       </div>
                                     </div>
@@ -9139,6 +9181,66 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
                     </div>
                   )}
 
+                  {importedTakeoffPage&&(()=>{
+                    const marks=componentMeasurements.find(group=>group.componentId===REVIEW_EDGE_GROUP)?.measurements
+                      .filter(mark=>currentMark(mark)&&intelligenceMark(mark.entryInputs))??[];
+                    const renderMark=(mark:ComponentMeasurement)=><li key={mark.id} className="grid gap-1 text-xs">
+                      <strong>{intelligenceMark(mark.entryInputs)?.intelligence_label}{mark.type==='line'?' · '+takeoffLineLabel(mark):''}</strong>
+                      {intelligenceControls(REVIEW_EDGE_GROUP,mark)}
+                      <div className="flex gap-2">
+                        <QcHostedButton variant="ghost" size="sm" onClick={()=>handleToggleMeasurementVisibility(REVIEW_EDGE_GROUP,mark.id)}>{mark.visible?'Hide':'Show'}</QcHostedButton>
+                        <QcHostedButton variant="ghost" size="sm" onClick={()=>handleDeleteMeasurement(REVIEW_EDGE_GROUP,mark.id)}>Delete</QcHostedButton>
+                      </div>
+                    </li>;
+                    return <>
+                      <details className="my-3">
+                        <summary className="font-semibold">Counts &amp; markers ({marks.filter(mark=>mark.type==='point'&&mark.visible).length})</summary>
+                        <div className="flex flex-wrap gap-1 my-2">{(Object.keys(intelligenceCountLabels) as IntelligenceCountKind[]).map(kind=>
+                          <QcHostedButton key={kind} size="sm" variant="ghost" onClick={()=>{
+                            setCountKind(kind);setPointMode(true);setAreaMode(false);setLineMode(false);setMultiLinealMode(false);
+                          }}>Add {intelligenceCountLabels[kind].toLowerCase()}</QcHostedButton>)}</div>
+                        {countKind&&pointMode&&<p>Click the plan to place a marker.</p>}
+                        <ul className="space-y-2">{marks.filter(mark=>mark.type==='point').map(renderMark)}</ul>
+                      </details>
+                      {marks.some(mark=>mark.type==='line')&&<details className="my-3">
+                        <summary className="font-semibold">Uncertain lines ({marks.filter(mark=>mark.type==='line').length})</summary>
+                        <ul>{marks.filter(mark=>mark.type==='line').map(renderMark)}</ul>
+                      </details>}
+                    </>;
+                  })()}
+            {roofAreas.some(area=>area.intelligence)&&<details className="mb-3">
+              <summary className="font-semibold">Roof faces &amp; pitches</summary>
+              <ul className="mt-2 space-y-2">{roofAreas.filter(area=>area.intelligence&&(!area.fromPageId||area.fromPageId===pages[currentPageIndex]?.id)).map(area=><li key={area.id} className="text-xs">
+                <span>{area.name} · {area.intelligence!.intelligence_pitch_pending
+                  ? area.intelligence!.intelligence_pitch!=null?`≈${area.intelligence!.intelligence_pitch}° pending`:'Pitch to check'
+                  : `${area.pitch}°`}</span>
+                <div className="flex flex-wrap gap-2">
+                  <QcHostedButton variant="ghost" size="sm" onClick={()=>{setLineMode(false);setPointMode(false);setAreaMode(false);setMultiLinealMode(false);setOutlineTool(null);setOutlineSelectedVertex(null);setOutlineEditingAreaId(area.id);}}>Edit {area.name} outline</QcHostedButton>
+                  <QcHostedButton variant="ghost" size="sm" onClick={()=>{
+                    pushHistorySnapshot();
+                    setRoofAreas(old=>old.filter(face=>face.id!==area.id));
+                    if(outlineEditingAreaId===area.id)setOutlineEditingAreaId(null);
+                    setRedrawNonce(n=>n+1);
+                    setIsDirty(true);
+                  }}>Delete {area.name}</QcHostedButton>
+                  <form className="flex items-center gap-2" onSubmit={event=>{
+                    event.preventDefault();
+                    const input=new FormData(event.currentTarget).get('pitch');
+                    if(typeof input!=='string'||input.trim()==='')return;
+                    const pitch=Number(input);
+                    if(!Number.isFinite(pitch)||pitch<0||pitch>75)return;
+                    pushHistorySnapshot();
+                    setRoofAreas(old=>old.map(face=>face.id===area.id&&face.intelligence
+                      ? {...face,pitch,intelligence:{...face.intelligence,intelligence_pitch:pitch,intelligence_pitch_pending:false}}:face));
+                    setIsDirty(true);
+                  }}>
+                    <label>Pitch (°)<input name="pitch" type="number" min="0" max="75" step="any" required
+                      className="ml-1 w-16 border px-1" defaultValue={area.intelligence!.intelligence_pitch ?? ''}/></label>
+                    <button type="submit" className="underline">Apply pitch</button>
+                  </form>
+                </div>
+              </li>)}</ul>
+            </details>}
                   {/* Uncertain AI detections - pink, deletable, for manual review */}
                   {(() => {
                     // Uncertain AI detections now carry componentId === null and are
@@ -9337,7 +9439,7 @@ className="qc-takeoff-reset" title="Discard unsaved changes or clear this takeof
                         onClick={() => {
                           if (!quoteIsGeneric) { const h = roofAreas.length > 0 && roofAreas.some(a => a.pitch > 0); if (!h) { showAlert('Roof area required', 'Create a roof area with pitch first.', 'info'); return; } }
                           if (!selectedComponentId) { showAlert('Select a component first', 'Pick a component from the list.', 'info'); return; }
-                          setPointMode(!pointMode); cleanupBoxDrag(); setLineMode(false); setAreaMode(false); setMultiLinealMode(false); setMultiLinealPoints([]); setMultiLinealSegmentObjects([]);
+                          setCountKind(null);setPointMode(!pointMode); cleanupBoxDrag(); setLineMode(false); setAreaMode(false); setMultiLinealMode(false); setMultiLinealPoints([]); setMultiLinealSegmentObjects([]);
                         }}
                         disabled={calibrationMode || calibrations.length === 0 || (!quoteIsGeneric && (roofAreas.length === 0 || !roofAreas.some(a => a.pitch > 0)))}
                         data-copilot="takeoff-tool-point"
@@ -10277,14 +10379,16 @@ className="qc-takeoff-reset" title="Discard unsaved changes or clear this takeof
       )}
 
       {/* Point Measurement Prompt */}
-      {showPointMeasurementPrompt && pendingPointLocation && selectedComponentId && (
+      {showPointMeasurementPrompt && pendingPointLocation && (selectedComponentId||countKind) && (
         <PointMeasurementModal
-          componentName={displayComponents.find(c => c.id === selectedComponentId)?.name || 'Component'}
+          componentName={countKind?intelligenceCountLabels[countKind]:displayComponents.find(c => c.id === selectedComponentId)?.name || 'Component'}
           onConfirm={() => {
             pushHistorySnapshot();
             // Add point measurement
             const marker = fabricRef.current?.getObjects().slice(-1)[0]; // Last object added
-            const pointId = `point-${Date.now()}`;
+            const pointId=crypto.randomUUID();
+            const target=countKind?REVIEW_EDGE_GROUP:selectedComponentId;
+            if(!target)return;
             if (marker) (marker as any).measurementId = pointId;
             
             const newMeasurement: ComponentMeasurement = {
@@ -10295,13 +10399,14 @@ className="qc-takeoff-reset" title="Discard unsaved changes or clear this takeof
               visible: true,
               canvasObjects: marker ? [marker] : [],
               quoteRoofAreaId: activeAreaIdRef.current, // stamp ownership at draw time
-              fromPageId: currentPageIdRef.current, // stamp page at draw time (ref - stale-closure fix)
+              fromPageId: currentPageIdRef.current,
+              ...(countKind?{entryInputs:{origin:INTELLIGENCE_CANVAS,source_geometry_id:pointId.replaceAll('-','').repeat(2),intelligence_label:intelligenceCountLabels[countKind],intelligence_kind:countKind,intelligence_added:true}}:{})
             };
             
-            const compData = componentMeasurements.find(c => c.componentId === selectedComponentId);
+            const compData = componentMeasurements.find(c => c.componentId === target);
             if (compData) {
               setComponentMeasurements(componentMeasurements.map(c =>
-                c.componentId === selectedComponentId
+                c.componentId === target
                   ? { ...c, measurements: [...c.measurements, newMeasurement] }
                   : c
               ));
@@ -10309,13 +10414,14 @@ className="qc-takeoff-reset" title="Discard unsaved changes or clear this takeof
               setComponentMeasurements([
                 ...componentMeasurements,
                 { 
-                  componentId: selectedComponentId, 
+                  componentId: target,
                   measurements: [newMeasurement],
                   expanded: true 
                 }
               ]);
             }
             
+            setIsDirty(true);
             // Clear state (keep pointMode active for repeat)
             setShowPointMeasurementPrompt(false);
             setPendingPointLocation(null);

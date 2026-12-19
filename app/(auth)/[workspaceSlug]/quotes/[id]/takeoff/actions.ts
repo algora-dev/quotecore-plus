@@ -11,7 +11,7 @@ import { revalidatePath } from 'next/cache';
 import { applyPitchAndWaste, rafterPitchFactor } from '@/app/lib/pricing/engine';
 import { calculateQuantityBySpacing, calculateRequiredAreaUnits } from '@/app/lib/pricing/quantityCalculations';
 import { convertLinearToMetric, convertAreaFt2ToMetric } from '@/app/lib/measurements/conversions';
-import {intelligenceMark,REVIEW_EDGE_GROUP,type IntelligenceMark} from '@/app/lib/takeoff/intelligenceCanvas';
+import {intelligenceLineQuantity,intelligenceMark,REVIEW_EDGE_GROUP,type IntelligenceMark} from '@/app/lib/takeoff/intelligenceCanvas';
 import { isCornerValueBasis } from '@/app/lib/takeoff/cornerCount';
 import {isReservedPilotQuote,PILOT_TAKEOFF_HOLD} from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
 import { recalcAllQuoteComponents } from '../../actions';
@@ -49,6 +49,16 @@ interface TakeoffMeasurement {
     corner_count?: number;
     shared_from?: string;
   } | null;
+}
+
+export async function organizeIntelligenceTakeoff(quoteId:string,pageId:string){
+  const {requestIntelligenceNativeAccess}=await import('@/app/lib/intelligence/owner-pilot/native-access.server');
+  const {client,access}=await requestIntelligenceNativeAccess('p1');
+  if(access.permissions.draft_quotes!=='edit')return {error:'Takeoff edit access is required.'};
+  const {error}=await (client as unknown as SupabaseClient).rpc('qc_organize_intelligence_takeoff',{
+    p_quote:quoteId,p_page:pageId,p_explicit:true,
+  });
+  return {error:error?'Could not organize these measurements. Reload the saved Takeoff and try again.':null};
 }
 
 export async function saveTakeoffMeasurements(
@@ -148,7 +158,7 @@ export async function saveTakeoffMeasurements(
 
   // 1. Roof areas (informational area measurements with no componentId).
   const roofAreaMeasurements = measurements.filter(m => !m.componentId && m.type === 'area');
-  const roofAreasPayload = roofAreaMeasurements.map((m, i) => {
+  const roofAreasPayload = roofAreaMeasurements.filter(m=>!imported||!intelligenceMark(m.entryInputs)||m.quoteRoofAreaId).map((m, i) => {
     const pitchDegrees = m.pitch || 0;
     const pitchFactor = pitchDegrees > 0 ? rafterPitchFactor(pitchDegrees) : 1;
     const valueSqm = toMetricArea(m.value);
@@ -163,7 +173,11 @@ export async function saveTakeoffMeasurements(
       calc_pitch_degrees: pitchDegrees,
     };
   });
-  const firstRoofAreaPitch = roofAreaMeasurements[0]?.pitch || 0;
+  const firstRoofAreaPitch = imported ? 0 : roofAreaMeasurements[0]?.pitch || 0;
+  const sourceFacePitches=new Map(roofAreaMeasurements.flatMap(m=>{
+    const mark=intelligenceMark(m.entryInputs);
+    return mark?.intelligence_face&&!mark.intelligence_pitch_pending?[[mark.intelligence_face,m.pitch??0] as const]:[];
+  }));
 
   // Per-area pitch fix (2026-07-08): components must be pitched at the pitch
   // of the roof area they belong to - NOT the first area measured on the page.
@@ -283,6 +297,7 @@ export async function saveTakeoffMeasurements(
         const componentMeasurements = allMeasurementsForComponents.filter(
           m => m.componentId === componentId && (m.quoteRoofAreaId ?? null) === groupAreaId
         );
+        if(imported&&libComp.is_system)return null;
         const pitchType = libComp.default_pitch_type || 'none';
         // Per-area pitch fix (2026-07-08): pitch this group at ITS area's pitch.
         const groupPitch = groupAreaId
@@ -418,17 +433,20 @@ export async function saveTakeoffMeasurements(
             entryInputs = { ...(entryInputs ?? {}), shared_from: m.entryInputs.shared_from };
           }
 
+          const sourceMark=intelligenceMark(ei);
+          const intelligenceLine=sourceMark&&m.type==='line' ? intelligenceLineQuantity(sourceMark,metricValue,m.points,
+            (sourceMark.intelligence_faces??[]).flatMap(id=>sourceFacePitches.has(id)?[sourceFacePitches.get(id)!]:[])) : null;
           const result = applyPitchAndWaste(
-            metricValue,
+            intelligenceLine?.value ?? metricValue,
             true,
-            (pitchPreApplied || basisPlanOnly || basisOffcuts ? 'none' : pitchType) as any,
-            (pitchPreApplied || basisPlanOnly || basisOffcuts) ? 0 : groupPitch,
+            (intelligenceLine || pitchPreApplied || basisPlanOnly || basisOffcuts ? 'none' : pitchType) as any,
+            (intelligenceLine || pitchPreApplied || basisPlanOnly || basisOffcuts) ? 0 : groupPitch,
             (basisOffcuts ? 'none' : effectiveWasteType) as any,
             wastePercent,
             basisOffcuts ? 0 : effectiveWasteFixed
           );
           return {
-            raw_value: metricValue,
+            raw_value: intelligenceLine?.value ?? metricValue,
             value_after_waste: String(libComp.measurement_type) === 'quantity_by_spacing' && spacingM > 0
               ? calculateQuantityBySpacing({ linealMetres: metricValue, spacingMetres: spacingM, allowancePercent: spacingAllowance, roundUp: spacingRoundUp })
               : result.afterWaste,
@@ -569,7 +587,7 @@ export async function saveTakeoffMeasurements(
     const sepIdx = groupKey.indexOf('::');
     const groupComponentId = groupKey.slice(0, sepIdx);
     const groupAreaId = groupKey.slice(sepIdx + 2);
-    if (!groupAreaId) continue;
+    if (imported || !groupAreaId) continue;
     const { error: adoptError } = await supabase
       .from('quote_components')
       .update({ quote_roof_area_id: groupAreaId })
@@ -667,6 +685,7 @@ export async function saveTakeoffMeasurements(
       let update = supabase.from('quote_components').update(snapshot as never)
         .eq('quote_id', quoteId).eq('component_library_id', libId);
       update = areaId ? update.eq('quote_roof_area_id', areaId) : update.is('quote_roof_area_id', null);
+      if(imported) update=update.filter('intelligence_takeoff_owned','eq',true).is('measurement_import_line_id',null);
       const { error: snapshotError } = await update;
       if (snapshotError) console.warn('[SaveTakeoff] component snapshot skipped for', libId, snapshotError.message);
     }
@@ -728,7 +747,7 @@ export async function saveTakeoffMeasurements(
   // (no pack rounding). Recalculate all components through computeMaterialCostByStrategy
   // so pack pricing (per_pack_area, per_pack_coverage, etc.) is applied before the
   // quote builder loads the stored totals.
-  await recalcAllQuoteComponents(quoteId);
+  await recalcAllQuoteComponents(quoteId, imported);
 
   // P1-1b: create quote_files records for every canvas save so all takeoff
   // images are visible in Files & Documents and users can delete old ones.
@@ -797,6 +816,7 @@ export interface TakeoffHydrationPage {
   /** AI Takeoff: stored scan result for "Reset AI Entries". */
   aiScanResult: unknown | null;
   intelligenceImported?: boolean;
+  intelligenceOrganized?: boolean;
   intelligenceScaleNotice?: 'changed' | 'check';
 }
 
@@ -924,6 +944,7 @@ export async function loadTakeoffHydrationData(
         imageRevision: p.image_revision ?? null,
         aiScanResult: p.ai_scan_result ?? null,
         intelligenceImported: importedPages.has(p.id),
+        intelligenceOrganized: importedPages.get(p.id)?.componentHandoff===1,
         intelligenceScaleNotice: scaleNotices?.get(p.id),
       };
     }),

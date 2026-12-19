@@ -1,3 +1,4 @@
+require('../../tools/billing-p2/ts-runtime.cjs');
 // Run against an embedded Postgres with QC_PGLITE_PATH set to @electric-sql/pglite.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
@@ -7,10 +8,7 @@ const root=path.resolve(__dirname,'../..');
 const postgres=process.env.QC_PGLITE_PATH;
 const read=file=>readFileSync(path.join(root,file),'utf8');
 
-test('Takeoff seed and native saves preserve existing work, edited marks and deletions',{skip:!postgres},async()=>{
- const {PGlite}=require(postgres);
- const db=new PGlite();
- try{
+async function install(db){
   await db.exec(`
    CREATE ROLE anon;
    CREATE ROLE authenticated;
@@ -40,6 +38,13 @@ test('Takeoff seed and native saves preserve existing work, edited marks and del
   `);
   await db.exec(read('supabase/migrations/20260708160000_rpc_v8_entry_inputs.sql'));
   await db.exec(read('supabase/migrations/20261216185000_intelligence_takeoff_canvas.sql'));
+}
+
+test('Takeoff seed and native saves preserve existing work, edited marks and deletions',{skip:!postgres},async()=>{
+ const {PGlite}=require(postgres);
+ const db=new PGlite();
+ try{
+  await install(db);
   const id=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
   const [company,owner,job,quote,file,other]=[1,2,3,4,5,6].map(id);
   const receipt={sourceHash:'a'.repeat(64),page:3,imageHash:'b'.repeat(64),jobRevision:7};
@@ -98,4 +103,131 @@ test('Takeoff seed and native saves preserve existing work, edited marks and del
  } finally {
   await db.close();
  }
+});
+
+test('revision 20 legacy handoff upgrades only existing geometry and reconciles edited Takeoff entries', {skip:!postgres}, async()=>{
+ const {PGlite}=require(postgres);
+ const db=new PGlite();
+ const uuid=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0');
+ const [company,owner,job,file,other]=[1,2,3,5,6].map(uuid);
+ const quote='9e1948b4-c28a-4b58-b185-f876e5d8b009';
+ const {buildTakeoffCanvas}=require('../../app/lib/intelligence/owner-pilot/takeoff-canvas.ts');
+ const {summarizeIntelligenceTakeoff}=require('../../app/lib/takeoff/intelligenceCanvas.ts');
+ const fixture=process.env.QC_RETAINED_ROOF_REPLAY;
+ const legacy=process.env.QC_LEGACY_TAKEOFF_REPLAY?JSON.parse(readFileSync(process.env.QC_LEGACY_TAKEOFF_REPLAY,'utf8')):null;
+ const receipt={sourceHash:'a'.repeat(64),page:3,imageHash:'b'.repeat(64),jobRevision:20};
+ const savedMarker=rows=>{const mark=rows.find(row=>row.canvas_points.length===1);mark.canvas_points=[{x:mark.canvas_points[0].x+1,y:mark.canvas_points[0].y}];return mark;};
+ const count=async(table)=>(await db.query('select count(*)::int n from '+table)).rows[0].n;
+ const one=async(sql,params)=>(await db.query(sql,params)).rows[0];
+ try{
+  await install(db);
+  await db.exec(`
+   CREATE FUNCTION public.is_measurement_type_allowed_for_trade(text,text) RETURNS boolean LANGUAGE sql AS $$ SELECT $1='roofing' AND $2='lineal' $$;
+   CREATE TYPE component_type AS ENUM ('main');
+   CREATE TYPE measurement_type AS ENUM ('lineal');
+   CREATE TYPE input_mode AS ENUM ('calculated');
+   CREATE TYPE waste_type AS ENUM ('none');
+   CREATE TYPE pitch_type AS ENUM ('none','rafter','valley_hip');
+   CREATE TABLE public.component_library(id uuid PRIMARY KEY,company_id uuid,name text,is_system boolean, measurement_type measurement_type);
+   CREATE FUNCTION public.ensure_ai_system_components(uuid) RETURNS void LANGUAGE plpgsql AS $$ BEGIN
+     IF $1 IS DISTINCT FROM (SELECT company_id FROM public.users WHERE id=auth.uid()) THEN RAISE EXCEPTION 'not authorized'; END IF;
+   END $$;
+   ALTER TABLE public.quote_components ADD COLUMN component_library_id uuid, ADD COLUMN name text, ADD COLUMN component_type component_type,
+    ADD COLUMN measurement_type measurement_type,ADD COLUMN input_mode input_mode,ADD COLUMN material_rate numeric,ADD COLUMN labour_rate numeric,
+    ADD COLUMN waste_type waste_type,ADD COLUMN waste_percent numeric,ADD COLUMN waste_fixed numeric,ADD COLUMN pitch_type pitch_type,
+    ADD COLUMN calc_pitch_degrees numeric,ADD COLUMN final_quantity numeric,ADD COLUMN material_cost numeric,ADD COLUMN labour_cost numeric;
+   ALTER TABLE public.quote_component_entries ALTER COLUMN id SET DEFAULT gen_random_uuid(), ADD COLUMN quote_component_id uuid,
+    ADD COLUMN raw_value numeric,ADD COLUMN value_after_waste numeric,ADD COLUMN sort_order int,ADD COLUMN page_id uuid,ADD COLUMN pitch_degrees numeric;
+  `);
+  await db.exec(read('supabase/migrations/20261219130000_intelligence_takeoff_components.sql'));
+  await db.query('insert into users values ($1,$2),($3,$2)',[owner,company,other]);
+  await db.query("select set_config('test.user_id',$1,false)",[owner]);
+  await db.query('insert into intelligence_owner_jobs values ($1,$2,$3,20)',[job,company,owner]);
+  await db.query("insert into quotes(id,company_id,created_by_user_id,status,trade) values($1,$2,$3,'draft','roofing')",[quote,company,owner]);
+  await db.query('insert into intelligence_native_workspaces values ($1,$2,$3,$4,20,$5)',[job,company,owner,quote,{planSelection:receipt}]);
+  const imagePath=company+'/'+quote+'/intelligence-plan-p3-'+receipt.sourceHash+'-'+receipt.imageHash+'.png';
+  await db.query("insert into quote_files values($1,$2,$3,'plan','image/png',$4)",[file,company,quote,imagePath]);
+  const defaults=['Barge','Spouting','Ridge','Valley','A priced product','Native valley product'];
+  for(const [i,name] of defaults.entries())await db.query("insert into component_library values($1,$2,$3,$4,'lineal')",[uuid(100+i),company,name,i<4]);
+  const points=[{x:1,y:2},{x:3,y:4}];
+  const make=(type,label,value,i)=>({type,entry:{origin:'intelligence-canvas-v1',source_geometry_id:i.toString(16).padStart(64,'0'),intelligence_label:label,
+   ...(type==='area'?{intelligence_pitch:28,intelligence_pitch_pending:false}:{})},points:type==='point'?points.slice(0,1):type==='area'?[...points,{x:3,y:2}]:points,value});
+  const marks=[...Array.from({length:6},(_,i)=>make('area','F'+(i+1),10,i+1)),
+   ...[['barge',6],['gutter',3],['ridge',3],['valley',4],['uncertain',1]].flatMap(([kind,n],k)=>Array.from({length:n},(_,i)=>make('line','E'+(i+1)+' · '+kind,4,10+k*6+i))),
+   ...Array.from({length:6},(_,i)=>make('point',(i<3?'External corner ':'Gable apex ')+(i%3+1),1,50+i))];
+  if(fixture){
+   const data=JSON.parse(readFileSync(fixture,'utf8')), plan=data.state.plan;
+   const projection=buildTakeoffCanvas(data.state,{hash:plan.hash,sourceHash:data.state.source.hash,page:plan.page,width:plan.width,height:plan.height});
+   assert.equal(projection.marks.filter(mark=>mark.type==='area').length,6);
+   assert.equal(projection.marks.filter(mark=>mark.type==='line').length,17);
+  }
+  const seedMarks=legacy?legacy.marks.map(mark=>({type:mark.measurement_type,entry:mark.entry_inputs,points:mark.canvas_points,value:mark.measurement_value})):marks;
+  const {result}=await one('select qc_seed_intelligence_takeoff($1) result',[{job_id:job,job_revision:20,user_id:owner,company_id:company,
+   quote_id:quote,file_id:file,receipt,calibration:legacy?.page.scale_calibration??[{scale:.02,unit:'meters'}],marks:seedMarks}]);
+  assert.equal(result,'imported');
+  const page=(await one('select id from takeoff_pages')).id;
+  const before=(await db.query('select id,canvas_points,measurement_value from quote_takeoff_measurements order by id')).rows;
+  const organize=explicit=>one('select qc_organize_intelligence_takeoff($1,$2,$3) result',[quote,page,explicit]);
+  await db.query("select set_config('test.user_id',$1,false)",[other]);
+  await assert.rejects(organize(true),/unavailable/);
+  await db.query("select set_config('test.user_id',$1,false)",[owner]);
+  await db.exec('BEGIN');
+  assert.equal((await organize(false)).result,'organized');
+  assert.equal((await organize(false)).result,'already-organized');
+  await db.exec('ROLLBACK');
+  await db.exec('update takeoff_sessions set version=2');
+  const moved=savedMarker(before);
+  await db.query('update quote_takeoff_measurements set canvas_points=$1 where id=$2',[moved.canvas_points,moved.id]);
+  assert.equal((await organize(false)).result,'organize-available');
+  assert.equal((await organize(true)).result,'organized');
+  assert.equal((await organize(true)).result,'already-organized');
+  assert.deepEqual((await db.query('select id,canvas_points,measurement_value from quote_takeoff_measurements order by id')).rows,before);
+  assert.equal(await count('quote_roof_areas'),1);
+  assert.equal((await one('select count(*)::int n from quote_takeoff_measurements where component_library_id is not null')).n,16);
+  const {intelligence_import:imported}=await one('select intelligence_import from takeoff_pages');
+  const area=imported.roofAreaId;
+  const protectedRow=uuid(200),manualRow=uuid(201);
+  await db.query("insert into quote_components(id,quote_id,quote_roof_area_id,component_library_id,name,final_quantity,material_cost,measurement_import_line_id) values($1,$2,$3,$4,'Protected',99,123,$5)",[protectedRow,quote,area,uuid(104),uuid(250)]);
+  await db.query("insert into quote_components(id,quote_id,quote_roof_area_id,component_library_id,name,final_quantity,material_cost) values($1,$2,$3,$4,'Manual',7,40)",[manualRow,quote,area,uuid(142)]);
+  const all=await db.query('select * from quote_takeoff_measurements');
+  let saved=all.rows.map(({measurement_type,measurement_unit,measurement_value,canvas_points,is_visible,component_library_id,entry_inputs})=>({company_id:company,
+   page_id:page,quote_roof_area_id:area,measurement_type,measurement_unit,measurement_value,canvas_points,is_visible,component_library_id,entry_inputs}));
+  const valley=saved.find(row=>row.entry_inputs.intelligence_label.endsWith(' · valley'));
+  valley.canvas_points=[{x:1,y:2},{x:4,y:4}]; valley.measurement_value=5; valley.component_library_id=uuid(105);
+  const unknown=saved.find(row=>row.entry_inputs.intelligence_label.endsWith(' · uncertain'));
+  unknown.component_library_id=uuid(102);unknown.entry_inputs.intelligence_kind='ridge';
+  saved=saved.filter(row=>!row.entry_inputs.intelligence_label.endsWith(' · gutter')&&row.entry_inputs.intelligence_label!=='External corner 1');
+  saved.push({...saved.find(row=>row.entry_inputs.intelligence_label==='Gable apex 1'),entry_inputs:{...make('point','Gable apex 4',1,80).entry,intelligence_added:true}});
+  const grouped=(library,value)=>({component_library_id:library,quote_roof_area_id:area,name:'Component',measurement_type:'lineal',material_rate:2,
+   final_quantity:value,material_cost:2*value,entries:[{raw_value:value,value_after_waste:value,sort_order:0}]});
+  const calibration={page_id:page,scale_calibration:[{scale:.04,unit:'meters'}]};
+  const roof_areas=[{quote_roof_area_id:area,label:'Roof plan',calc_pitch_degrees:31,computed_sqm:66}];
+  async function save(components,version){
+   await db.query('select qc_save_intelligence_takeoff($1,$2)',[quote,{current_page_id:page,session_version:version,measurements:saved,components,roof_areas,calibration}]);
+  }
+  await save([grouped(uuid(105),5),grouped(uuid(104),33)],3);
+  assert.equal(await count('quote_components'),3);
+  assert.equal((await one('select final_quantity::int qty from quote_components where id=$1',[protectedRow])).qty,99);
+  await save([grouped(uuid(105),5)],4);
+  assert.equal(await count('quote_components'),3);
+  saved=saved.filter(mark=>mark!==valley);
+  await save([],5);
+  assert.equal(await count('quote_components'),2);
+  assert.equal(await count('quote_component_entries'),0);
+  assert.equal((await one('select final_quantity::int qty from quote_components where id=$1',[manualRow])).qty,7);
+  assert.equal((await one('select calc_pitch_degrees::int pitch from quote_roof_areas')).pitch,31);
+  const after=await one('select scale_calibration,intelligence_import from takeoff_pages');
+  assert.deepEqual(after.scale_calibration,calibration.scale_calibration);
+  assert.equal(after.intelligence_import.sourceEdited,true);
+  const projected=summarizeIntelligenceTakeoff((await db.query('select * from quote_takeoff_measurements')).rows,[after.intelligence_import]);
+  const totals=Object.fromEntries(projected.quantities.map(item=>[item.label,item.value]));
+  assert.equal(totals['External corners'],2);
+  assert.equal(totals['Gable apexes'],4);
+  const expectedRidge=saved.filter(row=>row.component_library_id===uuid(102)).reduce((sum,row)=>sum+Number(row.measurement_value),0);
+  assert.equal(totals.Ridges,expectedRidge);
+  assert.equal(totals.Spouting,undefined);
+  assert.ok(projected.requirements.has('gutter'),'deleted marks must not reappear as a separate attachment');
+  assert.equal((await organize(true)).result,'already-organized');
+  assert.equal((await one('select final_quantity::int qty from quote_components where id=$1',[protectedRow])).qty,99);
+ }finally{await db.close();}
 });

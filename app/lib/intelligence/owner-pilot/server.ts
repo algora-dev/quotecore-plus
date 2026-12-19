@@ -25,6 +25,7 @@ import {derivePerimeterFeatures} from '../structured-geometry/roof-perimeter-fea
 import {deriveDownpipeRuns,drawingOutletNotes,saveDownpipeDraft} from '../structured-geometry/downpipe-review';
 import {carryReviewAcrossDrainageEdit} from './drainage-review-revision';
 import {defaultDrainageRule,parseDrainageRule} from './drainage-rule';
+import {readIntelligenceTakeoff} from './takeoff-measurements.server';
 import {buildTakeoffCanvas,takeoffScaleNotice,type TakeoffScaleNotice} from './takeoff-canvas';
 import {prepareSavedRoofReview} from './saved-roof-review';
 import {blocksEstimateApproval} from './job-readiness';
@@ -39,7 +40,7 @@ import {requestIntelligenceNativeAccess,freshIntelligenceNativeAccess} from './n
 import {openNativeWorkspace,completeNativeQuotation,syncWorkspaceDraftMeasurements,nativeWorkspaceRuleSnapshot,readLinkedWorkspaces,retryNativeWorkspaceDrawings,mintNativeWorkspacePlanImageUpload,commitNativeWorkspacePlanImageUpload,type WorkspacePlanFiles} from './native-workspace.server';
 import {deleteIntelligenceJobSafely,findRetainedPageImageAsset,resolveSelectedPlanSelection} from './native-workspace-helpers';
 import {attachDraftMeasurement} from './attach-measurement.server';
-import {editDraftMeasurement,readDraftView} from './unassigned-measurements.server';
+import {editDraftMeasurement,measurementStore,readDraftView} from './unassigned-measurements.server';
 import {parseQuoteCompletionIntent,isCurrentReviewedCompletion,validateCompletionRevision} from './quote-completion-intent';
 import {QUOTE_TEMPLATE_COLUMNS,bindQuoteTemplatePreference,type QuoteTemplate} from './quote-preferences';
 import {prepareAgentRoofReview,restoredAgentRoof,agentGeometryFingerprint} from '../roofing/agent-review';
@@ -587,17 +588,24 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    return {canEdit,contextRevision:Number(linked.data.context_revision)};
   };
   const {canEdit,contextRevision}=await check();
-  const packet=await reviewPacket(a,row);
+  const [packet,takeoff]=await Promise.all([reviewPacket(a,row),readIntelligenceTakeoff(a.db,scope.quoteId,a.company)]);
   let attachment:Awaited<ReturnType<typeof attachDraftMeasurement>>|undefined;
   if(!reading){
    current(row,body.revision);
    idle(row);
+   if(body.operation==='attach'||body.operation==='edit'||body.operation==='accept'){
+    const stored=(await measurementStore(a.db,scope).read()).find(item=>item.id===body.measurementId);
+    if(stored&&takeoff.requirements.has(stored.entry_inputs.evidence.requirement))throw Error('Edit this measurement in Digital Takeoff.');
+   }
    if(body.operation==='attach')attachment=await attachDraftMeasurement(a.db,scope,a.user,row,packet,body,async()=>{await check();},access.permissionRevision);
-   else if(body.operation==='sync')await syncWorkspaceDraftMeasurements(a.db,access,row,scope.quoteId,{packet,check:async()=>{await check();}});
+   else if(body.operation==='sync')await syncWorkspaceDraftMeasurements(a.db,access,row,scope.quoteId,{packet,check:async()=>{await check();}},takeoff.requirements);
    else await editDraftMeasurement(a.db,scope,a.user,row,packet,body,async()=>{await check();});
   }
-  const {view}=await readDraftView(a.db,scope,a.user,row,packet,{readOnly:reading,contextRevision});
-  return {measurements:{...view,editable:view.editable&&canEdit},...(attachment?{attachment}:{})};
+  const {view,stored}=await readDraftView(a.db,scope,a.user,row,packet,{readOnly:reading,contextRevision});
+  const replaced=new Set(stored.filter(item=>takeoff.requirements.has(item.entry_inputs.evidence.requirement)&&
+    !item.entry_inputs.edited&&item.entry_inputs.evidence.scope!=='excluded').map(item=>item.id));
+  return {measurements:{...view,rows:view.rows.filter(item=>item.status==='reviewed'||!replaced.has(item.id)),
+   takeoffQuantities:takeoff.quantities,takeoffSourceEdited:takeoff.sourceEdited,editable:view.editable&&canEdit},...(attachment?{attachment}:{})};
  }
  const completionRetry=action==='roof-cost-complete'&&isCurrentReviewedCompletion(row,a.user,{revision:body.revision,source:body.source,fingerprint:body.fingerprint,approved:body.approved});
  if(!completionRetry)current(row,body.revision);
@@ -681,6 +689,12 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    job_id:row.id,job_revision:row.revision,quote_id:quoteId,file_id:fileId}});
   if(seeded.error||!['imported','already-imported','existing-takeoff'].includes(seeded.data))
    throw Error('Intelligence marks could not be saved to Digital Takeoff. Your saved drawing is still available.');
+  if(seeded.data!=='existing-takeoff'){
+   const page=await a.db.from('takeoff_pages').select('id').eq('quote_id',quoteId).eq('image_storage_path',path).maybeSingle();
+   if(page.error||!page.data)throw Error('The saved Takeoff page could not be verified.');
+   const organized=await (client as unknown as SupabaseClient).rpc('qc_organize_intelligence_takeoff',{p_quote:quoteId,p_page:page.data.id,p_explicit:false});
+   if(organized.error)throw Error('Could not organize the saved measurements into Takeoff components.');
+  }
   return {takeoffImport:seeded.data as 'imported'|'already-imported'|'existing-takeoff'};
  }
  if(action==='native-workspace-retry-files'){
@@ -1423,6 +1437,12 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(action==='roof-cost-complete'){
     const intent=parseQuoteCompletionIntent(command),alreadyReviewed=validateCompletionRevision(row,a.user,intent);
     await checkHandoff();
+    const existing=await a.db.from('intelligence_native_workspaces').select('quote_id').match({job_id:row.id,company_id:a.company,user_id:a.user}).maybeSingle();
+    if(existing.error)throw Error('Could not verify the linked Takeoff.');
+    if(existing.data){
+     const takeoff=await readIntelligenceTakeoff(a.db,existing.data.quote_id,a.company);
+     if(takeoff.sourceEdited)throw Error('Digital Takeoff has newer measurements. Review those quantities in Quote Builder before pricing.');
+    }
     if(!alreadyReviewed)await executeCostReview(a.company,a.user,{action:'roof-cost-agent-confirm',revision:row.revision,fingerprint:intent.fingerprint,approved:true},ports);
     const saved=await get(a,row.id),preview=await reviewed(saved.revision,true);
     if(!isCurrentReviewedCompletion(saved,a.user,intent)||preview.fingerprint!==intent.fingerprint||preview.source!==intent.source)throw Error('Reviewed estimate changed. Review the current quantities and prices again.');

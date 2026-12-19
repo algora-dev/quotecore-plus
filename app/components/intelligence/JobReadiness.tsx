@@ -20,6 +20,7 @@ type Props = {
   onReview: (request: ReviewTaskActionRequest) => void;
   onReviewBatch?: (packetFingerprint: string, items: { taskId: string; actionId: string }[]) => void;
   openWorkspace?: () => void;
+  takeoffAction?: React.ReactNode;
   saveForLater?: () => void;
   refresh?: () => void;
   workspaceSlug?: string;
@@ -38,6 +39,7 @@ export function JobReadiness({
   onReviewBatch,
   openCalibration,
   openWorkspace,
+  takeoffAction,
   saveForLater,
   refresh,
   workspaceSlug,
@@ -205,6 +207,7 @@ export function JobReadiness({
         <div className="qc-owner-actions">
           {ask()}
           {saveForLater && <QcButton disabled={busy} onClick={saveForLater}>Save for later</QcButton>}
+          {takeoffAction}
           {openWorkspace && <QcButton variant="primary" disabled={busy} onClick={openWorkspace}>Open editable draft</QcButton>}
         </div>
       </div>

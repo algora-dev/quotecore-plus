@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useState,type ReactNode} from 'react';
+import {useParams} from 'next/navigation';
 import type {DraftView,DraftMeasurementView} from '@/app/lib/intelligence/owner-pilot/unassigned-measurements.server';
 import {compatibleMeasurementComponent,measurementComponentSnapshot} from '@/app/lib/intelligence/owner-pilot/measurement-component';
 import type {ComponentLibraryRow,QuoteComponentRow,QuoteComponentEntryRow} from '@/app/lib/types';
@@ -15,7 +16,8 @@ type Builder={
 };
 type Props=IntelligenceSource&{quoteId:string;builder?:Builder};
 type Attachment={component:QuoteComponentRow;entries:QuoteComponentEntryRow[]};
-type Result={measurements?:DraftView;attachment?:Attachment;url?:string;error?:string};
+type MeasurementView=DraftView&{takeoffQuantities?:{label:string;value:number;unit:string;planOnly:boolean}[];takeoffSourceEdited?:boolean};
+type Result={measurements?:MeasurementView;attachment?:Attachment;url?:string;error?:string};
 type Change={operation:'sync'}|{operation:'edit'|'accept';row:DraftMeasurementView}
  |{operation:'attach';row:DraftMeasurementView;product:ComponentLibraryRow;confirmed:boolean};
 const unit=(value:string)=>value==='m2'?'m²':value;
@@ -76,7 +78,8 @@ function AttachmentControls({row,builder,busy,onAttach}:{
 }
 
 export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,builder}:Props){
- const [view,setView]=useState<DraftView>();
+ const workspaceSlug=useParams<{workspaceSlug:string}>()?.workspaceSlug;
+ const [view,setView]=useState<MeasurementView>();
  const [message,setMessage]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const [drafts,setDrafts]=useState<Record<string,string>>({});
  const [reload,setReload]=useState(0);
@@ -159,8 +162,14 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
       :'These are private source records. Review and attach measurements in an editable Quote Builder draft.'}</p>
      {editable&&<QcButton disabled={busy} onClick={()=>void save({operation:'sync'})}>Sync measurements</QcButton>}
     </div>
+    {!!view?.takeoffQuantities?.length&&<div className="space-y-2">
+      <h4 className="font-semibold">Saved in Digital Takeoff</h4>
+      <ul>{view.takeoffQuantities.map(item=><li key={item.label}>{item.label} · {amount(item.value,item.unit)}{item.planOnly?' · includes plan references':''}</li>)}</ul>
+      {workspaceSlug&&<a href={'/'+workspaceSlug+'/quotes/'+quoteId+'/takeoff'} className="underline">Edit in Digital Takeoff</a>}
+    </div>}
+    {view?.takeoffSourceEdited&&<p role="status" className="text-amber-900">Takeoff measurements have changed. Compare them with any previously priced items before sending the quote.</p>}
     {!view&&!error&&<p role="status">Checking saved quantities…</p>}
-    {view&&!view.rows.length&&!view.pricedImports&&!view.olderImportsNeedReview&&<p>No measurements saved yet. Check the drawing and its scale in Intelligence.</p>}
+    {view&&!view.rows.length&&!view.takeoffQuantities?.length&&!view.pricedImports&&!view.olderImportsNeedReview&&<p>No measurements saved yet. Check the drawing and its scale in Intelligence.</p>}
     {message&&<p role="status" className="font-medium">{message}</p>}
     {[{title:'',rows:measurements},{title:'Reference only (excluded from quote)',rows:references}].map(({title,rows})=>rows.length>0&&
      <div key={title} className="space-y-3">

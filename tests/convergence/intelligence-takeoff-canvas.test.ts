@@ -3,7 +3,10 @@ import {test} from 'node:test';
 import {initialState,type State,type Scan} from '../../app/lib/intelligence/owner-pilot/core';
 import {buildTakeoffCanvas,takeoffScaleNotice} from '../../app/lib/intelligence/owner-pilot/takeoff-canvas';
 import {prepareImagePitchCorrection} from '../../app/lib/intelligence/owner-pilot/image-corrections';
-import {hydratedComponentId,REVIEW_EDGE_GROUP} from '../../app/lib/takeoff/intelligenceCanvas';
+import {hydratedComponentId,intelligenceLineQuantity,summarizeIntelligenceTakeoff,INTELLIGENCE_CANVAS,REVIEW_EDGE_GROUP,type IntelligenceMark} from '../../app/lib/takeoff/intelligenceCanvas';
+
+import {computeCalibrationRecompute} from '../../app/lib/takeoff/calibrationRecompute';
+import {computeEffectiveCalibration} from '../../app/lib/takeoff/calibration';
 
 const sourceHash='a'.repeat(64),hash='b'.repeat(64);
 const page={sourceHash,hash,page:3,width:3000,height:2100};
@@ -68,4 +71,31 @@ test('other pages and unbound images cannot receive marks, provisional scale sta
   assert.deepEqual(draft.calibration,[]);
   assert.equal(draft.marks[1].value,0);
   assert.equal(hydratedComponentId({componentId:null,type:'line',entryInputs:{origin:'intelligence-draft-v1'}}),null);
+});
+
+test('recalibration and confirmed slope update carried measurements without scaling point counts',()=>{
+ const vertices=[{x:0,y:0},{x:10,y:0}];
+ const edge:IntelligenceMark={origin:INTELLIGENCE_CANVAS,source_geometry_id:'c'.repeat(64),intelligence_label:'Valley',
+  intelligence_kind:'valley',intelligence_faces:['F1','F2'],intelligence_seed_pitches:[30,40],
+  intelligence_projection:10,intelligence_physical:Math.sqrt(125),intelligence_seed_points:vertices};
+ assert.equal(intelligenceLineQuantity(edge,10,vertices,[30,40]).planOnly,false);
+ assert.equal(intelligenceLineQuantity(edge,10,vertices,[28,40]).planOnly,true);
+ assert.equal(intelligenceLineQuantity(edge,10,vertices.slice().reverse(),[30,40]).planOnly,false);
+ const ref={id:'reference',sceneP1:vertices[0],sceneP2:vertices[1],confirmedDistance:20,confirmedUnit:'m' as const};
+ const result=computeCalibrationRecompute({oldScale:1,newCalibration:computeEffectiveCalibration([ref],'meters'),
+  measurements:[{id:'valley',type:'line',points:vertices,value:10},{id:'apex',type:'point',points:[vertices[0]],value:3}],
+  roofAreas:[{id:'F1',points:[...vertices,{x:10,y:10},{x:0,y:10}],area:100,pitch:30}]});
+ assert.equal(result.ok,true);
+ assert.deepEqual(result.measurementUpdates.map(({id,value})=>({id,value})),[{id:'valley',value:20}]);
+ assert.equal(result.roofAreaUpdates[0].area,400);
+ const faces=[30,40].map((pitch,i)=>({page_id:'page',measurement_type:'area',measurement_unit:'meters',
+  measurement_value:400,canvas_points:[],is_visible:true,entry_inputs:{...edge,intelligence_kind:'roof-face',
+   intelligence_face:'F'+(i+1),intelligence_pitch:pitch}}));
+ const rows=[...faces,{page_id:'page',measurement_type:'line',measurement_unit:'meters',measurement_value:20,
+  canvas_points:vertices,is_visible:true,entry_inputs:edge}];
+ const saved=summarizeIntelligenceTakeoff(rows,[{representedKinds:['gutter','gable-apex'],sourceEdited:true}]);
+ assert.equal(saved.quantities.find(q=>q.label==='Valley')?.value,Math.sqrt(500));
+ assert.equal(saved.quantities.find(q=>q.label==='Valley')?.planOnly,false);
+ assert.ok(saved.requirements.has('gutter'));
+ assert.equal(saved.sourceEdited,true);
 });
