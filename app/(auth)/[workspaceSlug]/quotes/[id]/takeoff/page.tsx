@@ -211,6 +211,7 @@ export default async function Page({
       components={components || []}
       collections={collections}
       hydrationData={hydrationData}
+      initialRoofAreaId={hydrationData?.pages.find(page=>page.imagePath===planFile.storage_path)?.intelligenceRoofAreaId}
       existingRoofAreas={existingRoofAreas}
       isOverStorage={isOverStorage}
       allRoofAreas={allRoofAreas}

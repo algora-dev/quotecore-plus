@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {initialState,type State,type Scan} from '../../app/lib/intelligence/owner-pilot/core';
 import {buildTakeoffCanvas,takeoffScaleNotice} from '../../app/lib/intelligence/owner-pilot/takeoff-canvas';
 import {prepareImagePitchCorrection} from '../../app/lib/intelligence/owner-pilot/image-corrections';
-import {hydratedComponentId,intelligenceLineQuantity,summarizeIntelligenceTakeoff,INTELLIGENCE_CANVAS,REVIEW_EDGE_GROUP,type IntelligenceMark} from '../../app/lib/takeoff/intelligenceCanvas';
+import {hydratedComponentId,intelligenceLineQuantity,summarizeIntelligenceTakeoff,nativeTakeoffEntryKey,INTELLIGENCE_CANVAS,REVIEW_EDGE_GROUP,type IntelligenceMark} from '../../app/lib/takeoff/intelligenceCanvas';
 
 import {computeCalibrationRecompute} from '../../app/lib/takeoff/calibrationRecompute';
 import {computeEffectiveCalibration} from '../../app/lib/takeoff/calibration';
@@ -97,5 +97,22 @@ test('recalibration and confirmed slope update carried measurements without scal
  assert.equal(saved.quantities.find(q=>q.label==='Valley')?.value,Math.sqrt(500));
  assert.equal(saved.quantities.find(q=>q.label==='Valley')?.planOnly,false);
  assert.ok(saved.requirements.has('gutter'));
+ assert.equal(saved.sourceEdited,true);
+});
+
+test('Quote Builder counts manual system lines and suppresses only marks with exact native entries',()=>{
+ const point=(kind:string,id:string)=>({origin:INTELLIGENCE_CANVAS,intelligence_label:kind,intelligence_kind:kind,source_geometry_id:id});
+ const row={page_id:'p1',component_library_id:'product',measurement_type:'line',measurement_unit:'meters',
+   measurement_value:8,canvas_points:[{x:0,y:0},{x:8,y:0}],is_visible:true,entry_inputs:point('valley','a')};
+ const covered={...row,entry_inputs:point('uncertain','b')};
+ const manual={...row,component_library_id:'system-valley',measurement_value:3,entry_inputs:null};
+ const wrongPage={...row,page_id:'p2',measurement_value:4};
+ const privateLine={...row,entry_inputs:point('valley','c'),measurement_value:2};
+ const saved=summarizeIntelligenceTakeoff([row,covered,manual,wrongPage,privateLine],[{sourceEdited:true}],{
+  systemNames:new Map([['system-valley','Valley']]),
+  nativeEntries:new Set([nativeTakeoffEntryKey('p1','product','a'),nativeTakeoffEntryKey('p1','product','b')]),
+ });
+ assert.deepEqual(saved.quantities,[{label:'Valley',value:9,unit:'m',planOnly:true}]);
+ assert.deepEqual([...saved.requirements],['valley']);
  assert.equal(saved.sourceEdited,true);
 });

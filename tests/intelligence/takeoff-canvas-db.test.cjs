@@ -3,10 +3,32 @@ require('../../tools/billing-p2/ts-runtime.cjs');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');
-const path=require('node:path');
+const path=require('node:path'), Module=require('node:module');
+const loadModule=Module._load;
+Module._load=function(name,...args){return name==='server-only'?{}:loadModule.call(this,name,...args);};
 const root=path.resolve(__dirname,'../..');
 const postgres=process.env.QC_PGLITE_PATH;
 const read=file=>readFileSync(path.join(root,file),'utf8');
+// Run the Quote Builder reader against the same database used for the save.
+const reader = db => ({from(table){
+  const constraints=[],params=[];
+  let columns='*',limit=1501;
+  const param=value=>{params.push(value);return '$'+params.length;};
+  const query={
+    select(value){columns=value;return query;},
+    eq(name,value){constraints.push(name+'='+param(value));return query;},
+    not(name,operator,value){assert.equal(operator,'is'); assert.equal(value,null); constraints.push(name+' IS NOT NULL');return query;},
+    in(name,values){constraints.push(name+' IN ('+values.map(param).join(',')+')');return query;},
+    limit(value){limit=value;return query;},
+    then(resolve,reject){
+      const where=constraints.length?' WHERE '+constraints.join(' AND '):'';
+      return db.query('SELECT '+columns+' FROM public.'+table+where+' LIMIT '+limit,params)
+        .then(value=>resolve({data:value.rows,error:null}),reject);
+    }
+  };
+  return query;
+}});
+
 
 async function install(db){
   await db.exec(`
@@ -19,7 +41,7 @@ async function install(db){
    CREATE TABLE public.users(id uuid PRIMARY KEY,company_id uuid);
    CREATE TABLE public.intelligence_owner_jobs(id uuid PRIMARY KEY,company_id uuid,user_id uuid,revision integer);
    CREATE TABLE public.intelligence_native_workspaces(job_id uuid PRIMARY KEY,company_id uuid,user_id uuid,quote_id uuid,context_revision integer,context jsonb);
-   CREATE TABLE public.quotes(id uuid PRIMARY KEY,company_id uuid,created_by_user_id uuid,status text,acceptance_token text,trade text,
+   CREATE TABLE public.quotes(id uuid PRIMARY KEY,company_id uuid,created_by_user_id uuid,status text,acceptance_token text,trade text,accepted_at timestamptz,declined_at timestamptz,withdrawn_at timestamptz,
      takeoff_canvas_path text,takeoff_lines_path text,takeoff_canvas_url text,takeoff_lines_url text);
    CREATE TABLE public.quote_files(id uuid PRIMARY KEY,company_id uuid,quote_id uuid,file_type text,mime_type text,storage_path text);
    CREATE TABLE public.takeoff_sessions(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),quote_id uuid UNIQUE,version integer DEFAULT 0);
@@ -112,7 +134,7 @@ test('revision 20 legacy handoff upgrades only existing geometry and reconciles 
  const [company,owner,job,file,other]=[1,2,3,5,6].map(uuid);
  const quote='9e1948b4-c28a-4b58-b185-f876e5d8b009';
  const {buildTakeoffCanvas}=require('../../app/lib/intelligence/owner-pilot/takeoff-canvas.ts');
- const {summarizeIntelligenceTakeoff}=require('../../app/lib/takeoff/intelligenceCanvas.ts');
+ const {readIntelligenceTakeoff}=require('../../app/lib/intelligence/owner-pilot/takeoff-measurements.server.ts');
  const fixture=process.env.QC_RETAINED_ROOF_REPLAY;
  const legacy=process.env.QC_LEGACY_TAKEOFF_REPLAY?JSON.parse(readFileSync(process.env.QC_LEGACY_TAKEOFF_REPLAY,'utf8')):null;
  const receipt={sourceHash:'a'.repeat(64),page:3,imageHash:'b'.repeat(64),jobRevision:20};
@@ -168,6 +190,13 @@ test('revision 20 legacy handoff upgrades only existing geometry and reconciles 
   const page=(await one('select id from takeoff_pages')).id;
   const before=(await db.query('select id,canvas_points,measurement_value from quote_takeoff_measurements order by id')).rows;
   const organize=explicit=>one('select qc_organize_intelligence_takeoff($1,$2,$3) result',[quote,page,explicit]);
+  const saveRaw=payload=>db.query('select qc_save_intelligence_takeoff($1,$2)',[quote,payload]);
+  for(const column of ['accepted_at','declined_at','withdrawn_at','acceptance_token']){
+   await db.exec('update quotes set '+column+(column==='acceptance_token'?"='shared'":'=now()'));
+   await assert.rejects(organize(true),/unavailable/);
+   await assert.rejects(saveRaw({current_page_id:page,session_version:1,measurements:[]}),/unavailable/);
+   await db.exec('update quotes set '+column+'=NULL');
+  }
   await db.query("select set_config('test.user_id',$1,false)",[other]);
   await assert.rejects(organize(true),/unavailable/);
   await db.query("select set_config('test.user_id',$1,false)",[owner]);
@@ -175,51 +204,78 @@ test('revision 20 legacy handoff upgrades only existing geometry and reconciles 
   assert.equal((await organize(false)).result,'organized');
   assert.equal((await organize(false)).result,'already-organized');
   await db.exec('ROLLBACK');
-  await db.exec('update takeoff_sessions set version=2');
+  await db.exec("update takeoff_sessions set version=2; insert into quote_roof_areas(quote_id,label,sort_order) select id,'Existing manual area',5 from quotes");
   const moved=savedMarker(before);
   await db.query('update quote_takeoff_measurements set canvas_points=$1 where id=$2',[moved.canvas_points,moved.id]);
   assert.equal((await organize(false)).result,'organize-available');
   assert.equal((await organize(true)).result,'organized');
   assert.equal((await organize(true)).result,'already-organized');
   assert.deepEqual((await db.query('select id,canvas_points,measurement_value from quote_takeoff_measurements order by id')).rows,before);
-  assert.equal(await count('quote_roof_areas'),1);
+  assert.equal(await count('quote_roof_areas'),2);
   assert.equal((await one('select count(*)::int n from quote_takeoff_measurements where component_library_id is not null')).n,16);
   const {intelligence_import:imported}=await one('select intelligence_import from takeoff_pages');
   const area=imported.roofAreaId;
+  assert.deepEqual(await one('select label,sort_order from quote_roof_areas where id=$1',[area]),{label:'Roof plan',sort_order:6});
+  assert.equal((await one('select count(*)::int n from quote_takeoff_measurements where quote_roof_area_id=$1',[area])).n,29);
   const protectedRow=uuid(200),manualRow=uuid(201);
-  await db.query("insert into quote_components(id,quote_id,quote_roof_area_id,component_library_id,name,final_quantity,material_cost,measurement_import_line_id) values($1,$2,$3,$4,'Protected',99,123,$5)",[protectedRow,quote,area,uuid(104),uuid(250)]);
+  await db.query("insert into quote_components(id,quote_id,quote_roof_area_id,component_library_id,name,final_quantity,material_cost,measurement_import_line_id) values($1,$2,$3,$4,'Protected',99,123,$5)",[protectedRow,quote,null,uuid(104),uuid(250)]);
   await db.query("insert into quote_components(id,quote_id,quote_roof_area_id,component_library_id,name,final_quantity,material_cost) values($1,$2,$3,$4,'Manual',7,40)",[manualRow,quote,area,uuid(142)]);
   const all=await db.query('select * from quote_takeoff_measurements');
   let saved=all.rows.map(({measurement_type,measurement_unit,measurement_value,canvas_points,is_visible,component_library_id,entry_inputs})=>({company_id:company,
    page_id:page,quote_roof_area_id:area,measurement_type,measurement_unit,measurement_value,canvas_points,is_visible,component_library_id,entry_inputs}));
+  const removedCorner=saved.find(row=>row.entry_inputs.intelligence_label==='External corner 1');
+  // Replay a partially organized page with an assigned orphan and a deleted unassigned orphan.
+  await db.query("update quote_takeoff_measurements set quote_roof_area_id=null where entry_inputs->>'source_geometry_id' in ($1,$2)",
+   [removedCorner.entry_inputs.source_geometry_id,saved.find(row=>row.component_library_id).entry_inputs.source_geometry_id]);
+  saved=saved.filter(row=>row!==removedCorner).map(row=>row.component_library_id?row:{...row,component_library_id:''});
+  await saveRaw({current_page_id:page,target_roof_area_id:area,session_version:3,measurements:saved,components:[],roof_areas:[],calibration:{page_id:''}});
+  assert.deepEqual((await db.query("select measurement_type,count(*)::int n from quote_takeoff_measurements group by 1 order by 1")).rows,
+   [{measurement_type:'area',n:6},{measurement_type:'line',n:17},{measurement_type:'point',n:5}]);
+  assert.equal((await one("select count(*)::int n from quote_takeoff_measurements where quote_roof_area_id is null")).n,0);
   const valley=saved.find(row=>row.entry_inputs.intelligence_label.endsWith(' · valley'));
   valley.canvas_points=[{x:1,y:2},{x:4,y:4}]; valley.measurement_value=5; valley.component_library_id=uuid(105);
   const unknown=saved.find(row=>row.entry_inputs.intelligence_label.endsWith(' · uncertain'));
-  unknown.component_library_id=uuid(102);unknown.entry_inputs.intelligence_kind='ridge';
+  unknown.component_library_id=uuid(105);
   saved=saved.filter(row=>!row.entry_inputs.intelligence_label.endsWith(' · gutter')&&row.entry_inputs.intelligence_label!=='External corner 1');
   saved.push({...saved.find(row=>row.entry_inputs.intelligence_label==='Gable apex 1'),entry_inputs:{...make('point','Gable apex 4',1,80).entry,intelligence_added:true}});
   const grouped=(library,value)=>({component_library_id:library,quote_roof_area_id:area,name:'Component',measurement_type:'lineal',material_rate:2,
-   final_quantity:value,material_cost:2*value,entries:[{raw_value:value,value_after_waste:value,sort_order:0}]});
+   final_quantity:value,material_cost:2*value,entries:saved.filter(row=>row.component_library_id===library).map((row,index)=>({raw_value:value,value_after_waste:value,sort_order:index,entry_inputs:{source_geometry_id:row.entry_inputs?.source_geometry_id}}))});
   const calibration={page_id:page,scale_calibration:[{scale:.04,unit:'meters'}]};
   const roof_areas=[{quote_roof_area_id:area,label:'Roof plan',calc_pitch_degrees:31,computed_sqm:66}];
   async function save(components,version){
    await db.query('select qc_save_intelligence_takeoff($1,$2)',[quote,{current_page_id:page,session_version:version,measurements:saved,components,roof_areas,calibration}]);
   }
-  await save([grouped(uuid(105),5),grouped(uuid(104),33)],3);
+  const protectedMark=saved.find(row=>row.entry_inputs.intelligence_label.endsWith(' · barge'));
+  protectedMark.component_library_id=uuid(104);
+  await save([grouped(uuid(105),5),grouped(uuid(104),33)],4);
+  const attached=await readIntelligenceTakeoff(reader(db),quote,company);
+  assert.ok(!attached.quantities.some(item=>item.label==='Uncertain lines'));
+  const unpricedValleys=saved.filter(row=>row.component_library_id===uuid(103)).reduce((sum,row)=>sum+Number(row.measurement_value),0);
+  assert.equal(attached.quantities.find(item=>item.label==='Valley').value,unpricedValleys);
+  assert.ok(attached.requirements.has('valley'));
+  assert.ok(attached.quantities.some(item=>item.label==='Barge'),'untouched priced product must not hide uncommitted Takeoff marks');
   assert.equal(await count('quote_components'),3);
   assert.equal((await one('select final_quantity::int qty from quote_components where id=$1',[protectedRow])).qty,99);
-  await save([grouped(uuid(105),5)],4);
+  // Isolate a newly drawn default line from all other source edits.
+  await db.exec("update takeoff_pages set intelligence_import=intelligence_import||'{\"sourceEdited\":false}'::jsonb");
+  saved=saved.map(row=>({...row,entry_inputs:row.entry_inputs?.intelligence_added?{...row.entry_inputs,intelligence_added:undefined}:row.entry_inputs}));
+  await db.exec("update quote_takeoff_measurements set entry_inputs=entry_inputs-'intelligence_added' where entry_inputs ? 'intelligence_added'");
+  saved.push({...valley,component_library_id:uuid(103),measurement_value:2,entry_inputs:null});
+  await save([grouped(uuid(105),5)],5);
+  const newLine=await readIntelligenceTakeoff(reader(db),quote,company);
+  assert.equal(newLine.quantities.find(item=>item.label==='Valley').value,unpricedValleys+2);
+  assert.equal(newLine.sourceEdited,true);
   assert.equal(await count('quote_components'),3);
-  saved=saved.filter(mark=>mark!==valley);
-  await save([],5);
+  saved=saved.filter(mark=>mark.component_library_id!==uuid(105));
+  await save([],6);
   assert.equal(await count('quote_components'),2);
   assert.equal(await count('quote_component_entries'),0);
   assert.equal((await one('select final_quantity::int qty from quote_components where id=$1',[manualRow])).qty,7);
-  assert.equal((await one('select calc_pitch_degrees::int pitch from quote_roof_areas')).pitch,31);
+  assert.equal((await one('select calc_pitch_degrees::int pitch from quote_roof_areas where id=$1',[area])).pitch,31);
   const after=await one('select scale_calibration,intelligence_import from takeoff_pages');
   assert.deepEqual(after.scale_calibration,calibration.scale_calibration);
   assert.equal(after.intelligence_import.sourceEdited,true);
-  const projected=summarizeIntelligenceTakeoff((await db.query('select * from quote_takeoff_measurements')).rows,[after.intelligence_import]);
+  const projected=await readIntelligenceTakeoff(reader(db),quote,company);
   const totals=Object.fromEntries(projected.quantities.map(item=>[item.label,item.value]));
   assert.equal(totals['External corners'],2);
   assert.equal(totals['Gable apexes'],4);

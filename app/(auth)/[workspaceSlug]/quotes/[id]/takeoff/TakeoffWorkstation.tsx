@@ -1343,7 +1343,7 @@ export function TakeoffWorkstation({
     if (disp) {
       if (disp.components.size > 0) {
         setComponentMeasurements(Array.from(disp.components.values()));
-        setActiveComponentIds(Array.from(disp.components.keys()));
+        setActiveComponentIds(Array.from(disp.components.keys()).filter(id=>id!==REVIEW_EDGE_GROUP));
       }
       if (disp.areas.length > 0) setRoofAreas(disp.areas);
     }
@@ -2810,6 +2810,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
       }
       return comp;
     }));
+    setIsDirty(true);
   };
   
   const handleToggleMeasurementVisibility = (componentId: string, measurementId: string) => {
@@ -7311,7 +7312,7 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
       return current?remaining.map(group=>group===current?{...group,expanded:true,measurements:[...group.measurements,moved]}:group)
         :[...remaining,{componentId:target,expanded:true,measurements:[moved]}];
     });
-    setActiveComponentIds(ids=>ids.includes(target)?ids:[...ids,target]);
+    if(target!==REVIEW_EDGE_GROUP)setActiveComponentIds(ids=>ids.includes(target)?ids:[...ids,target]);
     if(key)setComponentColors(colors=>colors.some(item=>item.componentId===target)?colors:[...colors,{componentId:target,color:getSemanticColour(key)}]);
     setIsDirty(true);
     setRedrawNonce(n=>n+1);

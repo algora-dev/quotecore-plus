@@ -10,7 +10,7 @@ const preview={company,user:userId,jobId,jobRevision:3,fingerprint:'f'.repeat(64
 const plan={id:importId,sourceName:'Bound fixture candidate',lines:[{source_index:0,source_excerpt:'Measured roof',status:'candidate',line_data:{entries:[{value:100}]}}]};
 function reset(extra={}){state={link:null,quote:null,session:null,lines:[],measurements:[],components:[],created:0,staged:0,selected:0,confirmed:0,rules:[],readbackVisible:true,checks:0,...extra};}
 const ok=data=>({data,error:null});
-function builder(table){let filters=[],many=false;const q={};for(const method of ['select','order','limit','gt'])q[method]=()=>q;q.eq=(k,v)=>{filters.push([k,v]);return q;};q.is=q.eq;q.match=conditions=>{for(const [key,value] of Object.entries(conditions))q.eq(key,value);return q;};q.in=(key,values)=>{many=[key,values];return q;};
+function builder(table){let filters=[],many=false;const q={};for(const method of ['select','order','limit','gt'])q[method]=()=>q;q.eq=(k,v)=>{filters.push([k,v]);return q;};q.is=q.eq;q.not=()=>q;q.match=conditions=>{for(const [key,value] of Object.entries(conditions))q.eq(key,value);return q;};q.in=(key,values)=>{many=[key,values];return q;};
  const matches=r=>r&&filters.every(([k,v])=>k.startsWith('entry_inputs->>')?String(r.entry_inputs[k.split('->>')[1]])===v:k==='calc_audit->>intelligenceUnpriced'?String(r.calc_audit?.intelligenceUnpriced)===v:r[k]===v)&&(!many||many[1].includes(r[many[0]]));
  if(table==='quote_files'&&state.planFiles){
   q.insert=row=>{const file={...row,id:lineId};state.planFiles.push(file);q.single=async()=>ok(file);return q;};
@@ -30,7 +30,7 @@ function builder(table){let filters=[],many=false;const q={};for(const method of
   q.then=(resolve,reject)=>Promise.resolve(ok(structuredClone(state.measurements.filter(matches)))).then(resolve,reject);
   return q;
  }
- const read=()=>{let data;if(table==='quote_components')data=state.components.filter(matches);else if(table==='quote_component_entries')data=(state.entries??[]).filter(matches);else if(table==='intelligence_native_workspaces')data=many?(matches(state.link)?[state.link]:[]):matches(state.link)?state.link:null;else if(table==='quotes')data=state.readbackVisible&&matches(state.quote)?state.quote:null;else if(table==='intelligence_owner_rules')data=state.rules;else if(table==='customer_quote_templates')data=[];else if(table==='companies')data={default_currency:'NZD',default_tax_rate:15};else if(table==='quote_measurement_imports')data=matches(state.session)?state.session:null;else if(table==='quote_measurement_import_lines')data=state.lines.filter(matches);else throw Error('Unexpected table '+table);return ok(data);};
+ const read=()=>{let data;if(table==='quote_takeoff_measurements')data=(state.takeoffMarks??[]).filter(matches);else if(table==='takeoff_pages')data=(state.takeoffPages??[]).filter(matches);else if(table==='quote_components')data=state.components.filter(matches);else if(table==='quote_component_entries')data=(state.entries??[]).filter(matches);else if(table==='intelligence_native_workspaces')data=many?(matches(state.link)?[state.link]:[]):matches(state.link)?state.link:null;else if(table==='quotes')data=state.readbackVisible&&matches(state.quote)?state.quote:null;else if(table==='intelligence_owner_rules')data=state.rules;else if(table==='customer_quote_templates')data=[];else if(table==='companies')data={default_currency:'NZD',default_tax_rate:15};else if(table==='quote_measurement_imports')data=matches(state.session)?state.session:null;else if(table==='quote_measurement_import_lines')data=state.lines.filter(matches);else throw Error('Unexpected table '+table);return ok(data);};
  q.single=q.maybeSingle=async()=>read();q.then=(resolve,reject)=>Promise.resolve(read()).then(resolve,reject);return q;}
 const db={from:builder,rpc:async(name,args)=>{const p=args.p;if(name==='qc_ensure_intelligence_native_workspace'){assert.equal(p.existing_only,true);assert.ok(state.link);state.link.context=p.context;state.link.context_revision=p.job_revision;return ok(state.link.quote_id);}if(name==='qc_select_intelligence_reviewed_handoff'){assert.equal(p.approved,true);assert.deepEqual(p.lines,state.lines);if(state.selectionRace){const status=state.selectionRace;state.selectionRace=null;state.lines=state.lines.map(l=>({...l,status,component_id:status==='imported'?l.id:null}));return {data:null,error:{message:'concurrent selection'}};}if(state.lines.some(l=>!['candidate','selected'].includes(l.status)))return {data:null,error:{message:'edited'}};state.selected++;state.lines=state.lines.map(l=>({...l,status:'selected'}));return ok(null);}throw Error('Unexpected RPC '+name);}};
 Module._load=function(name,parent,main){
@@ -329,6 +329,18 @@ test('unapproved product matches save and reopen as unassigned quantities',async
  const linked=await readLinkedWorkspaces(db,company,userId,access.workspaceSlug,[source.id],new Map([[source.id,source]]));
  assert.equal(linked[source.id].unassignedCount,3);
  assert.equal(state.measurements.length,3);
+});
+
+test('opening and inspecting Job Space keep Takeoff quantities out of the unassigned count',async()=>{
+ reset({takeoffPages:[{id:'takeoff-page',quote_id:quoteId,intelligence_import:{representedKinds:['external-corner']}}]});
+ const source=sourceJob();
+ const opened=await openNativeWorkspace(access,source,draftOptions());
+ assert.equal(opened.unassignedCount,2);
+ assert.deepEqual(state.measurements.map(row=>row.entry_inputs.evidence.requirement),['covering','underlay']);
+ const linked=await readLinkedWorkspaces(db,company,userId,access.workspaceSlug,[source.id],new Map([[source.id,source]]));
+ assert.equal(linked[source.id].unassignedCount,2);
+ assert.equal((await openNativeWorkspace(access,source,draftOptions())).unassignedCount,2);
+ assert.equal(state.measurements.length,2);
 });
 
 test('failure, partial prior data and concurrent reopen converge on one row per requirement',async()=>{

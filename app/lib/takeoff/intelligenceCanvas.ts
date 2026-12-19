@@ -1,4 +1,4 @@
-import type {SemanticKey} from './aiComponentRegistry';
+import {resolveSemanticKey,type SemanticKey} from './aiComponentRegistry';
 
 export const INTELLIGENCE_CANVAS = 'intelligence-canvas-v1';
 export const REVIEW_EDGE_GROUP = '__review__uncertain';
@@ -27,6 +27,10 @@ const edgeDefaults: Record<string, SemanticKey> = {
 export function edgeKindToSemanticKey(kind: string) {
   return Object.hasOwn(edgeDefaults,kind) ? edgeDefaults[kind] : undefined;
 }
+
+export const semanticKeyToEdgeKind:Record<SemanticKey,string> = {
+  ridges:'ridge', hips:'hip', valleys:'valley', broken_hips:'broken-hip', barges:'barge', spouting:'gutter', uncertain:'uncertain',
+};
 
 export const intelligenceCountLabels = {
   'external-corner':'External corners',
@@ -103,7 +107,7 @@ export function hydratedComponentId(row: {componentId:string|null;type:string;en
 }
 
 export type IntelligenceTakeoffRow={
-  page_id:string;measurement_type:string;measurement_unit:string;measurement_value:number;
+  page_id:string;component_library_id?:string|null;measurement_type:string;measurement_unit:string;measurement_value:number;
   canvas_points:{x:number;y:number}[];is_visible:boolean;entry_inputs:unknown;
 };
 
@@ -113,7 +117,16 @@ const takeoffRequirements:Record<string,string[]>={ridge:['ridge'],valley:['vall
   'external-corner':['perimeter:external-corners'],'internal-corner':['perimeter:internal-corners'],
   'gable-apex':['perimeter:gable-apexes'],'downpipe-outlet':['outlets','downpipe:outlets'],'roof-face':['plan:roof-area']};
 
-export function summarizeIntelligenceTakeoff(rows:readonly IntelligenceTakeoffRow[],receipts:readonly {representedKinds?:unknown;sourceEdited?:unknown}[]){
+export function nativeTakeoffEntryKey(pageId:string,componentId:string,sourceId:string){
+  return JSON.stringify([pageId,componentId,sourceId]);
+}
+
+export function summarizeIntelligenceTakeoff(
+  rows:readonly IntelligenceTakeoffRow[],
+  receipts:readonly {representedKinds?:unknown;sourceEdited?:unknown}[],
+  bindings?:{systemNames:ReadonlyMap<string,string>;nativeEntries:ReadonlySet<string>},
+){
+
   const represented=new Set(receipts.flatMap(receipt=>Array.isArray(receipt?.representedKinds)?receipt.representedKinds.filter((kind):kind is string=>typeof kind==='string'):[]));
   const faces=new Map(rows.flatMap(row=>{
     const mark=intelligenceMark(row.entry_inputs);
@@ -123,19 +136,27 @@ export function summarizeIntelligenceTakeoff(rows:readonly IntelligenceTakeoffRo
   const totals=new Map<string,{label:string;value:number;unit:'m'|'m²'|'each';planOnly:boolean}>();
   for(const row of rows){
     const mark=intelligenceMark(row.entry_inputs);
-    const kind=mark&&intelligenceMarkKind(mark,row.measurement_type);
-    if(!mark||!kind)continue;
+    const type=row.measurement_type;
+    const component=row.component_library_id;
+    const name=component&&bindings?.systemNames.get(component);
+    const semantic=type==='line'&&name?resolveSemanticKey(name):null;
+    const kind=semantic?semanticKeyToEdgeKind[semantic]:mark&&intelligenceMarkKind(mark,type);
+    if(!kind)continue;
     represented.add(kind);
+    if(mark&&component&&(type==='line'||type==='point')&&
+      bindings?.nativeEntries.has(nativeTakeoffEntryKey(row.page_id,component,mark.source_geometry_id)))continue;
     const value=Number(row.measurement_value);
     if(!row.is_visible||!Number.isFinite(value)||value<=0)continue;
     const metric=row.measurement_unit==='feet'?.3048:1;
-    const type=row.measurement_type;
     const label=type==='line'?takeoffLineLabels[kind]??'Uncertain lines':
       type==='area'?'Roof faces':Object.hasOwn(intelligenceCountLabels,kind)?intelligenceCountLabels[kind as IntelligenceCountKind]:undefined;
     if(!label)continue;
-    const pitches=(mark.intelligence_faces??[]).flatMap(id=>faces.has(row.page_id+id)?[faces.get(row.page_id+id)!]:[]);
-    const physical=type==='line'?intelligenceLineQuantity(mark,value*metric,row.canvas_points,pitches):null;
-    const pitch=mark.intelligence_pitch_pending?undefined:mark.intelligence_pitch;
+    const pitches=(mark?.intelligence_faces??[]).flatMap(id=>faces.has(row.page_id+id)?[faces.get(row.page_id+id)!]:[]);
+    const physical=type==='line'?mark
+      ? intelligenceLineQuantity(mark,value*metric,row.canvas_points,pitches)
+      : {value:value*metric,planOnly:!['ridge','gutter'].includes(kind)}
+      :null;
+    const pitch=mark?.intelligence_pitch_pending?undefined:mark?.intelligence_pitch;
     const item=totals.get(label)??{label,value:0,unit:type==='point'?'each' as const:type==='line'?'m' as const:'m²' as const,planOnly:false};
     item.value+=physical?.value??(type==='area'?value*metric**2/(pitch==null?1:Math.cos(pitch*Math.PI/180)):value);
     item.planOnly ||= physical?.planOnly??(type==='area'&&pitch==null);

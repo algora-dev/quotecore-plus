@@ -18,6 +18,7 @@ BEGIN
     JOIN public.intelligence_native_workspaces w ON w.quote_id=q.id AND w.company_id=q.company_id
     JOIN public.users u ON u.id=auth.uid() AND u.company_id=q.company_id
     WHERE p.id=p_page AND q.id=p_quote AND q.status='draft' AND q.acceptance_token IS NULL
+      AND q.accepted_at IS NULL AND q.declined_at IS NULL AND q.withdrawn_at IS NULL
       AND w.user_id=u.id AND q.created_by_user_id=u.id AND p.intelligence_import IS NOT NULL
     FOR UPDATE OF p,q;
   IF NOT FOUND THEN RAISE EXCEPTION 'Editable Intelligence Takeoff unavailable' USING ERRCODE='42501'; END IF;
@@ -30,13 +31,14 @@ BEGIN
   THEN RETURN 'organize-available'; END IF;
 
   PERFORM public.ensure_ai_system_components(owner_company);
-  IF NOT EXISTS (SELECT FROM public.quote_roof_areas WHERE quote_id=p_quote)
-    AND EXISTS (SELECT FROM public.quote_takeoff_measurements WHERE quote_id=p_quote AND page_id=p_page
-      AND measurement_type='area' AND entry_inputs->>'origin'='intelligence-canvas-v1') THEN
+  IF EXISTS (SELECT FROM public.quote_takeoff_measurements WHERE quote_id=p_quote AND page_id=p_page
+      AND company_id=owner_company AND quote_roof_area_id IS NULL AND entry_inputs->>'origin'='intelligence-canvas-v1') THEN
     INSERT INTO public.quote_roof_areas(quote_id,label,sort_order)
-    VALUES(p_quote,'Roof plan',0) RETURNING id INTO roof_area;
+    VALUES(p_quote,'Roof plan',coalesce((SELECT max(sort_order)+1 FROM public.quote_roof_areas WHERE quote_id=p_quote),0))
+    RETURNING id INTO roof_area;
     UPDATE public.quote_takeoff_measurements SET quote_roof_area_id=roof_area
-    WHERE quote_id=p_quote AND page_id=p_page AND quote_roof_area_id IS NULL AND entry_inputs->>'origin'='intelligence-canvas-v1';
+    WHERE quote_id=p_quote AND page_id=p_page AND company_id=owner_company
+      AND quote_roof_area_id IS NULL AND entry_inputs->>'origin'='intelligence-canvas-v1';
   END IF;
 
   UPDATE public.quote_takeoff_measurements m SET component_library_id=lib.id
@@ -83,6 +85,9 @@ DECLARE
   payload_components jsonb;
   removed uuid[];
   source_changed boolean;
+  replace_orphans boolean;
+  system_before jsonb;
+  system_after jsonb;
 BEGIN
   IF auth.uid() IS NULL OR submitted IS NULL OR scoped_page IS NULL THEN
     RAISE EXCEPTION 'Current Takeoff page and version required' USING ERRCODE='42501';
@@ -93,24 +98,37 @@ BEGIN
     JOIN public.intelligence_native_workspaces w ON w.quote_id=q.id AND w.company_id=q.company_id
     JOIN public.users u ON u.id=auth.uid() AND u.company_id=q.company_id
     WHERE q.id=p_quote_id AND q.status='draft' AND q.acceptance_token IS NULL
+      AND q.accepted_at IS NULL AND q.declined_at IS NULL AND q.withdrawn_at IS NULL
       AND w.user_id=u.id AND q.created_by_user_id=u.id
       AND p.id=scoped_page AND p.intelligence_import IS NOT NULL FOR UPDATE OF p,q;
   IF NOT FOUND THEN RAISE EXCEPTION 'Editable Intelligence Takeoff unavailable' USING ERRCODE='42501'; END IF;
-  roof_area := (page.intelligence_import->>'roofAreaId')::uuid;
+  roof_area := nullif(page.intelligence_import->>'roofAreaId','')::uuid;
+  replace_orphans := target_id IS NULL OR target_id=roof_area OR EXISTS (
+    SELECT FROM jsonb_array_elements(rows) m WHERE m #>> '{entry_inputs,origin}'='intelligence-canvas-v1'
+  );
   IF EXISTS (
     SELECT FROM jsonb_array_elements(rows) AS m
     WHERE m #>> '{entry_inputs,origin}'='intelligence-canvas-v1' AND m->>'page_id' IS DISTINCT FROM scoped_page::text
   ) THEN RAISE EXCEPTION 'Intelligence marks must stay on the selected Takeoff page'; END IF;
 
+  SELECT coalesce(jsonb_agg(mark ORDER BY mark),'[]'::jsonb) INTO system_before
+  FROM (
+    SELECT jsonb_build_array(m.component_library_id,m.quote_roof_area_id,m.measurement_type,
+      m.measurement_unit,m.measurement_value,m.canvas_points,m.is_visible) AS mark
+    FROM public.quote_takeoff_measurements m JOIN public.component_library lib ON lib.id=m.component_library_id
+    WHERE m.quote_id=p_quote_id AND m.page_id=scoped_page AND lib.company_id=m.company_id
+      AND lib.is_system AND m.measurement_type='line'
+  ) saved_system_lines;
+
   SELECT EXISTS (
     SELECT FROM public.quote_takeoff_measurements old
     WHERE old.quote_id=p_quote_id AND old.page_id=scoped_page AND old.entry_inputs->>'origin'='intelligence-canvas-v1'
-      AND (target_id IS NULL OR old.quote_roof_area_id=target_id)
+      AND (target_id IS NULL OR old.quote_roof_area_id=target_id OR (old.quote_roof_area_id IS NULL AND replace_orphans))
       AND NOT EXISTS (
         SELECT FROM jsonb_array_elements(rows) m
         WHERE m #>> '{entry_inputs,origin}'='intelligence-canvas-v1'
           AND m #>> '{entry_inputs,source_geometry_id}'=old.entry_inputs->>'source_geometry_id'
-          AND (m->>'component_library_id')::uuid IS NOT DISTINCT FROM old.component_library_id
+          AND nullif(m->>'component_library_id','')::uuid IS NOT DISTINCT FROM old.component_library_id
           AND (m->>'measurement_value')::numeric=old.measurement_value
           AND m->'canvas_points'=old.canvas_points
           AND m #> '{entry_inputs,intelligence_pitch}' IS NOT DISTINCT FROM old.entry_inputs->'intelligence_pitch'
@@ -122,27 +140,23 @@ BEGIN
 
   DELETE FROM public.quote_takeoff_measurements m
     WHERE m.quote_id=p_quote_id AND m.page_id=scoped_page
-      AND m.component_library_id IS NULL AND (m.measurement_type IN ('line','point') OR m.measurement_type='area' AND m.quote_roof_area_id IS NULL)
       AND m.entry_inputs->>'origin'='intelligence-canvas-v1'
-      AND (target_id IS NULL OR m.quote_roof_area_id=target_id OR (
-        m.quote_roof_area_id IS NULL AND EXISTS (
-          SELECT FROM jsonb_array_elements(rows) incoming
-          WHERE incoming #>> '{entry_inputs,origin}'='intelligence-canvas-v1'
-            AND incoming #>> '{entry_inputs,source_geometry_id}'=m.entry_inputs->>'source_geometry_id'
-        )
-      ));
+      AND ((m.quote_roof_area_id IS NULL AND replace_orphans) OR
+        (m.component_library_id IS NULL AND m.measurement_type IN ('line','point')
+          AND (target_id IS NULL OR m.quote_roof_area_id=target_id)));
 
   -- Native entry replacement is safe only for rows created by this handoff.
   -- For an existing manual or reviewed (library, area) match, keep the marks
   -- editable privately without sending a component payload into the native RPC.
   SELECT coalesce(jsonb_agg(c),'[]'::jsonb) INTO payload_components
   FROM jsonb_array_elements(coalesce(p_payload->'components','[]'::jsonb)) c
-  WHERE NOT EXISTS (SELECT FROM public.component_library lib WHERE lib.id=(c->>'component_library_id')::uuid AND lib.is_system)
+  WHERE NOT EXISTS (SELECT FROM public.component_library lib WHERE lib.id=nullif(c->>'component_library_id','')::uuid AND lib.is_system)
   AND NOT EXISTS (
     SELECT FROM public.quote_components q
-    WHERE q.quote_id=p_quote_id AND q.component_library_id=(c->>'component_library_id')::uuid
-      AND (q.quote_roof_area_id IS NOT DISTINCT FROM (c->>'quote_roof_area_id')::uuid
-        OR c->>'quote_roof_area_id' IS NULL)
+    WHERE q.quote_id=p_quote_id AND q.component_library_id=nullif(c->>'component_library_id','')::uuid
+      AND (q.quote_roof_area_id IS NOT DISTINCT FROM nullif(c->>'quote_roof_area_id','')::uuid
+        OR nullif(c->>'quote_roof_area_id','') IS NULL
+        OR (q.quote_roof_area_id IS NULL AND (q.measurement_import_line_id IS NOT NULL OR NOT q.intelligence_takeoff_owned)))
       AND (q.measurement_import_line_id IS NOT NULL OR NOT q.intelligence_takeoff_owned
         OR EXISTS (SELECT FROM public.quote_component_entries e WHERE e.quote_component_id=q.id AND e.page_id IS NULL))
   );
@@ -152,8 +166,8 @@ BEGIN
       AND (target_id IS NULL OR q.quote_roof_area_id=target_id)
       AND EXISTS (SELECT FROM public.quote_component_entries e WHERE e.quote_component_id=q.id AND e.page_id=scoped_page)
       AND NOT EXISTS (SELECT FROM jsonb_array_elements(payload_components) c
-        WHERE q.component_library_id=(c->>'component_library_id')::uuid
-          AND q.quote_roof_area_id IS NOT DISTINCT FROM (c->>'quote_roof_area_id')::uuid)
+        WHERE q.component_library_id=nullif(c->>'component_library_id','')::uuid
+          AND q.quote_roof_area_id IS NOT DISTINCT FROM nullif(c->>'quote_roof_area_id','')::uuid)
       AND NOT EXISTS (SELECT FROM public.quote_component_entries e WHERE e.quote_component_id=q.id AND e.page_id IS NULL);
 
   PERFORM public.save_takeoff_atomic(p_quote_id,p_payload||jsonb_build_object('components',payload_components));
@@ -161,8 +175,8 @@ BEGIN
   UPDATE public.quote_components q SET intelligence_takeoff_owned=true
   WHERE q.quote_id=p_quote_id AND q.measurement_import_line_id IS NULL
     AND EXISTS (SELECT FROM jsonb_array_elements(payload_components) c
-      WHERE q.component_library_id=(c->>'component_library_id')::uuid
-        AND (q.quote_roof_area_id IS NOT DISTINCT FROM (c->>'quote_roof_area_id')::uuid OR c->>'quote_roof_area_id' IS NULL))
+      WHERE q.component_library_id=nullif(c->>'component_library_id','')::uuid
+        AND (q.quote_roof_area_id IS NOT DISTINCT FROM nullif(c->>'quote_roof_area_id','')::uuid OR nullif(c->>'quote_roof_area_id','') IS NULL))
     AND EXISTS (SELECT FROM public.quote_component_entries e WHERE e.quote_component_id=q.id AND e.page_id=scoped_page);
 
   DELETE FROM public.quote_component_entries WHERE quote_component_id=ANY(removed) AND page_id=scoped_page;
@@ -174,7 +188,7 @@ BEGIN
 
   IF roof_area IS NOT NULL AND (target_id IS NULL OR target_id=roof_area) THEN
     IF NOT EXISTS (SELECT FROM jsonb_array_elements(coalesce(p_payload->'roof_areas','[]'::jsonb)) a
-      WHERE (a->>'quote_roof_area_id')::uuid=roof_area) THEN
+      WHERE nullif(a->>'quote_roof_area_id','')::uuid=roof_area) THEN
       DELETE FROM public.quote_roof_area_entries WHERE quote_roof_area_id=roof_area AND page_id=scoped_page AND source='takeoff';
     END IF;
     UPDATE public.quote_roof_areas a SET computed_sqm=v.sqm,final_value_sqm=v.sqm,calc_pitch_degrees=v.pitch
@@ -182,13 +196,21 @@ BEGIN
       THEN min(pitch_degrees) END pitch FROM public.quote_roof_area_entries WHERE quote_roof_area_id=roof_area) v
     WHERE a.id=roof_area AND a.quote_id=p_quote_id;
   END IF;
-  IF source_changed OR EXISTS (
+  SELECT coalesce(jsonb_agg(mark ORDER BY mark),'[]'::jsonb) INTO system_after
+  FROM (
+    SELECT jsonb_build_array(m.component_library_id,m.quote_roof_area_id,m.measurement_type,
+      m.measurement_unit,m.measurement_value,m.canvas_points,m.is_visible) AS mark
+    FROM public.quote_takeoff_measurements m JOIN public.component_library lib ON lib.id=m.component_library_id
+    WHERE m.quote_id=p_quote_id AND m.page_id=scoped_page AND lib.company_id=m.company_id
+      AND lib.is_system AND m.measurement_type='line'
+  ) saved_system_lines;
+  IF source_changed OR system_before IS DISTINCT FROM system_after OR EXISTS (
     SELECT FROM jsonb_array_elements(rows) m WHERE m #>> '{entry_inputs,origin}'='intelligence-canvas-v1'
       AND m #>> '{entry_inputs,intelligence_added}'='true'
   ) THEN
     UPDATE public.takeoff_pages SET intelligence_import=intelligence_import||'{"sourceEdited":true}'::jsonb WHERE id=scoped_page;
   END IF;
-  IF calibration IS NOT NULL AND (calibration->>'page_id')::uuid=scoped_page THEN
+  IF calibration IS NOT NULL AND nullif(calibration->>'page_id','')::uuid=scoped_page THEN
     UPDATE public.takeoff_pages SET scale_calibration=calibration->'scale_calibration',
       calibration_metadata=nullif(calibration->'calibration_metadata','null'::jsonb),
       image_revision=coalesce(calibration->>'image_revision',image_revision)

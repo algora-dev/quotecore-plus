@@ -598,7 +598,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
     if(stored&&takeoff.requirements.has(stored.entry_inputs.evidence.requirement))throw Error('Edit this measurement in Digital Takeoff.');
    }
    if(body.operation==='attach')attachment=await attachDraftMeasurement(a.db,scope,a.user,row,packet,body,async()=>{await check();},access.permissionRevision);
-   else if(body.operation==='sync')await syncWorkspaceDraftMeasurements(a.db,access,row,scope.quoteId,{packet,check:async()=>{await check();}},takeoff.requirements);
+   else if(body.operation==='sync')await syncWorkspaceDraftMeasurements(a.db,access,row,scope.quoteId,{packet,check:async()=>{await check();}},undefined,takeoff.requirements);
    else await editDraftMeasurement(a.db,scope,a.user,row,packet,body,async()=>{await check();});
   }
   const {view,stored}=await readDraftView(a.db,scope,a.user,row,packet,{readOnly:reading,contextRevision});
@@ -1420,10 +1420,21 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   const methodEnabled=process.env.QC_INTELLIGENCE_ROOF_METHODS_QUALIFIED==='true'&&access.permissions.settings==='edit';
   const methodPorts=methodEnabled?{authorize:methodCheck,read:()=>visibleRules(a),insert:async(m:import('../contracts/memory').MemoryRecord)=>insertRoofMethod(a,m),revoke:async(id:string)=>revokeRoofMethod(a,id)}:undefined;
   if(action==='roof-cost-prepare-proposal'&&!scanRoutingQualified()&&!(agentEnabled()&&currentAgent(s)))throw Error('Derived PDF proposal preparation is not enabled');
+  const checkTakeoffSource=async()=>{
+   const existing=await a.db.from('intelligence_native_workspaces').select('quote_id').match({job_id:row.id,company_id:a.company,user_id:a.user}).maybeSingle();
+   if(existing.error)throw Error('Could not verify the linked Takeoff.');
+   if(existing.data){
+    const edited=await a.db.from('takeoff_pages').select('id').eq('quote_id',existing.data.quote_id)
+     .eq('intelligence_import->>sourceEdited','true').limit(1);
+    if(edited.error)throw Error('Could not verify the linked Takeoff.');
+    if(edited.data?.length)throw Error('Digital Takeoff has newer measurements. Review those quantities in Quote Builder before pricing.');
+   }
+  };
   if(action==='roof-cost-complete'||action==='roof-cost-agent-confirm'||action==='roof-cost-confirm'||action==='roof-cost-handoff'||action==='roof-cost-handoff-confirm'){
    await check();
    const findings=await reviewPacket(a,row);
    if(findings.tasks.some(blocksEstimateApproval))throw Error('Resolve the scale, measurements or explicitly requested work before approving this estimate. You can still open the editable draft.');
+   if(action==='roof-cost-complete'||action==='roof-cost-handoff'||action==='roof-cost-handoff-confirm')await checkTakeoffSource();
   }
   let verifiedActiveBytes:Buffer|null=null;
   if(action==='roof-cost-agent-preview'||action==='roof-cost-agent-confirm'||action==='roof-cost-complete'){if(!agentEnabled()||!currentAgent(s))throw Error('Current single-job estimate required');verifiedActiveBytes=await verifyAgentSources(a,row);}
@@ -1437,12 +1448,6 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(action==='roof-cost-complete'){
     const intent=parseQuoteCompletionIntent(command),alreadyReviewed=validateCompletionRevision(row,a.user,intent);
     await checkHandoff();
-    const existing=await a.db.from('intelligence_native_workspaces').select('quote_id').match({job_id:row.id,company_id:a.company,user_id:a.user}).maybeSingle();
-    if(existing.error)throw Error('Could not verify the linked Takeoff.');
-    if(existing.data){
-     const takeoff=await readIntelligenceTakeoff(a.db,existing.data.quote_id,a.company);
-     if(takeoff.sourceEdited)throw Error('Digital Takeoff has newer measurements. Review those quantities in Quote Builder before pricing.');
-    }
     if(!alreadyReviewed)await executeCostReview(a.company,a.user,{action:'roof-cost-agent-confirm',revision:row.revision,fingerprint:intent.fingerprint,approved:true},ports);
     const saved=await get(a,row.id),preview=await reviewed(saved.revision,true);
     if(!isCurrentReviewedCompletion(saved,a.user,intent)||preview.fingerprint!==intent.fingerprint||preview.source!==intent.source)throw Error('Reviewed estimate changed. Review the current quantities and prices again.');
@@ -1453,7 +1458,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
     // qc_confirm_reviewed_roof_handoff enforces the full atomic DB lock.
     const checkCurrent=async()=>{
      await checkHandoff();
-     const [latest,currentRules]=await Promise.all([get(a,saved.id),nativeWorkspaceRuleSnapshot(a.db,a.company)]);
+     const [latest,currentRules]=await Promise.all([get(a,saved.id),nativeWorkspaceRuleSnapshot(a.db,a.company),checkTakeoffSource()]);
      current(latest,saved.revision);
      if(latest.state.roofCostReview?.fingerprint!==preview.fingerprint||latest.state.roofCostReview?.revokedAt)throw Error('Candidate review changed. Return to Intelligence.');
      if(canonicalJson(currentRules)!==canonicalJson(ruleSnapshot))throw Error('Company knowledge changed. Return to Intelligence.');
@@ -1470,13 +1475,13 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
      for(;;){let q=a.db.from(rules).select('id,user_id,record,revoked_at').eq('company_id',a.company).order('id').limit(200);if(cursor)q=q.gt('id',cursor);const {data,error}=await q;if(error||!data)throw Error('Company knowledge changed or unavailable');if(!data.length)break;for(const item of data){if(typeof item.id!=='string'||cursor&&item.id<=cursor)throw Error('Company knowledge page changed');snapshot.push(item);cursor=item.id;}if(data.length<200)break;}return snapshot;
     };
     const ruleSnapshot=await readRuleSnapshot(),preview=await reviewed();if(body.fingerprint!==preview.fingerprint)throw Error('Reviewed candidate changed. Return to Intelligence.');
-    const checkCurrent=async()=>{if((await reviewed()).fingerprint!==preview.fingerprint||canonicalJson(await readRuleSnapshot())!==canonicalJson(ruleSnapshot))throw Error('Candidate or company knowledge changed. Return to Intelligence.');};
+    const checkCurrent=async()=>{await checkTakeoffSource();if((await reviewed()).fingerprint!==preview.fingerprint||canonicalJson(await readRuleSnapshot())!==canonicalJson(ruleSnapshot))throw Error('Candidate or company knowledge changed. Return to Intelligence.');};
     return {nativeConfirmation:await confirmReviewedHandoff(access,preview,body.quoteId,body.importId,await ports.readLibrary(),ruleSnapshot,checkCurrent,trace)};
    }
    const preview=await reviewed();
    if(action==='roof-cost-handoff-options'){if(Object.keys(command).length!==3)throw Error('Invalid handoff request');const destinations=await handoffDestinations(access,preview);await checkHandoff();return {handoffOptions:{preview,destinations}};}
    if(Object.keys(command).length!==6||body.approved!==true||body.fingerprint!==preview.fingerprint)throw Error('Confirm the exact current candidate and native draft');
-   return {handoff:await stageReviewedHandoff(access,preview,body.quoteId,async()=>{if((await reviewed()).fingerprint!==preview.fingerprint)throw Error('Candidate changed before handoff');},trace)};
+   return {handoff:await stageReviewedHandoff(access,preview,body.quoteId,async()=>{await checkTakeoffSource();if((await reviewed()).fingerprint!==preview.fingerprint)throw Error('Candidate changed before handoff');},trace)};
   }
   return executeCostReview(a.company,a.user,command,ports);
  }

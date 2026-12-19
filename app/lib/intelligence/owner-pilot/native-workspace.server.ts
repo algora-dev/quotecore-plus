@@ -1,6 +1,7 @@
 import 'server-only';
 import {createHash} from 'node:crypto';
 import {randomNonce,signHmacToken,verifyHmacToken} from '../../security/hmacToken';
+import {readIntelligenceTakeoff} from './takeoff-measurements.server';
 import {attachedMeasurements} from './measurement-attachments.server';
 import {carriedDrainageReview} from './drainage-review-revision';
 import {checkReviewedMeasurements,eligibleMeasurementRoof,syncMeasurementPlan,type NativeMeasurementSummary} from './unassigned-measurements';
@@ -205,7 +206,8 @@ async function inspectWorkspaceTransfer(
  }
  const state=classifyLinkedWorkspaceState(components,imported,expected);
  const scope={companyId,quoteId,jobId:job.id};
- const plan=draftMeasurementPlan(scope,job);
+ const takeoff=await readIntelligenceTakeoff(db,quoteId,companyId);
+ const plan=draftMeasurementPlan(scope,job,undefined,takeoff.requirements);
  // An older unpriced component is already a native editable home. Never
  // create a second quantity for it or silently rewrite its saved entries.
  const legacy=legacyRequirements(components);
@@ -262,9 +264,10 @@ function legacyRequirements(components:QuoteComponentSnapshot[]){
  }));
 }
 
-export async function syncWorkspaceDraftMeasurements(admin:SupabaseClient,access:Access,job:WorkspaceJob,quoteId:string,options:Pick<WorkspaceOptions,'packet'|'check'>,priced?:ReadonlySet<string>){
+export async function syncWorkspaceDraftMeasurements(admin:SupabaseClient,access:Access,job:WorkspaceJob,quoteId:string,options:Pick<WorkspaceOptions,'packet'|'check'>,priced?:ReadonlySet<string>,takeoffRequirements?:ReadonlySet<string>){
  const scope={companyId:access.companyId,quoteId,jobId:job.id};
- const plan=draftMeasurementPlan(scope,job,options.packet,priced);
+ const represented=takeoffRequirements??(await readIntelligenceTakeoff(admin,quoteId,access.companyId)).requirements;
+ const plan=draftMeasurementPlan(scope,job,options.packet,new Set([...represented,...(priced??[])]));
  if(!plan.rows.length)return {heldMeasurementCount:plan.held,unassignedCount:0,measuredTransferComplete:!plan.blocked};
  ensure(access.permissions.components==='edit','Edit permission is required to transfer measurements.');
  const components=await createTransferReader(admin).readComponents(quoteId);

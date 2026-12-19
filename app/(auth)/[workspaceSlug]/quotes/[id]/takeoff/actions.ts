@@ -448,7 +448,7 @@ export async function saveTakeoffMeasurements(
           return {
             raw_value: intelligenceLine?.value ?? metricValue,
             value_after_waste: String(libComp.measurement_type) === 'quantity_by_spacing' && spacingM > 0
-              ? calculateQuantityBySpacing({ linealMetres: metricValue, spacingMetres: spacingM, allowancePercent: spacingAllowance, roundUp: spacingRoundUp })
+              ? calculateQuantityBySpacing({ linealMetres: intelligenceLine?.value ?? metricValue, spacingMetres: spacingM, allowancePercent: spacingAllowance, roundUp: spacingRoundUp })
               : result.afterWaste,
             sort_order: index,
             // Per-entry pitch (2026-07-08): actual pitch used for this entry so
@@ -817,6 +817,7 @@ export interface TakeoffHydrationPage {
   aiScanResult: unknown | null;
   intelligenceImported?: boolean;
   intelligenceOrganized?: boolean;
+  intelligenceRoofAreaId?: string;
   intelligenceScaleNotice?: 'changed' | 'check';
 }
 
@@ -945,6 +946,7 @@ export async function loadTakeoffHydrationData(
         aiScanResult: p.ai_scan_result ?? null,
         intelligenceImported: importedPages.has(p.id),
         intelligenceOrganized: importedPages.get(p.id)?.componentHandoff===1,
+        intelligenceRoofAreaId: importedPages.get(p.id)?.roofAreaId ?? undefined,
         intelligenceScaleNotice: scaleNotices?.get(p.id),
       };
     }),
