@@ -75,7 +75,7 @@ import {savePdfPlanes,pdfMaterial,compareRevisions} from '../structured-geometry
 import {canonicalJson,digest as recordDigest} from '../policy/approval';
 import {applyCompanyDefaults,approvedDefaults,defaultsStatus,isNativeDefaults,previewDefaults} from './company-defaults';
 import {canonicalRoof} from '../roofing/canonical-review';
-import {sheetProductBinding,sheetPlanningIssue} from '../roofing/sheet-eligibility';
+import {allowSheetEndForEnd,sheetProductBinding,sheetPlanningIssue} from '../roofing/sheet-eligibility';
 import {discoveryMatches,classifyRoofComponent,measurementCompatible,coveringProfileEvidence} from '../roofing/component-vocabulary';
 import {readRoofComponentMetadata} from '../roofing/component-vocabulary.server';
 import {executeCostReview,costPreview,prepareProposalCosts,type CostPorts} from '../roofing/native-cost-review';
@@ -1114,10 +1114,12 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(issue)throw Error(issue);
    const preview=action==='agent-material-preview';
    if(preview&&(body.componentId!==sheet.componentId||body.componentRevision!==sheet.componentRevision))throw Error('The preview product changed. Refresh prices.');
-   const settings=parseAgentMaterialSettings(!preview?body.settings:body.useSaved===true?s.agentMaterialSettings:{
+   const bound=s.agentMaterialSettings?.sourceHash===sourceHash&&s.agentMaterialSettings.componentId===sheet.componentId&&s.agentMaterialSettings.componentRevision===sheet.componentRevision?s.agentMaterialSettings:undefined;
+   const preset=preview&&!bound&&!stockPreferenceDismissed(s,sourceHash,sheet.componentId)?preferredStockProfile(await businessMemory(a),sheet).preference:undefined;
+   const settings=parseAgentMaterialSettings(!preview?body.settings:bound??{
     version:1,sourceHash,componentId:sheet.componentId,componentRevision:sheet.componentRevision,
-    profile:{id:'component:'+sheet.componentId,coverMm:body.coverMm,maxLengthMm:body.maxLengthMm,lengthIncrementMm:body.lengthIncrementMm,leftLapMm:0,rightLapMm:0,endAllowanceMm:0,cutGapMm:5,allowEndForEnd:false,rulesConfirmed:true},
-    stockMode:'bank-first',straightRuns:{version:2,mode:'longest'},confirmed:true,
+    profile:preset?.profile??{id:'component:'+sheet.componentId,coverMm:body.coverMm,maxLengthMm:body.maxLengthMm,lengthIncrementMm:body.lengthIncrementMm,leftLapMm:0,rightLapMm:0,endAllowanceMm:0,cutGapMm:5,allowEndForEnd:allowSheetEndForEnd(product),rulesConfirmed:true},
+    stockMode:preset?.stockMode??'bank-first',straightRuns:preset?preset.straightRuns:{version:2,mode:'longest'},confirmed:true,
    });
    if(settings.sourceHash!==sourceHash||settings.componentId!==sheet.componentId||settings.componentRevision!==sheet.componentRevision)throw Error('These sheet settings belong to another covering or source.');
    if(product.coverMm!==settings.profile.coverMm)throw Error('Effective sheet cover must match the selected product. Check its library settings.');
@@ -1125,7 +1127,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    await requirePurchasedTool(a.company,'offcuts');
    if(preview){
     const {plan:previewPlan,nativeSvgs}=prepareAgentMaterialPreviewWithSvgs(s,settings);
-    return {previewPlan,nativeSvgs,coverMm:settings.profile.coverMm,maxLengthMm:settings.profile.maxLengthMm,lengthIncrementMm:settings.profile.lengthIncrementMm};
+    return {previewPlan,nativeSvgs,previewStock:{profile:settings.profile,stockMode:settings.stockMode,straightRuns:settings.straightRuns},coverMm:settings.profile.coverMm,maxLengthMm:settings.profile.maxLengthMm,lengthIncrementMm:settings.profile.lengthIncrementMm};
    }
    const next={...invalidateAgentReview(s),agentMaterialSettings:settings,agentMaterialPlan:undefined,agentMaterialPreferenceOrigin:undefined,agentMaterialPreferenceDismissal:undefined};
    const agentMaterialPlan=prepareAgentMaterialPlan(next,settings);

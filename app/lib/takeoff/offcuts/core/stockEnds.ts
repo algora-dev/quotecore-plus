@@ -6,9 +6,10 @@ import type { Demand, Offcut, Profile, Region } from './types';
 import { area, bounds, rectangle, subtract } from './regions';
 
 export const STOCK_END_MODEL = 'preserve-cut-ends-v1' as const;
+export const UNCONSUMED_STOCK_MODEL='unconsumed-bank-stock-v1' as const;
 export const STOCK_END_POLICY = Object.freeze({model: STOCK_END_MODEL, minShorteningMm: 10, maxMilliseconds: 5000});
 export interface StockEndProof {
-  model: typeof STOCK_END_MODEL;
+  model: typeof STOCK_END_MODEL | typeof UNCONSUMED_STOCK_MODEL;
   originalBlank: Region;
   upstreamAllowanceMm: number;
   downstreamAllowanceMm: number;
@@ -45,6 +46,29 @@ export function originalStockDemand(d: Demand): Demand {
   const {stockEndProof,...rest}=d;
   return {...rest,blank:structuredClone(stockEndProof.originalBlank)};
 }
+/** The installed envelope already includes both profile end allowances. */
+export function proposeUnconsumedStockEnd(d:Demand,p:Profile):Demand|null {
+  if(d.straightRunProof||d.stockEndProof||d.blank.length!==1||!d.required.length||!Number.isFinite(p.lengthIncrementMm)||p.lengthIncrementMm<=0)return null;
+  const before=bounds(d.blank),required=bounds(d.required);
+  const length=Math.ceil((required.maxY-required.minY)/p.lengthIncrementMm-1e-10)*p.lengthIncrementMm;
+  if(length<=0||length>p.maxLengthMm+tol||before.maxY-before.minY-length<=tol)return null;
+  const minY=Math.min(required.minY,before.maxY-length),maxY=minY+length;
+  const blank=rectangle(0,minY,d.widthMm,maxY);
+  if(area(subtract(blank,d.blank))>.001||area(subtract(d.required,blank))>.001)return null;
+  return {...d,blank,stockEndProof:{model:UNCONSUMED_STOCK_MODEL,originalBlank:structuredClone(d.blank),
+    upstreamAllowanceMm:0,downstreamAllowanceMm:0,upstreamRemovedMm:Math.max(0,minY-before.minY),
+    downstreamRemovedMm:Math.max(0,before.maxY-maxY),preservedOffcutIds:[],usefulUpstreamCutIds:[],usefulDownstreamCutIds:[]}};
+}
+
+/** Validate the directive independently of stored per-demand proofs. */
+export function validStockEndDirective(directive:{model:string;demandIds:string[];unconsumedDemandIds?:string[]},limit=2000):boolean {
+  const ids=directive.demandIds,unconsumed=directive.unconsumedDemandIds;
+  if(directive.model!==STOCK_END_MODEL||!Array.isArray(ids)||!ids.length||ids.length>limit||
+    ids.some(id=>typeof id!=='string')||new Set(ids).size!==ids.length)return false;
+  return unconsumed===undefined||Array.isArray(unconsumed)&&unconsumed.length>0&&
+    new Set(unconsumed).size===unconsumed.length&&unconsumed.every(id=>ids.includes(id));
+}
+
 /** Choose a shorter rectangle only at a SQUARE/stepped-square end. Genuine upper
  * and lower slopes are not normalised lane-by-lane. All angled offcut polygons
  * and their IDs must survive unchanged, so their coherent family cannot zigzag.

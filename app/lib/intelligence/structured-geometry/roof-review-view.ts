@@ -29,6 +29,7 @@ export type RoofReviewView={
  sourceHash:string;page?:number;sourceName:string;method:'native-pdf'|'native-model'|'image-scan';
  frame:string;scaleStatus:string;provisional:boolean;faces:RoofReviewFace[];edges:RoofReviewEdge[];groups:RoofReviewGroup[];
  sheetFaces?:{id:string;ring:XY[];pitch:number;downhill:number}[];
+ sheetEdges?:{id:string;a:XY;b:XY;kind:string}[];
  issues:string[];unresolvedLines:{a:XY;b:XY;label:string}[];observations:{page:number;excerpt:string}[];
  drawingNotes?:string[];
  boundaryProvenance?:NonNullable<ReturnType<typeof proposalBoundaryProvenance>>;
@@ -70,6 +71,8 @@ function proposalView(s:State,p:PdfPaths):RoofReviewView{
    const fall=r.fall.find(item=>item.face===index);
    return fall?[{id:face.id,ring:face.ring.map(([x,y]):XY=>[x*scale,y*scale]),pitch:fall.pitch,downhill:fall.downhill}]:[];
   });
+  v.sheetEdges=r.edges.map((edge,i)=>({id:r.consistency.edges[i].id,kind:r.consistency.edges[i].conflicts.length?'uncertain':edge.kind,
+   a:[edge.a[0]*scale,edge.a[1]*scale],b:[edge.b[0]*scale,edge.b[1]*scale]}));
  }
  v.edges=r.edges.map((e,i)=>{const audit=r.consistency.edges[i],held=roofProposalPhysicalHeld(r.consistency,i);return {id:audit.id,label:audit.id,a:e.a,b:e.b,faces:e.faces.map(f=>`proposal-${f+1}`),kind:e.kind,projected:e.projected,physical:held?null:e.physical,observedPhysical:e.physical,...(audit.gap>1e-6?{joinGapMm:audit.gap*1000}:{}),sourceRefs:audit.sourceRefs,issues:[...audit.issues,...(r.consistency.scopeConflict?['Roof scope conflict; physical quantity held']:[])]};});
  const toPlan=(point:Vec):XY=>[point[0]/scale!,point[1]/scale!];
@@ -162,6 +165,8 @@ function imageView(s: State, conditionalPreview: boolean): RoofReviewView | null
  if(review&&review.groupResults.length){
   const rings=new Map(review.plan.faces.map(face=>[face.id,face.outer.map(asXY)]));
   v.sheetFaces=review.groupResults.flatMap(group=>group.sheetDirections.map(({id,pitch,downhill})=>({id,pitch,downhill,ring:rings.get(id)!})));
+  v.sheetEdges=geometry.edges.map(({kind,points:[a,b]},i)=>({id:`scan-edge-${i+1}`,kind,
+   a:[a.x*m!.scale,-a.y*m!.scale],b:[b.x*m!.scale,-b.y*m!.scale]}));
  }
  // For image scans the native scene's own boundary edges are visual evidence.
  // They are not silently substituted for separately interpreted scan quantities.

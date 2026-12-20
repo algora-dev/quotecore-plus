@@ -6,10 +6,11 @@ import type { Demand, Issue, Solution, SolveRequest } from './types';
 import { bounds } from './regions';
 import { fingerprint } from './math';
 import { generateDemands, offcutsFrom } from './material';
-import { proposeStockEnds, samePhysicalCuts, STOCK_END_MODEL, STOCK_END_POLICY } from './stockEnds';
+import { proposeStockEnds, proposeUnconsumedStockEnd, sameStockData, samePhysicalCuts, STOCK_END_MODEL, STOCK_END_POLICY } from './stockEnds';
 import { rebuildInventory } from './inventory';
 import { recalculateMetrics } from './receiverSafety';
 import { planSignature } from './diagnostics';
+import {protectedStockRoots} from './purchaseLedger';
 
 export interface StockLengthRow {
   demandId:string;faceId:string;laneIndex:number;beforeLengthMm:number;afterLengthMm:number;
@@ -85,4 +86,37 @@ export function refinePurchasedStock(request:SolveRequest,incumbent:Solution,val
   }catch(e){
     cancel();report.status='rejected';report.reason='refinement-failed-original-kept';report.rejectionCodes=[e instanceof Error?e.message:'Unknown refinement error'];return finish();
   }
+}
+
+/** Optional Intelligence pass. Do not trade away a purchased parent that
+ * supplies any nominal cut or is reserved in a receiver scenario. */
+export function refineUnconsumedStock(request:SolveRequest,incumbent:Solution,validate:(s:Solution)=>Issue[]):Solution {
+  const layout=incumbent.bankLayout;
+  if(!request.roof.classifiedReuseOnly||!layout||layout.stockEndRefinement?.unconsumedDemandIds||incumbent.status==='invalid'||
+    incumbent.salvage||incumbent.decisionTrace?.historic||incumbent.placements.some(p=>p.manual))return incumbent;
+  const reserved=protectedStockRoots(incumbent),primary=new Set(layout.primaryFaceIds);
+  const locked=new Set(request.faces.filter(face=>face.laneOffsetLocked).map(face=>face.id));
+  const fresh=new Set(incumbent.placements.filter(p=>p.kind==='new').map(p=>p.demandId));
+  const targets=incumbent.demands.filter(d=>fresh.has(d.id)&&!reserved.has(d.id)&&primary.has(d.faceId)&&!locked.has(d.faceId)&&
+    !layout.selfFillFaceIds?.includes(d.faceId)&&layout.receiverStockLengthByFace?.[d.faceId]===undefined&&
+    proposeUnconsumedStockEnd(d,incumbent.profile)).map(d=>d.id);
+  if(!targets.length)return incumbent;
+  try{
+    const trial=structuredClone(incumbent);
+    trial.bankLayout!.stockEndRefinement={model:STOCK_END_MODEL,
+      demandIds:[...(layout.stockEndRefinement?.demandIds??[]),...targets],unconsumedDemandIds:targets};
+    trial.demands=generateDemands(request.roof,request.faces,request.profile,request.settings,trial.bankLayout)
+      .map(d=>({...d,lap:trial.lapByFace[d.faceId]}));
+    const changed=new Set(targets);
+    const retainedDemand=(d:Demand)=>{if(!changed.has(d.id))return d;const {blank,stockEndProof,...installed}=d;return installed;};
+    if(!sameStockData(incumbent.demands.map(retainedDemand),trial.demands.map(retainedDemand)))return incumbent;
+    const retainedCuts=(cuts:Solution['offcuts'])=>cuts.filter(cut=>!changed.has(cut.sourceDemandId));
+    const rebuilt=rebuildInventory(trial.demands,trial.placements,trial.profile);
+    if(rebuilt.unresolved.length||!samePhysicalCuts(retainedCuts(incumbent.offcuts),retainedCuts(rebuilt.offcuts)))return incumbent;
+    trial.offcuts=rebuilt.offcuts;
+    recalculateMetrics(trial);
+    if(lineals(trial)>=lineals(incumbent)-1e-7||validate(trial).some(issue=>issue.severity==='error'))return incumbent;
+    trial.layoutId=planSignature(trial);
+    return trial;
+  }catch{return incumbent;}
 }

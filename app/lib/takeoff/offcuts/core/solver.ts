@@ -1,6 +1,6 @@
 import { searchGlobalBanks, coordinatedMaterialAssessment, GLOBAL_BANK_POLICY, coherentWorkflow, validateGlobalInput } from './globalBanks';
 import type { CalculationStage } from '../reliability/protocol';
-import { refinePurchasedStock } from './stockLength';
+import { refinePurchasedStock, refineUnconsumedStock } from './stockLength';
 import { validateSalvageCertificate } from './salvageModel';
 import { replayProvisionalDestinations } from './provisionalReuse';
 import { isFullWidthStock, physicalProfileWidth } from './fullWidthStock';
@@ -36,6 +36,7 @@ export interface SearchHooks {
   onCheckedCandidate?: (solution: Solution) => void;
   onProgress?: (completed: number, total: number) => void;
   shouldCancel?: () => boolean; now?: () => number;
+  trimUnconsumedStock?:boolean;
   onDecisionTrace?: (trace: DecisionTrace) => void;
   /** Advanced programmatic search policy; profile/face locks remain unchanged. */
   planSearch?: { objective: PlanObjective; attempt?: number; referenceQuality?: PlanQuality;
@@ -86,7 +87,7 @@ export function optimiseLayouts(request: SolveRequest, hooks: SearchHooks = {}):
       selected.decisionTrace.events.push({step:selected.decisionTrace.events.length+1,action:'end-specific-stock-refinement',
         message:refined.report.status==='improved'?'Removed unused square-ended stock; complete offcut families, descendants, lap and receiver certificates unchanged.':'Retained the checked purchase schedule; no unverified shorter blank can replace it.',data:{report:refined.report}});
     }
-    return selected;
+    return hooks.trimUnconsumedStock?refineUnconsumedStock(request,selected,validateSolution):selected;
   });
   // V2.22 compares complete alternative source portfolios against the checked
   // sequential incumbent. No edits to accepted inventory are made in place.

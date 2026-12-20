@@ -7,6 +7,8 @@ export type EdgeKind = 'ridge' | 'hip' | 'valley' | 'broken_hip' | 'barge' | 'sp
 export interface RoofEdge { id: string; a: Point; b: Point; kind: EdgeKind }
 export interface Outline { id: string; name: string; polygon: Ring; suggestedPitchDeg?: number }
 export interface RoofInput {
+  /** Inferred faces require a classified source cut before making reusable stock. */
+  classifiedReuseOnly?: boolean;
   schemaVersion: 1;
   quoteId: string; pageId: string; areaScopeId: string | null;
   imageRevision: string; sceneWidth: number; sceneHeight: number;
@@ -172,7 +174,7 @@ export interface BankLayout {
   installationSetout?: import('./installationAnchors').InstallationSetout;
   /** Only IDs, never user-supplied blank dimensions. Canonical regeneration recomputes every shorter blank.
    * Missing retains historical bank-envelope behaviour for existing saved plans. */
-  stockEndRefinement?: { model: 'preserve-cut-ends-v1'; demandIds: string[] };
+  stockEndRefinement?: { model: 'preserve-cut-ends-v1'; demandIds: string[]; unconsumedDemandIds?:string[] };
   primaryFaceIds: string[];
   laneOffsetByFace: Record<string, number>;
   /** Extra length applies to angled primary cuts, not short straight fillers. */

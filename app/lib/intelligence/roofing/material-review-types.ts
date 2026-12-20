@@ -22,7 +22,7 @@ export type MaterialReviewRoot = {
  stock:[number,number,number,number];
  installedPhysicalAreaM2:number; terminalReusableAreaM2:number; otherRemainderAreaM2:number;
  originalLengthMm:number; addedLengthMm:number;
- lengthBasis:'unchanged-bank-stock'|'square-end-refined'|'straight-run-longest';
+ lengthBasis:'unchanged-bank-stock'|'square-end-refined'|'unconsumed-stock-refined'|'straight-run-longest';
  removedEnd?:'upstream'|'downstream'|'both';preservedCutCount?:number;
 };
 export type MaterialReviewSection = {

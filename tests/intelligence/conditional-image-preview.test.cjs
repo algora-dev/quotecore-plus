@@ -104,6 +104,23 @@ test('pricing shows high purchased cover even with no usable offcuts',()=>{
   assert.match(html,/Review cut list/);
 });
 
+test('an unclassified angled boundary cannot produce reusable stock and is flagged in both sheet views',()=>{
+  const state=fixture({skew:15});
+  state.attempts[0].scan.geometry.edges[1].kind='uncertain';
+  const {plan}=prepareAgentMaterialPreviewWithSvgs(state,sheetSettings);
+  assert.equal(plan.status,'prepared',plan.reason);
+  assert.deepEqual(plan.unclassifiedCuts,['scan-edge-2']);
+  assert.ok(plan.groups.every(group=>group.reusedPositions===0));
+  for(const viewMode of ['cutlist','offcuts']){
+    const html=renderToStaticMarkup(createElement(MaterialPlanning,{
+      state:{...state,agentMaterialPlan:plan,agentMaterialSettings:sheetSettings},
+      component:{componentId,componentRevision,name:'Corrugate',sheetProfile:{coverMm:760}},viewMode,
+      busy:false,current:true,save:async()=>true,clear:async()=>true,
+    }));
+    assert.match(html,/Some angled edges have no classification. Classify them in Digital Takeoff/);
+  }
+});
+
 test('a measurable subset stays visible without pricing the whole roof as that subset',()=>{
   const state=fixture();
   state.attempts[0].scan.geometry.faces[1].pitch=null;

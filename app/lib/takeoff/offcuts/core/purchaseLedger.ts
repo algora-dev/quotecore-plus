@@ -5,7 +5,7 @@
 import { isFullWidthStock, physicalProfileWidth } from './fullWidthStock';
 import type { Issue, Lap, Placement, Point, Region, Solution } from './types';
 import { isStraightFiller, validStockEndProof } from './material';
-import { STOCK_END_MODEL } from './stockEnds';
+import { UNCONSUMED_STOCK_MODEL, validStockEndDirective } from './stockEnds';
 import { validateStraightRunProofs } from './straightRuns';
 import { bankLaneAudit } from './bankLanes';
 import { area, bounds, intersect, rotate180, subtract, translate, unionAll } from './regions';
@@ -22,7 +22,7 @@ export interface PurchasedRoot {
   stockAreaM2:number; installedPhysicalAreaM2:number; netCoverAreaM2:number;
   terminalReusableAreaM2:number; otherRemainderAreaM2:number; balanceErrorM2:number;
   pieces:LedgerPiece[]; unusedOffcutIds:string[];
-  originalLengthM?:number; lengthBasis?:'unchanged-bank-stock'|'square-end-refined'|'straight-run-longest'; removedEnd?:'upstream'|'downstream'|'both'; preservedCutCount?:number;
+  originalLengthM?:number; lengthBasis?:'unchanged-bank-stock'|'square-end-refined'|'unconsumed-stock-refined'|'straight-run-longest'; removedEnd?:'upstream'|'downstream'|'both'; preservedCutCount?:number;
   straightRunGroupId?:string; addedLengthM?:number;
 }
 export interface PurchaseLedger {
@@ -43,6 +43,26 @@ export function transformToRoot(r:Region,t:RootTransform):Region {
   // rotate180(r,0) = (-x,-y); the accumulated translation supplies true width.
   return translate(t.sign===-1?rotate180(r,0):r,t.x,t.y);
 }
+/** Include nominal allocations and stock reserved for any receiver scenario. */
+export function protectedStockRoots(s:Solution):Set<string> {
+  const families=s.receiverSafety?.families??[];
+  const roots=new Set(families.flatMap(family=>[...(family.freshDemandIds??[]),...(family.scenarios??[]).flatMap(scenario=>(scenario.fresh??[]).map(p=>p.rootDemandId))]));
+  const reserved=new Set(families.flatMap(family=>[...(family.sourceOffcutIds??[]),...(family.scenarios??[]).flatMap(scenario=>(scenario.reuse??[]).map(p=>p.offcutId))]));
+  for(const placement of s.placements)if(placement.kind==='reuse')reserved.add(placement.offcutId);
+  const offcuts=new Map(s.offcuts.map(offcut=>[offcut.id,offcut]));
+  for(const id of reserved){
+    // Follow the physical parent link, independently of stored root metadata.
+    let offcut=id?offcuts.get(id):undefined;
+    const visited=new Set<string>();
+    while(offcut&&!visited.has(offcut.id)){
+      visited.add(offcut.id);
+      roots.add(offcut.sourceDemandId);
+      offcut=offcut.parentOffcutId?offcuts.get(offcut.parentOffcutId):undefined;
+    }
+  }
+  return roots;
+}
+
 export function rootSheetLedger(s:Solution):PurchaseLedger {
   const issues:Issue[]=[],error=(code:string,message:string,objectId?:string)=>issues.push({severity:'error' as const,code,message,objectId});
   const ds=new Map(s.demands.map(d=>[d.id,d])),os=new Map(s.offcuts.map(o=>[o.id,o]));
@@ -73,13 +93,14 @@ export function rootSheetLedger(s:Solution):PurchaseLedger {
   // A stored exception never disables continuity. Recompute it, and require the
   // canonical layout directive + an actual unedited purchase, not a used offcut.
   const certified=new Set<string>(),endModel=s.bankLayout?.stockEndRefinement;
-  if(endModel&&(endModel.model!==STOCK_END_MODEL||!Array.isArray(endModel.demandIds)||!endModel.demandIds.length||new Set(endModel.demandIds).size!==endModel.demandIds.length))
+  if(endModel&&!validStockEndDirective(endModel))
     error('STOCK_END_PROOF','Malformed stock-end refinement; recalculate the reviewed roof.');
   const declared=new Set(Array.isArray(endModel?.demandIds)?endModel.demandIds:[]);
   for(const id of declared)if(!ds.has(id))error('STOCK_END_PROOF','Refinement references missing purchased stock.',id);
+  const reserved=protectedStockRoots(s);
   const phaseFresh=new Set(s.receiverSafety?.families.flatMap(f=>f.freshDemandIds)??[]);
   for(const d of s.demands)if(d.stockEndProof||declared.has(d.id)){
-    if(placements.get(d.id)?.kind!=='new'||placements.get(d.id)?.manual||phaseFresh.has(d.id)||!validStockEndProof(d,s.profile,s.bankLayout))
+    if(placements.get(d.id)?.kind!=='new'||placements.get(d.id)?.manual||phaseFresh.has(d.id)||(d.stockEndProof?.model===UNCONSUMED_STOCK_MODEL&&reserved.has(d.id))||!validStockEndProof(d,s.profile,s.bankLayout))
       error('STOCK_END_PROOF','The shorter stock does not preserve its canonical end allowances and complete offcut envelope.',d.id);
     else certified.add(d.id);
   }
@@ -131,7 +152,7 @@ export function rootSheetLedger(s:Solution):PurchaseLedger {
     roots.push({rootDemandId:id,faceId:d.faceId,lengthM:length/1000,widthM:width/1000,coverM:s.profile.coverMm/1000,stockAreaM2:stockArea/1e6,
       installedPhysicalAreaM2:installedArea/1e6,netCoverAreaM2:area(net)/1e6,terminalReusableAreaM2:area(reusable)/1e6,otherRemainderAreaM2:area(other)/1e6,balanceErrorM2:balance/1e6,pieces,unusedOffcutIds:terminal.map(o=>o.id),
       ...(d.stockEndProof?{originalLengthM:(bounds(d.stockEndProof.originalBlank).maxY-bounds(d.stockEndProof.originalBlank).minY)/1000,
-        lengthBasis:'square-end-refined' as const,removedEnd:d.stockEndProof.upstreamRemovedMm>1e-6?(d.stockEndProof.downstreamRemovedMm>1e-6?'both' as const:'upstream' as const):'downstream' as const,
+        lengthBasis:d.stockEndProof.model===UNCONSUMED_STOCK_MODEL?'unconsumed-stock-refined' as const:'square-end-refined' as const,removedEnd:d.stockEndProof.upstreamRemovedMm>1e-6?(d.stockEndProof.downstreamRemovedMm>1e-6?'both' as const:'upstream' as const):'downstream' as const,
         preservedCutCount:d.stockEndProof.preservedOffcutIds.length}:d.straightRunProof?{originalLengthM:d.straightRunProof.originalLengthMm/1000,
         lengthBasis:'straight-run-longest' as const,straightRunGroupId:d.straightRunProof.groupId,addedLengthM:d.straightRunProof.addedLengthMm/1000}:{})});
   }

@@ -7,6 +7,7 @@ import {MATERIAL_ADAPTER_VERSION,type AgentMaterialSettings,type AgentStockProfi
 import type {MaterialReviewGroup} from '@/app/lib/intelligence/roofing/material-review-types';
 import {MATERIAL_PALETTE,FILLER_COLOR} from '@/app/lib/takeoff/offcuts/ui/materialColors';
 import {MaterialReviewPanel} from './MaterialReviewPanel';
+import {allowSheetEndForEnd} from '@/app/lib/intelligence/roofing/sheet-eligibility';
 
 const lengthMode=(stock?:AgentStockProfile):'longest'|'exact'=>stock===undefined?'longest':stock.straightRuns?.version===2?stock.straightRuns.mode:stock.straightRuns?'longest':'exact';
 const fmt=(n:number)=>n.toLocaleString(undefined,{maximumFractionDigits:3});
@@ -25,15 +26,17 @@ type AuthoritativeCutRow={
  faces:Map<string,number>;
 };
 
-export function MaterialPlanning({state,component,busy,current,save,clear,expanded,viewMode='all',stockPreset,onSaveProfile,onSelectCovering,onOpenCutList,loadPreview}:{state:State;component?:Line;busy:boolean;current:boolean;save:(settings:AgentMaterialSettings)=>Promise<unknown>;clear:()=>Promise<unknown>;expanded?:boolean;viewMode?:'all'|'cutlist'|'offcuts'|'pricing';onOpenCutList?:()=>void;stockPreset?:AgentStockProfile;onSaveProfile?:(stock:AgentStockProfile)=>Promise<unknown>;onSelectCovering?:()=>void;loadPreview?:(coverMm:number,maxLengthMm:number,useSaved?:boolean)=>Promise<{plan?:State['agentMaterialPlan'];nativeSvgs?:Record<string,string>}|undefined>}){
+export function MaterialPlanning({state,component,busy,current,save,clear,expanded,viewMode='all',stockPreset,onSaveProfile,onSelectCovering,onOpenCutList,loadPreview}:{state:State;component?:Line;busy:boolean;current:boolean;save:(settings:AgentMaterialSettings)=>Promise<unknown>;clear:()=>Promise<unknown>;expanded?:boolean;viewMode?:'all'|'cutlist'|'offcuts'|'pricing';onOpenCutList?:()=>void;stockPreset?:AgentStockProfile;onSaveProfile?:(stock:AgentStockProfile)=>Promise<unknown>;onSelectCovering?:()=>void;loadPreview?:(coverMm:number,maxLengthMm:number,useSaved?:boolean)=>Promise<{plan?:State['agentMaterialPlan'];nativeSvgs?:Record<string,string>;previewStock?:AgentStockProfile}|undefined>}){
  const saved=state.agentMaterialSettings,plan=state.agentMaterialPlan;
  const staleBusinessRules=state.agentMaterialPreferenceOrigin?state.estimatingAgent?.issues?.find(issue=>issue.code==='memory-stock'):undefined;
  const sourceHash=currentSourceHash(state);
  const bound=component&&saved?.sourceHash===sourceHash&&saved?.componentId===component.componentId&&saved.componentRevision===component.componentRevision?saved:undefined;
  const knownWidth=component?.sheetProfile?.coverMm;
  const initial=bound??stockPreset;
+ const binding=state.estimatingAgent?.prepared?.sheetProduct;
+ const currentProduct=binding?.componentId===component?.componentId&&binding?.componentRevision===component?.componentRevision?binding:undefined;
  const fields=(stock?:AgentStockProfile)=>({coverMm:String(knownWidth??stock?.profile.coverMm??''),maxLengthMm:String(stock?.profile.maxLengthMm??25000),lengthIncrementMm:String(stock?.profile.lengthIncrementMm??1),leftLapMm:String(stock?.profile.leftLapMm??0),rightLapMm:String(stock?.profile.rightLapMm??0),endAllowanceMm:String(stock?.profile.endAllowanceMm??0),cutGapMm:String(stock?.profile.cutGapMm??5)});
- const [values,setValues]=useState(()=>fields(initial)),[reuse,setReuse]=useState(initial?.profile.allowEndForEnd??false),[rememberForProduct,setRememberForProduct]=useState(false),[stockMode,setStockMode]=useState<AgentMaterialSettings['stockMode']>(initial?.stockMode??'bank-first'),[straightMode,setStraightMode]=useState<'longest'|'exact'>(()=>lengthMode(initial)),[profileStatus,setProfileStatus]=useState(''),[savingProfile,setSavingProfile]=useState(false);
+ const [values,setValues]=useState(()=>fields(initial)),[reuse,setReuse]=useState(allowSheetEndForEnd(currentProduct,initial?.profile.allowEndForEnd)),[rememberForProduct,setRememberForProduct]=useState(false),[stockMode,setStockMode]=useState<AgentMaterialSettings['stockMode']>(initial?.stockMode??'bank-first'),[straightMode,setStraightMode]=useState<'longest'|'exact'>(()=>lengthMode(initial)),[profileStatus,setProfileStatus]=useState(''),[savingProfile,setSavingProfile]=useState(false);
  const [previewPlan,setPreviewPlan]=useState<State['agentMaterialPlan']|undefined>(undefined),[nativeSvgs,setNativeSvgs]=useState<Record<string,string>>({}),[previewBusy,setPreviewBusy]=useState(false),[previewError,setPreviewError]=useState('');
  const edited=useRef(false),touch=()=>{edited.current=true;setProfileStatus('');};
  useEffect(()=>{const chosen=bound??stockPreset;if(!chosen||edited.current)return;setValues(fields(chosen));setReuse(chosen.profile.allowEndForEnd);setStockMode(chosen.stockMode);setStraightMode(lengthMode(chosen));},[stockPreset,bound]);
@@ -42,7 +45,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
  const matching=current&&!staleBusinessRules&&plan?.sourceHash===currentSourceHash(state)&&plan?.sourceHash===saved?.sourceHash&&plan?.componentId===component?.componentId&&plan?.componentRevision===component?.componentRevision?plan:undefined;
  const fromImage=state.estimatingAgent?.extraction==='image'||state.source?.kind==='image';
  const currentMethod=matching?.adapterVersion===MATERIAL_ADAPTER_VERSION&&
-  (!fromImage||matching.geometryBasis==='measured-image-faces')&&
+  (!fromImage||matching.geometryBasis==='measured-image-faces')&&(!matching.geometryBasis||matching.faceShapeVersion===2)&&
   !(matching.status==='held'&&!matching.geometryBasis&&state.pdfEvidence?.document.roofProposal);
  const legacy=!currentMethod?matching:undefined,savedVisible=currentMethod?matching:undefined;
  const previewCover=knownWidth;
@@ -58,10 +61,12 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    if(!receipt||receipt.sourceHash!==sourceHash||receipt.componentId!==component.componentId||receipt.componentRevision!==component.componentRevision){setPreviewError('The sheet preview could not be loaded. Reopen Materials to retry.');return;}
    setPreviewPlan(receipt);
    setNativeSvgs(res.nativeSvgs??{});
+   const stock=res.previewStock;
+   if(stock&&!edited.current&&!bound&&!stockPreset){setValues(fields(stock));setReuse(stock.profile.allowEndForEnd);setStockMode(stock.stockMode);setStraightMode(lengthMode(stock));}
   }).catch(error=>{if(!cancelled)setPreviewError(error instanceof Error?error.message:'The sheet preview could not be loaded.');})
    .finally(()=>{if(!cancelled)setPreviewBusy(false);});
   return()=>{cancelled=true;};
- },[current,sourceHash,previewCover,component?.componentId,component?.componentRevision,savedVisible,staleBusinessRules,bound]);
+ },[current,sourceHash,previewCover,component?.componentId,component?.componentRevision,savedVisible,staleBusinessRules,bound,stockPreset]);
  const visible=savedVisible??(previewPlan?.sourceHash===sourceHash?previewPlan:undefined);
  const isPreviewOnly=!savedVisible&&!!visible;
  const purchase=visible?.status==='prepared'?visible.purchase:undefined;
@@ -187,6 +192,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    {staleBusinessRules&&<p role="alert" className="qc-owner-warning">{staleBusinessRules.message}</p>}
    {unavailable}
    {usageNotice}
+   {!!visible?.unclassifiedCuts?.length&&<p>Some angled edges have no classification. Classify them in Digital Takeoff before checking those edges for additional offcut reuse.</p>}
    {legacy&&<p role="status" className="qc-owner-warning">This saved sheet plan uses an earlier planning method. Review the recalculated quantities before applying them to pricing.</p>}
 
    {purchase&&<>

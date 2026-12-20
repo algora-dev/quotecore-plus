@@ -1,13 +1,13 @@
 import { validateInstallationSetout } from './installationAnchors';
 import { isFullWidthStock } from './fullWidthStock';
 import { normaliseStraightRunLengths, validStraightRunPolicy } from './straightRuns';
-import { STOCK_END_MODEL, proposeStockEnds, originalStockDemand, sameStockData } from './stockEnds';
+import { proposeUnconsumedStockEnd, validStockEndDirective, proposeStockEnds, originalStockDemand, sameStockData } from './stockEnds';
 import type { BankLayout, Demand, FaceFrame, Issue, Offcut, Point, Profile, Region, RoofEdge, RoofFace, RoofInput, SolveSettings } from './types';
 import { EPS, add, dot, mul, sub, unit, validateRing } from './math';
 import { unionAll, area, bounds, boundarySegments, components, extendY, fromRing, intersect, isMonotone, rectangle, subtract, translate } from './regions';
 import { validatePartition } from './partition';
 import { directionApproved, planningBoundary } from './directions';
-import { validateFaceDirections } from './reviewGeometry';
+import { refreshFaceBoundary, validateFaceDirections } from './reviewGeometry';
 export function frameFor(face: RoofFace, roof: RoofInput): FaceFrame {
   if (!face.flow || face.pitchDeg === null) throw new Error(`${face.name}: confirm water direction and pitch first.`);
   const v = unit(face.flow), u = { x: v.y, y: -v.x };
@@ -76,8 +76,7 @@ export function validateBankLayout(faces: RoofFace[], profile: Profile, settings
   if (settings.stockMode !== 'bank-first') throw new Error('A bank layout requires bank-first mode.');
   if(layout.stockEndRefinement){
     const q=layout.stockEndRefinement;
-    if(q.model!==STOCK_END_MODEL||!Array.isArray(q.demandIds)||!q.demandIds.length||q.demandIds.length>settings.maxSheets||
-      q.demandIds.some(id=>typeof id!=='string')||new Set(q.demandIds).size!==q.demandIds.length)throw new Error('Invalid stock-end refinement model.');
+    if(!validStockEndDirective(q,settings.maxSheets))throw new Error('Invalid stock-end refinement model.');
   }
   const ids = new Set(faces.map(f => f.id));
   if (new Set(layout.primaryFaceIds).size !== layout.primaryFaceIds.length || layout.primaryFaceIds.some(id => !ids.has(id))) throw new Error('Invalid primary face selection.');
@@ -129,6 +128,8 @@ export function generateFaceDemands(roof: RoofInput, face: RoofFace, profile: Pr
   primary = true, extraLengthMm = 0, cutLengthMm?: number, tailExtensionMm = 0, materialBankId?: string, receiverStockLengthMm?: number, measuredStraightShelves = false): Demand[] {
   const result: Demand[] = [], w = profile.coverMm, physicalWidth = w + profile.leftLapMm + profile.rightLapMm;
   const boundary = planningBoundary(face);
+  const sourceCuts=roof.classifiedReuseOnly?refreshFaceBoundary(face,roof).boundary:boundary;
+  const cuts=sourceCuts.filter(edge=>edge.kind==='hip'||edge.kind==='valley'||edge.kind==='broken_hip');
   const frame = frameFor(face, roof), local = fromRing(face.polygon.map(p => sceneToSurface(p, frame))), box = bounds(local);
   // V2.2 approval boundary: once the roofer confirms a face, its polygon and
   // run direction are authoritative cut-planning input. A concave/notched face
@@ -183,7 +184,7 @@ export function generateFaceDemands(roof: RoofInput, face: RoofFace, profile: Pr
     const receiverStock=bank&&receiverStockLengthMm!==undefined;
     const envelope = settings.stockMode === 'face-envelope' || bank && (primary||receiverStock);
     const extra = bank && primary ? extraLengthMm : 0;
-    const cutEdges: RoofEdge[] = boundary.filter(e => ['hip', 'valley', 'broken_hip'].includes(e.kind))
+    const cutEdges: RoofEdge[] = cuts
       .map(e => ({ ...e, a: sub(sceneToSurface(e.a, frame), {x: laneX, y}), b: sub(sceneToSurface(e.b, frame), {x: laneX, y}) }))
       .filter(e => Math.min(e.a.x, e.b.x) < physicalWidth - EPS && Math.max(e.a.x, e.b.x) > EPS);
     // Elevation banks share a STOCK length, never merged roof footprints.
@@ -201,8 +202,7 @@ export function generateFaceDemands(roof: RoofInput, face: RoofFace, profile: Pr
     const rawY1 = envelope ? box.maxY + profile.endAllowanceMm - y + tail : physicalBox.maxY - y;
     const len = Math.ceil((rawY1 - blankY0 - EPS) / profile.lengthIncrementMm) * profile.lengthIncrementMm;
     if (len > profile.maxLengthMm + EPS) throw new Error(`${face.name}, lane ${i + 1}: ${(len / 1000).toFixed(3)} m exceeds the profile maximum. The planner never inserts end laps to make it fit.`);
-    const reusableCut = boundary.some(edge => {
-      if (!['hip', 'valley', 'broken_hip'].includes(edge.kind)) return false;
+    const reusableCut = cuts.some(edge => {
       const a = sceneToSurface(edge.a, frame), b = sceneToSurface(edge.b, frame);
       return Math.max(a.x, b.x) >= laneX - EPS && Math.min(a.x, b.x) <= laneX + physicalWidth + EPS;
     });
@@ -229,13 +229,16 @@ export function generateDemands(roof: RoofInput, faces: RoofFace[], profile: Pro
     layout?.materialBanks?.find(b => b.faceIds.includes(face.id))?.id, layout?.receiverStockLengthByFace?.[face.id],layout?.installationSetout?.measuredFillerFaceIds.includes(face.id)));
   if (result.length > settings.maxSheets) throw new Error(`Sheet limit exceeded (${settings.maxSheets}). Check the calibration/cover or reduce the selected roof scope.`);
   if(layout?.stockEndRefinement){
-    const ids=new Set(layout.stockEndRefinement.demandIds);
+    const ids=new Set(layout.stockEndRefinement.demandIds),unconsumed=new Set(layout.stockEndRefinement.unconsumedDemandIds);
+    if(unconsumed.size&&!roof.classifiedReuseOnly)throw new Error('Unconsumed stock shortening requires an Intelligence face layout.');
     if([...ids].some(id=>!result.some(d=>d.id===id)))throw new Error('Stock-end refinement references a missing lane.');
     return result.map(d=>{
       if(!ids.has(d.id))return d;
       if(!layout.primaryFaceIds.includes(d.faceId)||layout.selfFillFaceIds?.includes(d.faceId)||layout.receiverStockLengthByFace?.[d.faceId]!==undefined)
         throw new Error('Only unprotected primary purchasing stock may use the stock-end refinement.');
-      const refined=proposeStockEnds(d,profile,layout.extraLengthByFace[d.faceId]??0,layout.tailExtensionByFace?.[d.faceId]??0,offcutsFrom);
+      if(unconsumed.has(d.id)&&faces.some(face=>face.id===d.faceId&&face.laneOffsetLocked))throw new Error('Sheet registration is locked.');
+      const refined=unconsumed.has(d.id)?proposeUnconsumedStockEnd(d,profile):
+        proposeStockEnds(d,profile,layout.extraLengthByFace[d.faceId]??0,layout.tailExtensionByFace?.[d.faceId]??0,offcutsFrom);
       if(!refined)throw new Error('This lane cannot be shortened without changing its physical cut envelope.');
       return refined;
     });
@@ -248,10 +251,11 @@ export function generateDemands(roof: RoofInput, faces: RoofFace[], profile: Pro
 export function validStockEndProof(d:Demand,profile:Profile,layout?:BankLayout):boolean {
   try{
     const proof=d.stockEndProof,q=layout?.stockEndRefinement;
-    if(!proof||proof.model!==STOCK_END_MODEL||q?.model!==STOCK_END_MODEL||!q.demandIds.includes(d.id)||
+    if(!proof||!q||!validStockEndDirective(q)||!q.demandIds.includes(d.id)||
       !layout!.primaryFaceIds.includes(d.faceId)||layout!.selfFillFaceIds?.includes(d.faceId)||layout!.receiverStockLengthByFace?.[d.faceId]!==undefined)return false;
     const original=originalStockDemand(d);
-    const expected=proposeStockEnds(original,profile,layout!.extraLengthByFace[d.faceId]??0,layout!.tailExtensionByFace?.[d.faceId]??0,offcutsFrom);
+    const expected=q.unconsumedDemandIds?.includes(d.id)?proposeUnconsumedStockEnd(original,profile):
+      proposeStockEnds(original,profile,layout!.extraLengthByFace[d.faceId]??0,layout!.tailExtensionByFace?.[d.faceId]??0,offcutsFrom);
     return !!expected&&sameStockData(expected,d);
   }catch{return false;}
 }

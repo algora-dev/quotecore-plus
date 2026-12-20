@@ -11,6 +11,10 @@ export type SheetProduct = {
   lineal: boolean;
   supported: boolean;
 };
+export function allowSheetEndForEnd(product:SheetProduct|undefined,override?:boolean):boolean {
+  return override??(product?.supported===true&&product.family==='corrugated');
+}
+
 type DrawingProfile = ProfileFamily | 'ambiguous' | null;
 type Geometry = { faces: readonly { pitch: number | null; gross: number | null }[] };
 const nonSheet = (family: DrawingProfile) =>
