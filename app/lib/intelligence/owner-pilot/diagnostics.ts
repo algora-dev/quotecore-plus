@@ -9,6 +9,8 @@ operations.add('native-quote-edit-approve');
 operations.add('agent-image-scale-evidence');
 operations.add('agent-save-roof-review');
 operations.add('agent-image-scale-confirm');
+operations.add('agent-material-preview');
+operations.add('agent-material-settings');
 operations.add('agent-pdf-footprint');
 operations.add('agent-retry-native');
 operations.add('native-workspace-seed-takeoff');

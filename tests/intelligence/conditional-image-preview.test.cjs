@@ -11,7 +11,7 @@ const {canonicalRoof} = require('../../app/lib/intelligence/roofing/canonical-re
 const {requirementReview} = require('../../app/lib/intelligence/roofing/requirements.ts');
 const {scopeText} = require('../../app/lib/intelligence/roofing/intake-scope.ts');
 const {prepareProposalCosts} = require('../../app/lib/intelligence/roofing/native-cost-review.ts');
-const {materialRoofGroups} = require('../../app/lib/intelligence/roofing/agent-material-plan.ts');
+const {materialRoofGroups,prepareAgentMaterialPreviewWithSvgs,currentMaterialPurchase} = require('../../app/lib/intelligence/roofing/agent-material-plan.ts');
 const {analyse} = require('../../app/lib/intelligence/structured-geometry/core.ts');
 const {imageScanReview} = require('../../app/lib/intelligence/structured-geometry/image-scan-review.ts');
 const {buildRoofReview} = require('../../app/lib/intelligence/structured-geometry/roof-review-view.ts');
@@ -22,6 +22,7 @@ const {derivePerimeterFeatures} = require('../../app/lib/intelligence/structured
 const originalCss = require.extensions['.css'];
 require.extensions['.css'] = () => {};
 const {UnifiedRoofReview} = require('../../app/components/intelligence/UnifiedRoofReview.tsx');
+const {MaterialPlanning} = require('../../app/components/intelligence/MaterialPlanning.tsx');
 if (originalCss) require.extensions['.css'] = originalCss;
 else delete require.extensions['.css'];
 
@@ -58,6 +59,63 @@ function fixture({skew=0.4,groups=1} = {}) {
       tried:[1],group:null,receipts:[],message:'Review roof',revision:4,reviewPreparedAt:at},
   };
 }
+
+const componentId='11111111-1111-4111-8111-111111111111',componentRevision='d'.repeat(64);
+const sheetSettings={version:1,sourceHash:hash,componentId,componentRevision,stockMode:'bank-first',confirmed:true,
+  profile:{id:'synthetic sheets',coverMm:760,leftLapMm:0,rightLapMm:0,endAllowanceMm:0,cutGapMm:5,
+    maxLengthMm:25000,lengthIncrementMm:1,allowEndForEnd:false,rulesConfirmed:true}};
+
+test('separate roof planes still produce a complete cut list and map without assumed offcut savings',()=>{
+  const state=fixture({skew:3,groups:2}),before=JSON.stringify(state);
+  assert.equal(imageScanReview(state).document,null);
+  assert.ok(buildRoofReview(state).edges.every(edge=>edge.physical===null));
+  const {plan,nativeSvgs}=prepareAgentMaterialPreviewWithSvgs(state,sheetSettings);
+  assert.equal(plan.status,'prepared',plan.reason);
+  assert.equal(plan.geometryBasis,'measured-image-faces');
+  assert.deepEqual(plan.groups.flatMap(group=>group.faceIds),['scan-face-1','scan-face-2','scan-face-3','scan-face-4']);
+  assert.ok(plan.purchase.newSheets>0);
+  assert.equal(plan.purchase.newSheets,plan.purchase.purchaseRows.length);
+  assert.equal(plan.groups[0].reusedPositions,0);
+  assert.ok(plan.groups[0].review);
+  assert.ok(nativeSvgs['image-faces'].includes('<svg'));
+  near(plan.purchase.netRoofAreaM2,imageScanReview(state).gross);
+  assert.ok(plan.purchase.suppliedCoverAreaM2>=plan.purchase.netRoofAreaM2);
+  assert.equal(plan.orderReady,false);
+  assert.equal(JSON.stringify(state),before);
+  const saved={...state,agentMaterialPlan:plan,agentMaterialSettings:sheetSettings};
+  assert.deepEqual(currentMaterialPurchase(saved,componentId,componentRevision),plan.purchase);
+  const changed=structuredClone(saved);
+  changed.attempts[0].scan.geometry.faces[0].pitch=32;
+  assert.equal(currentMaterialPurchase(changed,componentId,componentRevision),null);
+});
+
+test('pricing shows high purchased cover even with no usable offcuts',()=>{
+  const state=fixture(),rules={...sheetSettings,profile:{...sheetSettings.profile,coverMm:3000}};
+  const {plan}=prepareAgentMaterialPreviewWithSvgs(state,rules);
+  assert.equal(plan.status,'prepared',plan.reason);
+  const html=renderToStaticMarkup(createElement(MaterialPlanning,{
+    state:{...state,agentMaterialPlan:plan,agentMaterialSettings:rules},
+    component:{componentId,componentRevision,name:'Corrugate',sheetProfile:{coverMm:3000}},viewMode:'pricing',
+    busy:false,current:true,save:async()=>true,clear:async()=>true,onOpenCutList:()=>{},
+  }));
+  assert.match(html,/Review material allowance/);
+  assert.match(html,/20% extra cover/);
+  assert.match(html,/New stock for every position/);
+  assert.match(html,/Review cut list/);
+});
+
+test('a measurable subset stays visible without pricing the whole roof as that subset',()=>{
+  const state=fixture();
+  state.attempts[0].scan.geometry.faces[1].pitch=null;
+  const {plan}=prepareAgentMaterialPreviewWithSvgs(state,sheetSettings);
+  assert.equal(plan.status,'prepared',plan.reason);
+  assert.deepEqual(plan.unplannedFaces,['F2']);
+  assert.deepEqual(plan.groups[0].faceIds,['scan-face-1']);
+  const saved={...state,agentMaterialPlan:plan,agentMaterialSettings:sheetSettings};
+  assert.equal(currentMaterialPurchase(saved,componentId,componentRevision),null);
+  delete plan.unplannedFaces;
+  assert.equal(currentMaterialPurchase(saved,componentId,componentRevision),null,'Removing the missing face marker invalidates the receipt');
+});
 
 function commercialSnapshot(state) {
   const id = n => String(n).repeat(8)+'-1111-4111-8111-111111111111';

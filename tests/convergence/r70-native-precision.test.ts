@@ -8,6 +8,10 @@ import {proposalVertices,parseProposalCorrection} from '../../app/lib/intelligen
 import {preparePdfPrecision,recoverRoofProposal,validatePrecisionMoves,samePdfGeometryForPrecisionRefresh} from '../../app/lib/intelligence/structured-geometry/roof-proposal-continuity';
 import {autoCalibration,nextCalibration,type AgentCalibration} from '../../app/lib/intelligence/owner-pilot/agent-calibration';
 
+import {initialState} from '../../app/lib/intelligence/owner-pilot/core';
+import {prepareAgentMaterialPreviewWithSvgs} from '../../app/lib/intelligence/roofing/agent-material-plan';
+import {buildRoofReview} from '../../app/lib/intelligence/structured-geometry/roof-review-view';
+
 const sourceHash='c'.repeat(64),near=(a:number,b:number,tolerance=1e-8)=>assert.ok(Math.abs(a-b)<tolerance,`${a} != ${b}`);
 function gable(delta=.02,pitches=[25,25],width=.3):PdfPaths{
  const a:XY=[60,10],b:XY=[60+delta,110],outline:XY[]=[[10,10],[110,10],[110,110],[10,110]],faces:XY[][]=[[[10,10],a,b,[10,110]],[a,[110,10],[110,110],b]];
@@ -25,6 +29,27 @@ function hip():PdfPaths{
 }
 const calibration=(p:PdfPaths,denominator=100):AgentCalibration=>({sourceHash:p.sourceHash,page:p.page,denominator,method:'provisional',refs:[],version:1});
 const gaps=(r:NonNullable<ReturnType<typeof roofProposalReview>>)=>r.consistency.edges.filter(e=>e.gap>1e-6);
+
+test('PDF fall arrows drive full sheet quantities even when a shared edge cannot be joined',()=>{
+ const p=gable(.8,[18,36],.1),agentCalibration=calibration(p);
+ const state={...initialState('Gable test','Roof covering'),source:{hash:sourceHash,name:'synthetic.pdf',bytes:1},
+  pdfNativePage:p.page,pdfEvidence:{document:p,agentCalibration},
+  dossier:{schemaVersion:1 as const,sourceHash,pageCount:1,truncated:false,engine:'Synthetic source',pages:[]},estimatingAgent:{version:1 as const,sourceHash,mode:'native' as const,
+   stage:'review' as const,page:1,tried:[1],group:null,receipts:[],revision:1,message:'Synthetic'}};
+ const view=buildRoofReview(state)!;
+ assert.equal(view.sheetFaces?.length,2);
+ assert.ok(view.edges.some(edge=>edge.physical===null));
+ const {plan,nativeSvgs}=prepareAgentMaterialPreviewWithSvgs(state,{
+  version:1,sourceHash,componentId:'11111111-1111-4111-8111-111111111111',componentRevision:'d'.repeat(64),
+  profile:{id:'Synthetic sheets',coverMm:760,leftLapMm:0,rightLapMm:0,cutGapMm:5,endAllowanceMm:0,
+   maxLengthMm:25000,lengthIncrementMm:1,allowEndForEnd:false,rulesConfirmed:true},stockMode:'bank-first',confirmed:true});
+ assert.equal(plan.status,'prepared',plan.reason);
+ assert.equal(plan.geometryBasis,'measured-pdf-faces');
+ assert.equal(plan.provisional,true);
+ assert.deepEqual(plan.groups[0].faceIds,['proposal-1','proposal-2']);
+ near(plan.purchase!.netRoofAreaM2,view.faces.reduce((area,face)=>area+face.gross!,0));
+ assert.ok(nativeSvgs['pdf-faces']?.includes('<svg'));
+});
 
 test('source-bounded gable recovery fixes rounding and preserves topology, source and native plane validation',async()=>{
  const p=gable(),original=JSON.stringify(p),cal=calibration(p),before=roofProposalReview(p,undefined,undefined,cal)!;

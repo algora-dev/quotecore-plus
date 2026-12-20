@@ -208,7 +208,7 @@ export function optimiseAlternative(request: SolveRequest, options: AlternativeP
     message:objective==='simpler'?`No worthwhile simpler plan was found within ${cap}% extra material (maximum 10 m² of cover). Your current plan has been kept. This is a bounded search, not proof that no alternative exists.`
       :'No worthwhile lower-material plan was found within the cutting-work limits. Smaller savings need almost unchanged cutting work. Your current plan has been kept. This is a bounded search, not proof of an optimum.'};
 }
-export function optimiseLegacy(request: SolveRequest, hooks: SearchHooks = {}): Solution {
+export function optimiseLegacy(request: SolveRequest, hooks: SearchHooks = {}, options: {newStockOnly?:boolean} = {}): Solution {
   const clock = hooks.now ?? (() => performance.now()), started = clock();
   const issues = validateInputs(request.roof, request.faces, request.profile, request.settings);
   const errors = issues.filter(i => i.severity === 'error'); if (errors.length) throw new Error(errors.map(i => i.message).join('\n'));
@@ -237,7 +237,7 @@ export function optimiseLegacy(request: SolveRequest, hooks: SearchHooks = {}): 
   let bestPlacements: Placement[] = baseDemands.map(d => ({ demandId: d.id, kind: 'new', rotation: 0, translateY: 0 }));
   let bestOffcuts = baseDemands.flatMap(d => offcutsFrom(d, request.profile));
   let bestLaps = baseLaps, bestCost = baseline, completed = 0, budgetReached = false;
-  const total = Math.min(request.settings.maxTrials, masks.length * orderings.length);
+  const total = options.newStockOnly ? 0 : Math.min(request.settings.maxTrials, masks.length * orderings.length);
   outer: for (let trial = 0; trial < total; trial++) {
     if (hooks.shouldCancel?.()) throw new Error('Offcut search cancelled.');
     if (clock() - started > request.settings.maxMilliseconds) { budgetReached = true; break; }

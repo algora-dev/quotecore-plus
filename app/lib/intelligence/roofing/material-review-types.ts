@@ -8,7 +8,7 @@ export type MaterialReviewPosition = {
  id:string; label:string; faceId:string; laneIndex:number;
  polygons:MaterialPoint[][]; requiredBands:MaterialBand[];
  /** Actual intact stock supplied at this position, before site trimming. */
- suppliedBands?:MaterialBand[]; installedWidthMm?:number; suppliedWidthMm?:number;
+ suppliedBands?:MaterialBand[]; trimRequired?:boolean; installedWidthMm?:number; suppliedWidthMm?:number;
  requiredLengthMm:number; coverLengthMm:number; originalBlankLengthMm:number;
  rootId:string; kind:'new'|'reuse'; role:MaterialRole; sectionIds:string[];
  donorId?:string; sourceOffcutId?:string; cutKind?:string;

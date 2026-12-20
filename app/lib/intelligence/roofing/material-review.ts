@@ -3,7 +3,7 @@
 import type {Draft,Point,Region} from '../../takeoff/offcuts/core/types';
 import {materialAtDestination} from '../../takeoff/offcuts/core/inventory';
 import {FULL_WIDTH_STOCK_MODEL} from '../../takeoff/offcuts/core/fullWidthStock';
-import {bandRing,bounds} from '../../takeoff/offcuts/core/regions';
+import {area,bandRing,bounds} from '../../takeoff/offcuts/core/regions';
 import {demandPointToScene,isStraightFiller} from '../../takeoff/offcuts/core/material';
 import {fingerprint} from '../../takeoff/offcuts/core/math';
 import {rootSheetLedger,type PurchaseLedger} from '../../takeoff/offcuts/core/purchaseLedger';
@@ -34,7 +34,9 @@ export function buildMaterialReview(draft:Draft,quantity?:QuantitySummary,ledger
   const offcut=placement.kind==='reuse'?offcuts.get(placement.offcutId??''):undefined;
   check(placement.kind==='new'||offcut&&demands.has(offcut.sourceDemandId),'The source of a reused sheet is missing.');
   const proof=d!.straightRunProof;
-  return {id:d!.id,label:`P${i+1}`,faceId:d!.faceId,laneIndex:d!.laneIndex,polygons:d!.cover.map(b=>bandRing(b).map(p=>xy(demandPointToScene(p,d!)))),requiredBands:bands(d!.required),suppliedBands:bands(offcut?materialAtDestination(offcut,placement):d!.blank),installedWidthMm:bounds(d!.required).maxX-bounds(d!.required).minX,suppliedWidthMm:d!.widthMm,requiredLengthMm:length(d!.required),coverLengthMm:length(d!.cover),originalBlankLengthMm:proof?.originalLengthMm??length(d!.stockEndProof?.originalBlank??d!.blank),rootId:location!.root.rootDemandId,kind:placement.kind,role:ownSections[0].role,sectionIds:ownSections.map(section=>section.id),
+  const supplied=offcut?materialAtDestination(offcut,placement):d!.blank;
+  const trimRequired=!!offcut&&area(supplied)-area(d!.required)>1;
+  return {id:d!.id,label:`P${i+1}`,faceId:d!.faceId,laneIndex:d!.laneIndex,polygons:d!.cover.map(b=>bandRing(b).map(p=>xy(demandPointToScene(p,d!)))),requiredBands:bands(d!.required),suppliedBands:bands(supplied),...(trimRequired?{trimRequired}:{}),installedWidthMm:bounds(d!.required).maxX-bounds(d!.required).minX,suppliedWidthMm:d!.widthMm,requiredLengthMm:length(d!.required),coverLengthMm:length(d!.cover),originalBlankLengthMm:proof?.originalLengthMm??length(d!.stockEndProof?.originalBlank??d!.blank),rootId:location!.root.rootDemandId,kind:placement.kind,role:ownSections[0].role,sectionIds:ownSections.map(section=>section.id),
    ...(offcut?{donorId:offcut.sourceDemandId,sourceOffcutId:offcut.id,...(offcut.cutKind?{cutKind:offcut.cutKind}:{})}:{}),rotation:placement.rotation,translateY:placement.translateY,generation:location!.piece.generation,toRoot:{...location!.piece.toRoot},originalLeftEdgeAt:location!.piece.originalLeftEdgeAt,...(proof?{straightRunId:proof.groupId}:{})};
  });
  const roots:MaterialReviewRoot[]=q.purchaseRows.map(row=>{

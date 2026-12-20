@@ -1116,7 +1116,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(preview&&(body.componentId!==sheet.componentId||body.componentRevision!==sheet.componentRevision))throw Error('The preview product changed. Refresh prices.');
    const settings=parseAgentMaterialSettings(!preview?body.settings:body.useSaved===true?s.agentMaterialSettings:{
     version:1,sourceHash,componentId:sheet.componentId,componentRevision:sheet.componentRevision,
-    profile:{id:'component:'+sheet.componentId,coverMm:body.coverMm,maxLengthMm:body.maxLengthMm,lengthIncrementMm:body.lengthIncrementMm,leftLapMm:0,rightLapMm:0,endAllowanceMm:0,cutGapMm:5,allowEndForEnd:true,rulesConfirmed:true},
+    profile:{id:'component:'+sheet.componentId,coverMm:body.coverMm,maxLengthMm:body.maxLengthMm,lengthIncrementMm:body.lengthIncrementMm,leftLapMm:0,rightLapMm:0,endAllowanceMm:0,cutGapMm:5,allowEndForEnd:false,rulesConfirmed:true},
     stockMode:'bank-first',straightRuns:{version:2,mode:'longest'},confirmed:true,
    });
    if(settings.sourceHash!==sourceHash||settings.componentId!==sheet.componentId||settings.componentRevision!==sheet.componentRevision)throw Error('These sheet settings belong to another covering or source.');
@@ -1129,6 +1129,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    }
    const next={...invalidateAgentReview(s),agentMaterialSettings:settings,agentMaterialPlan:undefined,agentMaterialPreferenceOrigin:undefined,agentMaterialPreferenceDismissal:undefined};
    const agentMaterialPlan=prepareAgentMaterialPlan(next,settings);
+   if(agentMaterialPlan.unplannedFaces?.length)throw Error('Finish checking '+agentMaterialPlan.unplannedFaces.join(', ')+' before applying sheet quantities to quote pricing.');
    return {job:await persist(row,{...next,agentMaterialPlan},{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,message:agentMaterialPlan.status==='prepared'?'Native sheet plan retained. Pricing purchased material while retaining measured installation quantities.':'Measured roof retained. Sheet planning needs review: '+agentMaterialPlan.reason})};
   }
   if(action==='agent-material-clear'){

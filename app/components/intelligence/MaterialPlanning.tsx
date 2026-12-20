@@ -25,39 +25,52 @@ type AuthoritativeCutRow={
  faces:Map<string,number>;
 };
 
-export function MaterialPlanning({state,component,busy,current,save,clear,expanded,viewMode='all',stockPreset,onSaveProfile,onSelectCovering,loadPreview}:{state:State;component?:Line;busy:boolean;current:boolean;save:(settings:AgentMaterialSettings)=>Promise<unknown>;clear:()=>Promise<unknown>;expanded?:boolean;viewMode?:'all'|'cutlist'|'offcuts';stockPreset?:AgentStockProfile;onSaveProfile?:(stock:AgentStockProfile)=>Promise<unknown>;onSelectCovering?:()=>void;loadPreview?:(coverMm:number,maxLengthMm:number,useSaved?:boolean)=>Promise<{plan?:State['agentMaterialPlan'];nativeSvgs?:Record<string,string>}|undefined>}){
+export function MaterialPlanning({state,component,busy,current,save,clear,expanded,viewMode='all',stockPreset,onSaveProfile,onSelectCovering,onOpenCutList,loadPreview}:{state:State;component?:Line;busy:boolean;current:boolean;save:(settings:AgentMaterialSettings)=>Promise<unknown>;clear:()=>Promise<unknown>;expanded?:boolean;viewMode?:'all'|'cutlist'|'offcuts'|'pricing';onOpenCutList?:()=>void;stockPreset?:AgentStockProfile;onSaveProfile?:(stock:AgentStockProfile)=>Promise<unknown>;onSelectCovering?:()=>void;loadPreview?:(coverMm:number,maxLengthMm:number,useSaved?:boolean)=>Promise<{plan?:State['agentMaterialPlan'];nativeSvgs?:Record<string,string>}|undefined>}){
  const saved=state.agentMaterialSettings,plan=state.agentMaterialPlan;
  const staleBusinessRules=state.agentMaterialPreferenceOrigin?state.estimatingAgent?.issues?.find(issue=>issue.code==='memory-stock'):undefined;
- const bound=component&&saved?.componentId===component.componentId&&saved.componentRevision===component.componentRevision?saved:undefined;
+ const sourceHash=currentSourceHash(state);
+ const bound=component&&saved?.sourceHash===sourceHash&&saved?.componentId===component.componentId&&saved.componentRevision===component.componentRevision?saved:undefined;
  const knownWidth=component?.sheetProfile?.coverMm;
  const initial=bound??stockPreset;
  const fields=(stock?:AgentStockProfile)=>({coverMm:String(knownWidth??stock?.profile.coverMm??''),maxLengthMm:String(stock?.profile.maxLengthMm??25000),lengthIncrementMm:String(stock?.profile.lengthIncrementMm??1),leftLapMm:String(stock?.profile.leftLapMm??0),rightLapMm:String(stock?.profile.rightLapMm??0),endAllowanceMm:String(stock?.profile.endAllowanceMm??0),cutGapMm:String(stock?.profile.cutGapMm??5)});
- const [values,setValues]=useState(()=>fields(initial)),[reuse,setReuse]=useState(initial?.profile.allowEndForEnd??true),[rememberForProduct,setRememberForProduct]=useState(false),[stockMode,setStockMode]=useState<AgentMaterialSettings['stockMode']>(initial?.stockMode??'bank-first'),[straightMode,setStraightMode]=useState<'longest'|'exact'>(()=>lengthMode(initial)),[profileStatus,setProfileStatus]=useState(''),[savingProfile,setSavingProfile]=useState(false);
- const [previewPlan,setPreviewPlan]=useState<State['agentMaterialPlan']|undefined>(undefined),[nativeSvgs,setNativeSvgs]=useState<Record<string,string>>({}),[previewBusy,setPreviewBusy]=useState(false);
+ const [values,setValues]=useState(()=>fields(initial)),[reuse,setReuse]=useState(initial?.profile.allowEndForEnd??false),[rememberForProduct,setRememberForProduct]=useState(false),[stockMode,setStockMode]=useState<AgentMaterialSettings['stockMode']>(initial?.stockMode??'bank-first'),[straightMode,setStraightMode]=useState<'longest'|'exact'>(()=>lengthMode(initial)),[profileStatus,setProfileStatus]=useState(''),[savingProfile,setSavingProfile]=useState(false);
+ const [previewPlan,setPreviewPlan]=useState<State['agentMaterialPlan']|undefined>(undefined),[nativeSvgs,setNativeSvgs]=useState<Record<string,string>>({}),[previewBusy,setPreviewBusy]=useState(false),[previewError,setPreviewError]=useState('');
  const edited=useRef(false),touch=()=>{edited.current=true;setProfileStatus('');};
  useEffect(()=>{const chosen=bound??stockPreset;if(!chosen||edited.current)return;setValues(fields(chosen));setReuse(chosen.profile.allowEndForEnd);setStockMode(chosen.stockMode);setStraightMode(lengthMode(chosen));},[stockPreset,bound]);
  const labels:Record<keyof typeof values,string>={coverMm:'Effective cover (mm)',maxLengthMm:'Maximum stock length (mm)',lengthIncrementMm:'Stock length increment (mm)',leftLapMm:'Left side allowance (mm)',rightLapMm:'Right side allowance (mm)',endAllowanceMm:'End allowance (mm)',cutGapMm:'Cut clearance (mm)'};
  const valid=Object.values(values).every(v=>v.trim()!==''&&Number.isFinite(Number(v))&&Number(v)>=0)&&Number(values.coverMm)>=100&&Number(values.coverMm)<=3000&&Number(values.maxLengthMm)>=100&&Number(values.maxLengthMm)<=30000&&Number(values.lengthIncrementMm)>=1&&Number(values.lengthIncrementMm)<=100&&Number(values.leftLapMm)<=300&&Number(values.rightLapMm)<=300&&Number(values.endAllowanceMm)<=500&&Number(values.cutGapMm)<=100;
  const matching=current&&!staleBusinessRules&&plan?.sourceHash===currentSourceHash(state)&&plan?.sourceHash===saved?.sourceHash&&plan?.componentId===component?.componentId&&plan?.componentRevision===component?.componentRevision?plan:undefined;
- const legacy=matching&&matching.adapterVersion!==MATERIAL_ADAPTER_VERSION?matching:undefined,savedVisible=matching?.adapterVersion===MATERIAL_ADAPTER_VERSION?matching:undefined;
- const sourceHash=currentSourceHash(state);
+ const fromImage=state.estimatingAgent?.extraction==='image'||state.source?.kind==='image';
+ const currentMethod=matching?.adapterVersion===MATERIAL_ADAPTER_VERSION&&
+  (!fromImage||matching.geometryBasis==='measured-image-faces')&&
+  !(matching.status==='held'&&!matching.geometryBasis&&state.pdfEvidence?.document.roofProposal);
+ const legacy=!currentMethod?matching:undefined,savedVisible=currentMethod?matching:undefined;
  const previewCover=knownWidth;
  const loadPreviewRef=useRef(loadPreview);loadPreviewRef.current=loadPreview;
  useEffect(()=>{
   if(!loadPreviewRef.current||!current||!sourceHash||!component||!previewCover||savedVisible||staleBusinessRules)return;
   let cancelled=false;
   setPreviewBusy(true);
-  void loadPreviewRef.current(previewCover,25000,false).then(res=>{
+  setPreviewError('');
+  void loadPreviewRef.current(previewCover,25000,!!bound).then(res=>{
    const receipt=res?.plan;
-   if(cancelled||!receipt||receipt.sourceHash!==sourceHash||receipt.componentId!==component.componentId||receipt.componentRevision!==component.componentRevision)return;
+   if(cancelled)return;
+   if(!receipt||receipt.sourceHash!==sourceHash||receipt.componentId!==component.componentId||receipt.componentRevision!==component.componentRevision){setPreviewError('The sheet preview could not be loaded. Reopen Materials to retry.');return;}
    setPreviewPlan(receipt);
    setNativeSvgs(res.nativeSvgs??{});
-  }).finally(()=>{if(!cancelled)setPreviewBusy(false);});
+  }).catch(error=>{if(!cancelled)setPreviewError(error instanceof Error?error.message:'The sheet preview could not be loaded.');})
+   .finally(()=>{if(!cancelled)setPreviewBusy(false);});
   return()=>{cancelled=true;};
- },[current,sourceHash,previewCover,component?.componentId,component?.componentRevision,savedVisible,staleBusinessRules]);
+ },[current,sourceHash,previewCover,component?.componentId,component?.componentRevision,savedVisible,staleBusinessRules,bound]);
  const visible=savedVisible??(previewPlan?.sourceHash===sourceHash?previewPlan:undefined);
  const isPreviewOnly=!savedVisible&&!!visible;
  const purchase=visible?.status==='prepared'?visible.purchase:undefined;
+ const partial=visible?.unplannedFaces?.length?visible.unplannedFaces:undefined;
+ const extraCover=purchase?purchase.suppliedCoverAreaM2-purchase.netRoofAreaM2:0;
+ const excessPercent=purchase&&extraCover>=2?100*extraCover/purchase.netRoofAreaM2:0;
+ const usageNotice=purchase&&excessPercent>=15?<p className="qc-owner-warning">Review material allowance. The cut list uses <strong>{Math.round(excessPercent)}% extra cover</strong> ({fmt(purchase.suppliedCoverAreaM2)} m² of sheet cover for {fmt(purchase.netRoofAreaM2)} m² of measured sloped roof). Check the layout before pricing.</p>:null;
+ const previewProblem=previewError||(visible?.status==='held'?visible.reason:undefined);
+ const unavailable=partial?<p className="qc-owner-warning">Partial sheet plan. Check the pitch or fall direction for {partial.join(', ')} before using the cut list for whole-roof pricing.</p>:previewProblem?<p className="qc-owner-warning">{previewProblem}</p>:null;
  const reviewGroups:MaterialReviewGroup[]=useMemo(()=>visible?.groups.flatMap(group=>group.review?[{id:group.id,label:group.label,review:group.review}]:[])??[],[visible]);
 
  // Build the authoritative Cut List directly from purchase.purchaseRows so large
@@ -97,7 +110,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
  const stock=():AgentStockProfile=>({profile:{id:`component:${component!.componentId}`,...Object.fromEntries(Object.entries(values).map(([key,value])=>[key,Number(value)])) as Omit<AgentMaterialSettings['profile'],'id'|'allowEndForEnd'|'rulesConfirmed'>,allowEndForEnd:reuse,rulesConfirmed:true},stockMode,straightRuns:{version:2 as const,mode:straightMode}});
 
  const applySettings=async()=>{
-  if(!component||busy||!current||!valid||Number(values.coverMm)!==knownWidth)return;
+  if(!component||busy||!current||!valid||partial||Number(values.coverMm)!==knownWidth)return;
   const profile=stock();
   const savedPlan=await save({version:1,sourceHash:currentSourceHash(state)!,componentId:component.componentId,componentRevision:component.componentRevision,...profile,confirmed:true});
   if(savedPlan!==false&&rememberForProduct&&onSaveProfile){
@@ -131,12 +144,20 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    </details>
    {onSaveProfile&&<label className="qc-owner-check"><input type="checkbox" checked={rememberForProduct} disabled={busy||savingProfile} onChange={e=>setRememberForProduct(e.target.checked)}/>Remember these rules for future jobs using this product</label>}
    <div className="qc-owner-actions">
-    <QcButton variant="primary" disabled={busy||savingProfile||!current||!valid||Number(values.coverMm)!==knownWidth} onClick={()=>void applySettings()}>{purchase&&!isPreviewOnly?'Recalculate cut list & offcuts':'Apply these sheet lengths to pricing'}</QcButton>
+    <QcButton variant="primary" disabled={busy||savingProfile||!current||!valid||!!partial||Number(values.coverMm)!==knownWidth} onClick={()=>void applySettings()}>{purchase&&!isPreviewOnly?'Recalculate cut list & offcuts':'Apply these sheet lengths to pricing'}</QcButton>
     {saved&&<QcButton variant="ghost" disabled={busy} onClick={()=>void clear()}>Use measured area instead</QcButton>}
    </div>
    {profileStatus&&<p role="status">{profileStatus}</p>}
   </details>
  ):null;
+
+ if(viewMode==='pricing')return <section className="qc-owner-card" aria-label="Sheet quantities for pricing">
+  <h3>Sheet quantities</h3>
+  {previewBusy&&!purchase&&<p role="status">Calculating sheet lengths…</p>}
+  {unavailable}
+  {purchase&&<><p><strong>{purchase.newSheets} new sheets · {fmt(purchase.purchasedLinealM)} lm</strong> · {totalReusedPositions?totalReusedPositions+' positions covered by offcuts':'New stock for every position'}{isPreviewOnly&&!partial?' · preview, ready to review':''}</p>{usageNotice}</>}
+  {onOpenCutList&&<QcButton size="sm" onClick={onOpenCutList}>Review cut list</QcButton>}
+ </section>;
 
  if(!component){
   return <section className="qc-owner-card"><h3>{viewMode==='offcuts'?'Offcuts map':'Sheet cut list'}</h3><p>No sheet roofing covering is assigned yet. Pick a long-run covering component from your library to calculate the exact cut list and installer offcuts map.</p>{onSelectCovering&&<div className="qc-owner-actions"><QcButton variant="primary" disabled={busy} onClick={onSelectCovering}>+ Choose roof covering component</QcButton></div>}</section>;
@@ -147,15 +168,15 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    <div className="qc-owner-line" style={{alignItems:'center'}}>
     <div>
      <h3 style={{margin:0}}>{viewMode==='offcuts'?'Installer offcuts map':viewMode==='cutlist'?'Sheet cut list':'Sheet layout & offcuts'}</h3>
-     <p style={{margin:'4px 0 0'}}><strong>{component.name}</strong>{systemBadge?` · ${systemBadge}`:isPreviewOnly?` · Derived from native Offcuts engine (${previewCover} mm cover · 25 m max · bank-first)`:knownWidth?` · ${knownWidth} mm effective cover`:''}</p>
+     <p style={{margin:'4px 0 0'}}><strong>{component.name}</strong>{systemBadge?` · ${systemBadge}`:isPreviewOnly?` · ${previewCover} mm effective cover`:knownWidth?` · ${knownWidth} mm effective cover`:''}</p>
     </div>
     {purchase&&<span className="qc-intel-pill" data-tone={isPreviewOnly?'accent':'success'}>{purchase.newSheets} sheets · {fmt(purchase.purchasedLinealM)} lm{isPreviewOnly?' (preview)':''}</span>}
    </div>
 
    {previewBusy&&!purchase&&<p role="status" style={{margin:0,fontSize:13}}>Running native Offcuts generator &amp; deriving sheet cut list…</p>}
-   {isPreviewOnly&&purchase&&<div className="qc-intel-spec-banner">
+   {isPreviewOnly&&purchase&&!partial&&<div className="qc-intel-spec-banner">
     <div>
-     <strong style={{fontSize:13}}>Offcuts generator layout &amp; cut list ({previewCover} mm cover · 25 m max · shared offcut bank)</strong>
+     <strong style={{fontSize:13}}>Sheet layout &amp; cut list ({purchase.effectiveCoverMm} mm effective cover)</strong>
      <p style={{margin:'2px 0 0',fontSize:12,color:'var(--qc-text-secondary)'}}>{component?`Roof coverage (${fmt(purchase.netRoofAreaM2)} m²) → Offcuts engine (${purchase.newSheets} new parent sheets + ${totalReusedPositions} reused offcuts). Click Apply to lock into quote pricing.`:'No library covering component assigned yet — showing native long-run offcuts layout. Choose a component to price these sheets.'}</p>
     </div>
     <div className="qc-owner-actions">
@@ -164,8 +185,9 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    </div>}
 
    {staleBusinessRules&&<p role="alert" className="qc-owner-warning">{staleBusinessRules.message}</p>}
-   {visible?.status==='held'&&<p role="alert" className="qc-owner-warning">{visible.reason}</p>}
-   {legacy&&<p role="status" className="qc-owner-warning">This saved sheet plan predates the current full-width stock rules. Recalculate below before using its purchase quantity.</p>}
+   {unavailable}
+   {usageNotice}
+   {legacy&&<p role="status" className="qc-owner-warning">This saved sheet plan uses an earlier planning method. Review the recalculated quantities before applying them to pricing.</p>}
 
    {purchase&&<>
     {/* Authoritative 4-KPI Cut & Offcut Summary */}

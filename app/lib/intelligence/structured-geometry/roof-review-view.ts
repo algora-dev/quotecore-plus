@@ -28,6 +28,7 @@ export type RoofReviewGroup = {
 export type RoofReviewView={
  sourceHash:string;page?:number;sourceName:string;method:'native-pdf'|'native-model'|'image-scan';
  frame:string;scaleStatus:string;provisional:boolean;faces:RoofReviewFace[];edges:RoofReviewEdge[];groups:RoofReviewGroup[];
+ sheetFaces?:{id:string;ring:XY[];pitch:number;downhill:number}[];
  issues:string[];unresolvedLines:{a:XY;b:XY;label:string}[];observations:{page:number;excerpt:string}[];
  drawingNotes?:string[];
  boundaryProvenance?:NonNullable<ReturnType<typeof proposalBoundaryProvenance>>;
@@ -64,6 +65,12 @@ function proposalView(s:State,p:PdfPaths):RoofReviewView{
  v.frame='Original PDF points, bottom-left origin';v.provisional=r.calibrationStatus==='provisional';
  v.scaleStatus=scale===null?'Scale required':`${v.provisional?'Provisional working scale':r.calibrationStatus==='owner-confirmed'?'Owner-confirmed scale':'Corroborated scale'} 1:${(scale*72/.0254).toLocaleString(undefined,{maximumFractionDigits:3})}`;
  v.faces=r.consistency.faces.map(f=>{const m=r.faceMeasurements.find(x=>x.face===f.face);return {id:`proposal-${f.face+1}`,label:`F${f.face+1}`,ring:f.shape,holes:[],labelPoint:faceLabelPoint(f.shape),sourceRefs:r.proposal.outlineRefs,projected:m?.projected??null,gross:m?.surface??null,pitch:m?.pitch??null,groups:[],issues:unique([...(f.pitch===null?['Pitch missing']:[]),...(f.downhill===null?['Fall direction missing']:[]),...f.reviewEdges.flatMap(id=>r.consistency.edges.find(e=>e.id===id)?.issues??[])])};});
+ if(scale!==null&&!r.consistency.scopeConflict&&!p.truncated){
+  v.sheetFaces=v.faces.flatMap((face,index)=>{
+   const fall=r.fall.find(item=>item.face===index);
+   return fall?[{id:face.id,ring:face.ring.map(([x,y]):XY=>[x*scale,y*scale]),pitch:fall.pitch,downhill:fall.downhill}]:[];
+  });
+ }
  v.edges=r.edges.map((e,i)=>{const audit=r.consistency.edges[i],held=roofProposalPhysicalHeld(r.consistency,i);return {id:audit.id,label:audit.id,a:e.a,b:e.b,faces:e.faces.map(f=>`proposal-${f+1}`),kind:e.kind,projected:e.projected,physical:held?null:e.physical,observedPhysical:e.physical,...(audit.gap>1e-6?{joinGapMm:audit.gap*1000}:{}),sourceRefs:audit.sourceRefs,issues:[...audit.issues,...(r.consistency.scopeConflict?['Roof scope conflict; physical quantity held']:[])]};});
  const toPlan=(point:Vec):XY=>[point[0]/scale!,point[1]/scale!];
  if(r.placement&&scale!==null){
@@ -152,6 +159,10 @@ function imageView(s: State, conditionalPreview: boolean): RoofReviewView | null
  v.faces=geometry.faces.map((f,i)=>{const ring=f.points.map(p=>[p.x,-p.y] as XY);return {id:`scan-face-${i+1}`,label:`F${i+1}`,ring,holes:[],labelPoint:faceLabelPoint(ring),sourceRefs:[`Current scan ${scan.requestId}: ${f.name}`],projected:m?.faces[i].plan??null,gross:m?.faces[i].surface??null,pitch:f.pitch,groups:[],issues:f.pitch===null?['Pitch missing']:[]};});
  v.edges=geometry.edges.map((e,i)=>({id:`scan-edge-${i+1}`,label:`E${i+1}`,a:[e.points[0].x,-e.points[0].y],b:[e.points[1].x,-e.points[1].y],faces:[],kind:e.kind,projected:m?Math.hypot(e.points[0].x-e.points[1].x,e.points[0].y-e.points[1].y)*m.scale:null,physical:null,observedPhysical:null,sourceRefs:[`Current scan ${scan.requestId}: edge ${i+1}`],issues:['Image edge length is projected only; physical edge association is unconfirmed']}));
  const review = m ? imageScanReview(s,{conditionalPreview}) : null;
+ if(review&&review.groupResults.length){
+  const rings=new Map(review.plan.faces.map(face=>[face.id,face.outer.map(asXY)]));
+  v.sheetFaces=review.groupResults.flatMap(group=>group.sheetDirections.map(({id,pitch,downhill})=>({id,pitch,downhill,ring:rings.get(id)!})));
+ }
  // For image scans the native scene's own boundary edges are visual evidence.
  // They are not silently substituted for separately interpreted scan quantities.
  const supported=review?.groupResults.filter(g=>g.document)??[];

@@ -34,6 +34,7 @@ export type ImageReviewGroup = ImageDiagnostics & {
   reason: string | null;
   datum: 'unconfirmed' | 'preview-assumed';
   commercialAuthorized: false;
+  sheetDirections: {id: string; pitch: number; downhill: number}[];
 };
 
 type Direction = {
@@ -220,9 +221,12 @@ export function imageScanReview(s: State, {conditionalPreview = true} = {}) {
   const groupEdges = planar.edges.filter(e => e.faces.every(f => ids.includes(f)));
   const options = subset.faces.map((f,i) => directions(f,geometry.faces[indices[i]].pitch,groupEdges,labels));
   const supportedFaceIds = subset.faces.filter((_,i) => options[i].length).map(f => f.id);
+  // A uniquely supported fall is usable for cutting this face even if adjacent
+  // planes cannot share an elevation. Keep height and join tolerances out of it.
+  const sheetDirections = options.flatMap(o => o.length === 1 ? [o[0].plane] : []);
   const held = (reason:string): ImageReviewGroup => ({
     id,faceIds:ids,document:null,preview:null,reason,datum:'unconfirmed',commercialAuthorized:false,
-    supportedFaceIds,failedJoins:[],
+    supportedFaceIds,failedJoins:[],sheetDirections,
   });
   if (indices.some(i => geometry.faces[i].pitch === null || geometry.faces[i].pitch! <= 0))
     return held('One or more roof pitches are missing or flat. No 3D arrangement is assumed.');
@@ -244,7 +248,7 @@ export function imageScanReview(s: State, {conditionalPreview = true} = {}) {
     if (result.selected !== subset.faces.length || result.gaps.length ||
         result.conditionalSurface === null || delta > Math.max(1e-6,expected*1e-8))
       return held('Native geometry and scan measurements disagree. Model withheld.');
-    return {...held(''),document:result.document,reason:null,supportedFaceIds:ids};
+    return {...held(''),document:result.document,reason:null,supportedFaceIds:ids,sheetDirections:exact.planes.map((plane,i)=>options[i].length===1?options[i][0].plane:plane)};
   }
   const reason = solved.reason ?? 'An inferred eave conflicts with a scanned barge.';
   if (!conditionalPreview || ids.length < 2 || supportedFaceIds.length !== ids.length) return held(reason);
@@ -266,7 +270,8 @@ export function imageScanReview(s: State, {conditionalPreview = true} = {}) {
   const message = !fit.preview && worst > tolerance*1000
     ? `The remaining join gap of ${worst.toFixed(1)} mm exceeds this image’s preview limit of ${(1000*tolerance).toFixed(1)} mm.`
     : reason;
-  return {...held(message),...fit,datum:fit.preview ? 'preview-assumed' : 'unconfirmed'};
+  return {...held(message),...fit,datum:fit.preview ? 'preview-assumed' : 'unconfirmed',
+    sheetDirections:choices.map(({plane})=>plane)};
  });
  const single = groupResults.length === 1 ? groupResults[0] : null;
  return {
