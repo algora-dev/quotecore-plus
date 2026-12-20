@@ -4,6 +4,7 @@ import {measurementReview,updateMeasurementGroups,type MeasurementGroupState} fr
 import type {CanonicalRoof} from '../../app/lib/intelligence/roofing/canonical-review';
 import {calculateSourceMeasurement,reconcileSourceStorage,applySourceMaterialPurchase,type SourceMeasurementOriginal,type SourceMaterialPurchase} from '../../app/lib/pricing/source-measurement-calculation';
 import {retainedSourceCalculation} from '../../app/lib/pricing/source-measurement-recalc';
+import {cutListQuotePatch} from '../../app/lib/intelligence/owner-pilot/cut-list-quote';
 import {parseDraft,buildDraft} from '../../app/lib/smart-assistant/v2/draft-plan';
 import {componentResult} from '../../app/lib/smart-assistant/v2/component-plan';
 import {calculateQuantityBySpacing} from '../../app/lib/pricing/quantityCalculations';
@@ -16,6 +17,33 @@ function entry(originals:SourceMeasurementOriginal[],extra:Record<string,unknown
 function library(extra:Record<string,unknown>={}){return {id,collection_id:collection,name:'Measured component',component_type:'main',measurement_type:'lineal',is_active:true,default_material_rate:12,default_labour_rate:8,default_pitch_type:'valley_hip',default_waste_type:'none',default_waste_percent:0,default_waste_fixed:0,pricing_strategy:'per_unit',...extra};}
 function draft(entries:ReturnType<typeof entry>[],lib:Record<string,unknown>,extra:Record<string,unknown>={}){const context={currency:'NZD',bootstrap_collection_id:collection,collections:[{id:collection,currency:'NZD'}]};const component={library_id:id,entries,basis:'actual',pitch_type:'none',pitch_degrees:0,area_index:null,...extra};return buildDraft(parseDraft({customer_name:'Synthetic',job_name:'Retained source',measurement_system:'metric',pitch_degrees:0,trade:'roofing',areas:[],components:[component]},context,false),context,[lib],undefined,undefined,{sourceMeasurements:true}).children.components[0];}
 function purchase():SourceMaterialPurchase{return {receiptFingerprint:'c'.repeat(64),sourceHash:source,purchasedLinealM:160,suppliedCoverAreaM2:120,suppliedProfileAreaM2:128,netRoofAreaM2:100,newSheets:2,effectiveCoverMm:750,purchaseRows:[{groupId:'roof',rootDemandId:'s1',faceId:'f1',lengthM:80,effectiveCoverM:.75,profileWidthM:.8,sectionId:null,supplyBlockId:null,role:'bank'},{groupId:'roof',rootDemandId:'s2',faceId:'f2',lengthM:80,effectiveCoverM:.75,profileWidthM:.8,sectionId:null,supplyBlockId:null,role:'bank'}],warnings:[]};}
+
+test('applying a cut list updates the existing covering with its saved rates and retains measured labour after reopening', () => {
+  const input = {
+    source: {kind: 'intelligence', jobId: id, source: 'model', sourceHash: source, sourceFingerprint: fingerprint},
+    entries: [entry([original('f1', 40, 'm2')]), entry([original('f2', 60, 'm2')])],
+  };
+  const lib = library({measurement_type: 'area', sold_by: 'lineal', cover_width_mm: 750,
+    default_waste_type: 'percent', default_waste_percent: 10});
+  const covering = draft(input.entries, lib, {source: input.source});
+  const component = {...covering, cover_width_mm: 750, measurement_import_line_id: id,
+    component_library_id: id, material_rate: 10, labour_rate: 7, is_rate_overridden: true};
+  const entries = covering.entries!;
+  const patch = cutListQuotePatch(component, entries, purchase(), input)!;
+  assert.equal(patch.fields.final_quantity, 160);
+  assert.equal(patch.fields.material_cost, 1600);
+  assert.equal(patch.fields.labour_cost, storageNumber((100 / .75) * 7));
+  assert.deepEqual(patch.entries.map(e => e.id), entries.map(e => e.id));
+  const reopened = {...component, ...patch.fields};
+  const reopenedEntries = entries.map((e, i) => ({...e, ...patch.entries[i]}));
+  assert.deepEqual(reopenedEntries.map(e => e.raw_value), [40, 60]);
+  assert.equal(retainedSourceCalculation(reopened, reopenedEntries, 750)?.labourQuantity, 100 / .75);
+  assert.equal(cutListQuotePatch(reopened, reopenedEntries, purchase(), input), null);
+
+  assert.throws(() => cutListQuotePatch({...component, is_quantity_overridden: true}, entries, purchase(), input), /edited measurements/);
+  assert.throws(() => cutListQuotePatch(component, [{...entries[0], page_id: id}, entries[1]], purchase(), input), /edited measurements/);
+  assert.throws(() => cutListQuotePatch(component, entries, purchase(), {...input, entries: [...input.entries].reverse()}), /different/);
+});
 
 test('every source length remains independent and assigned exactly once before grouping',()=>{const r=roof(),v=measurementReview(r),ridge=v.requirements.find(r=>r.id==='ridge')!;assert.equal(ridge.features.length,3);assert.deepEqual(ridge.groups.map(g=>g.physical),[2,3,4]);assert.equal(ridge.groups.reduce((n,g)=>n+g.physical,0),9);assert.equal(JSON.stringify(r),JSON.stringify(roof()));});
 test('partial grouping preserves unselected originals; moving a member, remove and reset are reversible',()=>{const r=roof();let s=mutate(r,undefined,{id:'ridge-group',requirement:'ridge',label:'Main run',featureIds:['r0','r1'],allowanceBasis:'per-feature'});let v=measurementReview(r,s),g=v.requirements.find(r=>r.id==='ridge')!.groups;assert.deepEqual(g.map(x=>x.featureIds),[['r0','r1'],['r2']]);s=mutate(r,s,{id:'separate',requirement:'ridge',label:'Separate',featureIds:['r1'],allowanceBasis:'per-group',waste:{type:'fixed',value:.5}});g=measurementReview(r,s).requirements.find(r=>r.id==='ridge')!.groups;assert.equal(g.flatMap(x=>x.featureIds).sort().join(','),'r0,r1,r2');assert.equal(g.reduce((n,g)=>n+g.physical,0),9);v=measurementReview(r,s);s=updateMeasurementGroups(r,s,{sourceHash:source,topologyFingerprint:v.topologyFingerprint,revision:v.revision,operation:'remove',groupId:'ridge-group'});assert.equal(measurementReview(r,s).requirements.find(r=>r.id==='ridge')!.groups.length,3);v=measurementReview(r,s);s=updateMeasurementGroups(r,s,{sourceHash:source,topologyFingerprint:v.topologyFingerprint,revision:v.revision,operation:'reset'});assert.equal(s.groups.length,0);});

@@ -26,6 +26,7 @@ import {deriveDownpipeRuns,drawingOutletNotes,saveDownpipeDraft} from '../struct
 import {carryReviewAcrossDrainageEdit} from './drainage-review-revision';
 import {defaultDrainageRule,parseDrainageRule} from './drainage-rule';
 import {readIntelligenceTakeoff} from './takeoff-measurements.server';
+import {saveLinkedCutList} from './cut-list-quote';
 import {buildTakeoffCanvas,takeoffScaleNotice,type TakeoffScaleNotice} from './takeoff-canvas';
 import {prepareSavedRoofReview} from './saved-roof-review';
 import {blocksEstimateApproval} from './job-readiness';
@@ -874,7 +875,8 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   if(!agentEnabled()||!currentSourceHash(s))throw Error('Single-job intelligence source is unavailable');
   if(s.attempts.some(x=>x.state==='running'))throw Error('An image scan is already running');
   const prior=currentAgent(s),sourceHash=currentSourceHash(s)!,sourceKind=currentSourceKind(s);
-  const persist=(base:Row,next:State,agent:EstimatingAgent)=>save(a,base,markSourceContext({...next,estimatingAgent:{...agent,...(agent.stage==='review'?{reviewRefresh:undefined}:{}),...(agent.stage==='review'&&(!agent.reviewPreparedAt||currentAgent(base.state)?.stage!=='review')?{reviewPreparedAt:new Date().toISOString()}:{}),revision:base.revision+1}}));
+ const stateForAgent=(base:Row,next:State,agent:EstimatingAgent)=>markSourceContext({...next,estimatingAgent:{...agent,...(agent.stage==='review'?{reviewRefresh:undefined}:{}),...(agent.stage==='review'&&(!agent.reviewPreparedAt||currentAgent(base.state)?.stage!=='review')?{reviewPreparedAt:new Date().toISOString()}:{}),revision:base.revision+1}});
+ const persist=(base:Row,next:State,agent:EstimatingAgent)=>save(a,base,stateForAgent(base,next,agent));
   if(action==='agent-recover'){
    if(!prior?.running||Date.now()-Date.parse(prior.running.at)<180000)throw Error('Decision may still be running. Check saved progress later.');
    const receipt:AgentReceipt={id:prior.running.id,model:prior.running.model??'unknown',tool:null,usage:null,status:'unknown',ruleVersions:prior.running.ruleVersions??[],...(prior.running.effort?{reasoning:prior.running.effort}:{}),...(prior.running.promptVersion?{promptVersion:prior.running.promptVersion}:{}),...(prior.running.knowledgeVersion?{knowledgeVersion:prior.running.knowledgeVersion}:{})};
@@ -1123,7 +1125,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    });
    if(settings.sourceHash!==sourceHash||settings.componentId!==sheet.componentId||settings.componentRevision!==sheet.componentRevision)throw Error('These sheet settings belong to another covering or source.');
    if(product.coverMm!==settings.profile.coverMm)throw Error('Effective sheet cover must match the selected product. Check its library settings.');
-   await freshIntelligenceNativeAccess(client,access,'p1');
+   const freshAccess=await freshIntelligenceNativeAccess(client,access,'p1');
    await requirePurchasedTool(a.company,'offcuts');
    if(preview){
     const {plan:previewPlan,nativeSvgs}=prepareAgentMaterialPreviewWithSvgs(s,settings);
@@ -1132,7 +1134,16 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    const next={...invalidateAgentReview(s),agentMaterialSettings:settings,agentMaterialPlan:undefined,agentMaterialPreferenceOrigin:undefined,agentMaterialPreferenceDismissal:undefined};
    const agentMaterialPlan=prepareAgentMaterialPlan(next,settings);
    if(agentMaterialPlan.unplannedFaces?.length)throw Error('Finish checking '+agentMaterialPlan.unplannedFaces.join(', ')+' before applying sheet quantities to quote pricing.');
-   return {job:await persist(row,{...next,agentMaterialPlan},{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,message:agentMaterialPlan.status==='prepared'?'Native sheet plan retained. Pricing purchased material while retaining measured installation quantities.':'Measured roof retained. Sheet planning needs review: '+agentMaterialPlan.reason})};
+   const nextState=stateForAgent(row,{...next,agentMaterialPlan},{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,message:agentMaterialPlan.status==='prepared'?'Native sheet plan retained. Pricing purchased material while retaining measured installation quantities.':'Measured roof retained. Sheet planning needs review: '+agentMaterialPlan.reason});
+   const purchase=currentMaterialPurchase(nextState,sheet.componentId,sheet.componentRevision);
+   if(purchase){
+    const input=prior.prepared?.estimate?.lines.find(line=>line.requirement==='covering'&&line.componentId===sheet.componentId)?.nativeInput;
+    const linked=await saveLinkedCutList(a.db,{company_id:a.company,user_id:a.user,job_id:row.id},row.revision,
+     captureActiveSource(nextState),sheet.componentId,purchase,input,
+     freshAccess.permissions.draft_quotes==='edit'&&freshAccess.permissions.components==='edit');
+    if(linked)return {job:linked};
+   }
+   return {job:await save(a,row,nextState)};
   }
   if(action==='agent-material-clear'){
    return {job:await persist(row,dismissJobStockSettings(invalidateAgentReview(s),sourceHash),{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,message:'Sheet plan removed from this job. Refreshing the measured-quantity estimate.'})};

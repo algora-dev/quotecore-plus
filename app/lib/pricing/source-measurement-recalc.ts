@@ -6,7 +6,7 @@ import {ensure,unique} from '../intelligence/contracts/validation';
 type Row=Record<string,unknown>;
 const obj=(x:unknown):Row=>x&&typeof x==='object'&&!Array.isArray(x)?x as Row:{};
 const json=(x:unknown):string=>JSON.stringify(x,(_k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))):v);
-export function retainedSourceCalculation(component:Row,entries:Row[],coverWidthMm:number|null){
+export function retainedSourceCalculation(component:Row,entries:Row[],coverWidthMm:number|null,replacement?:SourceMaterialPurchase){
  const prior=obj(component.calc_audit);if(prior.sourceMeasurementVersion!==1){ensure(!entries.some(e=>obj(e.entry_inputs).source_measurement),'The source measurement audit is missing. Review this line in Intelligence.');return null;}
  ensure(entries.length>0&&entries.length<=200&&component.input_mode==='final'&&component.pitch_type==='none','Review these source measurements in Intelligence before changing their basis.');
  const snapshot=prior.sourceMeasurementEntries;
@@ -22,7 +22,8 @@ export function retainedSourceCalculation(component:Row,entries:Row[],coverWidth
  });
  const features=calculated.flatMap(e=>e.sourceMeasurement.originals.map(f=>f.id));unique(features,x=>x,'retained source feature identities');
  let labourQuantity:number|undefined;
- const purchase=prior.materialPurchase as SourceMaterialPurchase|undefined;
+ const measured=calculated;
+ let purchase=prior.materialPurchase as SourceMaterialPurchase|undefined;
  if(purchase){
   calculated=applySourceMaterialPurchase(calculated,purchase);
   ensure(coverWidthMm===null||Math.abs(coverWidthMm-purchase.effectiveCoverMm)<1e-6,'Review the sheet purchase width before repricing.');
@@ -30,5 +31,11 @@ export function retainedSourceCalculation(component:Row,entries:Row[],coverWidth
  }
  calculated=reconcileSourceStorage(calculated);
  calculated.forEach((e,i)=>ensure(Number(sorted[i].raw_value)===e.rawValue&&Number(sorted[i].value_after_waste)===e.afterWaste&&(sorted[i].pitch_degrees==null||Number(sorted[i].pitch_degrees)===0),'Stored source quantities differ from their retained native calculation. Review the measurement in Intelligence.'));
- return {sourceMeasurementVersion:1 as const,sourceMeasurementEntries:snapshot,...(prior.assistant_measurement_source?{assistant_measurement_source:prior.assistant_measurement_source}:{}),...(purchase?{materialPurchase:purchase,labourQuantity}:{}),calculated};
+ if(replacement){
+  ensure(coverWidthMm===null||Math.abs(coverWidthMm-replacement.effectiveCoverMm)<1e-6,'The saved covering width differs from the cut list.');
+  calculated=reconcileSourceStorage(applySourceMaterialPurchase(measured,replacement));
+  purchase=replacement;
+  labourQuantity=coverWidthMm===null?purchase.netRoofAreaM2:purchase.netRoofAreaM2/(coverWidthMm/1000);
+ }
+ return {sourceMeasurementVersion:1 as const,sourceMeasurementEntries:replacement?calculated.map(e=>e.entryInputs):snapshot,...(prior.assistant_measurement_source?{assistant_measurement_source:prior.assistant_measurement_source}:{}),...(purchase?{materialPurchase:purchase,labourQuantity}:{}),calculated};
 }
