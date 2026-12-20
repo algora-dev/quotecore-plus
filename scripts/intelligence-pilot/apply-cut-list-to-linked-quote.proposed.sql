@@ -7,7 +7,7 @@ CREATE OR REPLACE FUNCTION public.qc_apply_intelligence_cut_list(
   p_quote uuid, p_state jsonb, p_patch jsonb
 )
 RETURNS TABLE (id uuid, revision integer, state jsonb, updated_at timestamptz)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' SET lock_timeout = '4s'
 AS $$
 DECLARE
   covering_id uuid := (p_patch->'before_component'->>'id')::uuid;
@@ -50,6 +50,8 @@ BEGIN
     OR actual_component->>'component_library_id' IS DISTINCT FROM p_state->'agentMaterialPlan'->>'componentId'
     OR origin IS DISTINCT FROM fields->'calc_audit'->'assistant_measurement_source'
     OR jsonb_typeof(purchase) IS DISTINCT FROM 'object'
+    OR p_state->'agentMaterialPlan'->>'status' IS DISTINCT FROM 'prepared'
+    OR COALESCE(jsonb_array_length(p_state->'agentMaterialPlan'->'unplannedFaces'), 0) > 0
     OR purchase IS DISTINCT FROM fields->'calc_audit'->'materialPurchase'
   THEN RAISE EXCEPTION 'cut_list_covering_changed' USING ERRCODE = '40001'; END IF;
 
@@ -76,9 +78,10 @@ BEGIN
     WHERE e.quote_component_id = covering_id AND e.id = (r->>'id')::uuid;
 
   UPDATE public.quote_components c SET
+    waste_type = 'none'::public.waste_type, waste_percent = 0, waste_fixed = 0,
     final_quantity = (fields->>'final_quantity')::numeric, priced_quantity = (fields->>'priced_quantity')::numeric,
     material_cost = (fields->>'material_cost')::numeric, labour_cost = (fields->>'labour_cost')::numeric,
-    calc_audit = fields->'calc_audit'
+    calc_audit = fields->'calc_audit', updated_at = now()
   WHERE c.id = covering_id AND c.quote_id = p_quote;
 
   RETURN QUERY UPDATE public.intelligence_owner_jobs j SET state = p_state,

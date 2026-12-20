@@ -65,6 +65,7 @@ export function cutListQuotePatch(component: Row, entries: Row[], purchase: Sour
     throw Error('The saved covering rates or pack pricing need review in Quote Builder.');
   return {
     fields: {
+      waste_type: 'none' as const, waste_percent: 0, waste_fixed: 0,
       final_quantity: storageNumber(totalQuantity), priced_quantity: audit.pricedQuantity,
       material_cost: storageNumber(audit.materialCost), labour_cost: storageNumber(audit.labourCost),
       calc_audit: {...audit, sourceMeasurementVersion: retained.sourceMeasurementVersion,
@@ -93,7 +94,7 @@ input: Parameters<typeof cutListQuotePatch>[3] | undefined, canEdit: boolean) {
   if (!canEdit || !input || matches.length !== 1)
     throw Error('Applying the cut list requires edit access to a single matching covering in the linked draft.');
   const component = matches[0];
-  const entries = await db.from('quote_component_entries').select('*').eq('quote_component_id', component.id).order('sort_order');
+  const entries = await db.from('quote_component_entries').select('*').eq('quote_component_id', component.id).order('sort_order').order('id');
   if (entries.error) throw Error('Could not read the saved covering measurements.');
   const beforeEntries = entries.data ?? [];
   const patch = cutListQuotePatch(component, beforeEntries, purchase, input);

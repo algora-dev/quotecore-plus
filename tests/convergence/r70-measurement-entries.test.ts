@@ -30,12 +30,18 @@ test('applying a cut list updates the existing covering with its saved rates and
     component_library_id: id, material_rate: 10, labour_rate: 7, is_rate_overridden: true};
   const entries = covering.entries!;
   const patch = cutListQuotePatch(component, entries, purchase(), input)!;
+  assert.equal(patch.fields.waste_type, 'none');
+  assert.equal(patch.fields.waste_percent, 0);
+  assert.equal(patch.fields.waste_fixed, 0);
   assert.equal(patch.fields.final_quantity, 160);
   assert.equal(patch.fields.material_cost, 1600);
   assert.equal(patch.fields.labour_cost, storageNumber((100 / .75) * 7));
   assert.deepEqual(patch.entries.map(e => e.id), entries.map(e => e.id));
   const reopened = {...component, ...patch.fields};
   const reopenedEntries = entries.map((e, i) => ({...e, ...patch.entries[i]}));
+  assert.equal(reopened.waste_type, 'none');
+  assert.equal(reopened.waste_percent, 0);
+  assert.equal(reopened.waste_fixed, 0);
   assert.deepEqual(reopenedEntries.map(e => e.raw_value), [40, 60]);
   assert.equal(retainedSourceCalculation(reopened, reopenedEntries, 750)?.labourQuantity, 100 / .75);
   assert.equal(cutListQuotePatch(reopened, reopenedEntries, purchase(), input), null);
