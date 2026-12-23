@@ -83,14 +83,15 @@ export function possibleRoofJunctions(faces: Face[], edges: Edge[]): RoofJunctio
     const hasRidge = atPoint.some(e => {
       if (e.kind!=='ridge') return false;
       const delta = subtract(nearby(point,e.a)?e.b:e.a,point);
-      return length(delta)>EPS && dot(vector(delta),axis)>.8;
+      return length(delta)>EPS && Math.abs(dot(vector(delta),axis))>.8;
     });
     if (hasRidge) continue;
     const incompatible = [left,right].every(edge => {
       const neighbors = faces.filter(f => f.id!==face.id && onFace(f,edge));
-      return neighbors.length===1 && Math.abs(dot(subtract(gradient(face),gradient(neighbors[0])),subtract(edge.b,edge.a)))>.15;
+      const span = subtract(edge.b,edge.a);
+      return neighbors.length===1 && Math.abs(dot(subtract(gradient(face),gradient(neighbors[0])),span))>Math.max(.15,.08*length(span));
     });
-    if (kind==='valley' && !incompatible) continue;
+    if (!incompatible) continue;
     const end = ridgeEnd(point,axis,face.ring,edges);
     // A pair of hips may close at a point. Draw a line only with an
     // independent terminal boundary capable of carrying a ridge.

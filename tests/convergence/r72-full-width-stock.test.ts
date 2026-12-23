@@ -73,11 +73,11 @@ test('v1/v2/v3 historical receipts cannot authorize quantities after the full-wi
  const state=materialState(),settings={...materialSettings(),straightRuns:{version:2 as const,mode:'longest' as const}};
  const plan=prepareAgentMaterialPlan(state,settings);assert.equal(plan.status,'prepared',plan.reason);assert.equal(plan.adapterVersion,MATERIAL_ADAPTER_VERSION);
  const saved={...state,agentMaterialSettings:settings,agentMaterialPlan:plan};
- for(const version of ['qc.agent-material.v1','qc.agent-material.v2','qc.agent-material.v3'] as const){
+ for(const version of ['qc.agent-material.v1','qc.agent-material.v2','qc.agent-material.v3','qc.agent-material.v4'] as const){
   const legacy={...saved,agentMaterialPlan:{...plan,adapterVersion:version}},before=JSON.stringify(legacy);
   assert.equal(currentMaterialPurchase(legacy,componentId,componentRevision),null);
   assert.equal(materialPlanMatchesInput(legacy,settings,legacy.agentMaterialPlan),false);
-  const refreshed=prepareAgentMaterialPlan(legacy,settings);assert.equal(refreshed.adapterVersion,'qc.agent-material.v4');assert.equal(JSON.stringify(legacy),before);
+  const refreshed=prepareAgentMaterialPlan(legacy,settings);assert.equal(refreshed.adapterVersion,MATERIAL_ADAPTER_VERSION);assert.equal(JSON.stringify(legacy),before);
  }
  const reopened=JSON.parse(JSON.stringify(saved));assert.ok(currentMaterialPurchase(reopened,componentId,componentRevision));
  for(const group of plan.groups){assert.equal(group.nativeEngineVersion,'2.32');assert.equal(group.review!.stockPolicy,'full-width-end-cuts-no-returns-v2');assert.ok(group.review!.positions.every(p=>p.suppliedWidthMm===750&&p.suppliedBands?.length));}
