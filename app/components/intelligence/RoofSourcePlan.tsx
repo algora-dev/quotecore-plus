@@ -66,6 +66,15 @@ export function RoofSourcePlan({view:v,originalOnly,background,hidden,selectedFa
      const stroke=isSel?'#0284c7':layerFilter==='fascia'?'#0f766e':layerFilter==='spouting'?'#15803d':edgeColor(e);
      return <line key={e.id} x1={e.a[0]} y1={-e.a[1]} x2={e.b[0]} y2={-e.b[1]} stroke={stroke} strokeWidth={isSel?4.2:layerFilter==='fascia'||layerFilter==='spouting'?3.2:1.9} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`Select ${e.label} on plan: ${roofMeasurementLabel(e.physical,e.projected)} ${e.physical===null?'projected; physical held':'physical candidate'}`} onClick={()=>select('edge',e.id)} onKeyDown={event=>keyboard(event,'edge',e.id)}><title>{`${e.label} · ${e.kind} · ${roofMeasurementLabel(e.physical,e.projected)}${e.physical===null?' · physical held':' · excludes waste'}`}</title></line>;
     })}
+    {layerFilter==='all'&&(componentFilter==='all'||componentFilter==='Ridges')&&v.junctions?.filter(j=>!hidden.includes(j.faceId)).map((j,i)=>{
+     const label=j.end?'Possible ridge':'Check for a ridge';
+     const face=v.faces.find(f=>f.id===j.faceId)?.label??j.faceId;
+     return <g key={j.faceId+'-'+i} role="button" tabIndex={0} aria-label={`${label} on ${face}`} onClick={()=>select('face',j.faceId)} onKeyDown={e=>keyboard(e,'face',j.faceId)}>
+      <title>{label} · {face}</title>
+      {j.end?<line x1={j.point[0]} y1={-j.point[1]} x2={j.end[0]} y2={-j.end[1]} stroke="#b45309" strokeWidth={3} strokeDasharray="7 5" vectorEffect="non-scaling-stroke"/>:
+       <circle cx={j.point[0]} cy={-j.point[1]} r={mr} fill="#fef3c7" stroke="#b45309" strokeWidth={2} vectorEffect="non-scaling-stroke"/>}
+     </g>;
+    })}
     {/* Screen-space offset companion stroke when viewing fascia or spouting alongside eaves */}
     {layerFilter==='fascia'&&edges.map(e=>{
      const dx=e.b[0]-e.a[0],dy=-(e.b[1]-e.a[1]),len=Math.hypot(dx,dy)||1;

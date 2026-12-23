@@ -13,6 +13,7 @@ import {reconstruct} from './reconstruct';
 import {roofProposalReview} from './roof-proposal-review';
 import {faceLabelPoint,roofProposalPhysicalHeld} from './roof-proposal-consistency';
 import {imageScanReview, type ImageDiagnostics, type ImagePreview} from './image-scan-review';
+import {possibleRoofJunctions,type RoofJunction} from './roof-junctions';
 
 export type RoofReviewSelection={kind:'face'|'edge';id:string;sourceHash:string;page?:number;groupId?:string};
 export type RoofReviewFace={id:string;label:string;ring:XY[];holes:XY[][];labelPoint:XY;sourceRefs:string[];projected:number|null;gross:number|null;pitch:number|null;groups:string[];issues:string[]};
@@ -30,6 +31,7 @@ export type RoofReviewView={
  frame:string;scaleStatus:string;provisional:boolean;faces:RoofReviewFace[];edges:RoofReviewEdge[];groups:RoofReviewGroup[];
  sheetFaces?:{id:string;ring:XY[];pitch:number;downhill:number}[];
  sheetEdges?:{id:string;a:XY;b:XY;kind:string}[];
+ junctions?:RoofJunction[];
  issues:string[];unresolvedLines:{a:XY;b:XY;label:string}[];observations:{page:number;excerpt:string}[];
  drawingNotes?:string[];
  boundaryProvenance?:NonNullable<ReturnType<typeof proposalBoundaryProvenance>>;
@@ -167,6 +169,14 @@ function imageView(s: State, conditionalPreview: boolean): RoofReviewView | null
   v.sheetFaces=review.groupResults.flatMap(group=>group.sheetDirections.map(({id,pitch,downhill})=>({id,pitch,downhill,ring:rings.get(id)!})));
   v.sheetEdges=geometry.edges.map(({kind,points:[a,b]},i)=>({id:`scan-edge-${i+1}`,kind,
    a:[a.x*m!.scale,-a.y*m!.scale],b:[b.x*m!.scale,-b.y*m!.scale]}));
+  const toPlan=([x,y]:XY):XY=>[x/m!.scale,y/m!.scale];
+  v.junctions=possibleRoofJunctions(v.sheetFaces,v.sheetEdges).map(junction=>({
+   ...junction,point:toPlan(junction.point),end:junction.end?toPlan(junction.end):undefined,
+  }));
+  for(const face of v.faces){
+   const junction=v.junctions.find(j=>j.faceId===face.id);
+   if(junction?.holdReuse)face.issues.push('The single fall does not meet both valleys. Check for a missing ridge before using offcuts here.');
+  }
  }
  // For image scans the native scene's own boundary edges are visual evidence.
  // They are not silently substituted for separately interpreted scan quantities.

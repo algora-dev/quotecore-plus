@@ -218,6 +218,11 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
    {mode!=='3d'&&v.unresolvedLines.length>0&&<label className="qc-owner-check"><input type="checkbox" checked={showOther} onChange={e=>setShowOther(e.target.checked)}/>Other source lines ({v.unresolvedLines.length})</label>}
   </div>
   <div style={{display:'grid',gridTemplateColumns:mode==='compare'?'repeat(auto-fit,minmax(min(100%,320px),1fr))':'minmax(0,1fr)',gap:16,alignItems:'start'}}>{mode!=='3d'&&plan}{(mode==='compare'||mode==='3d')&&model}</div>
+  {mode!=='original'&&mode!=='3d'&&!!v.junctions?.length&&<div className="qc-owner-actions">
+   {v.junctions.map((j,i)=><QcButton key={j.faceId+'-'+i} size="sm" variant="ghost" onClick={()=>select('face',j.faceId)}>
+    {v.faces.find(f=>f.id===j.faceId)?.label} · {j.end?'Possible ridge':'Check for a ridge'}
+   </QcButton>)}
+  </div>}
   {mode!=='original'&&mode!=='3d'&&showPitchLabels&&<small>{scan?'≈ Suggested pitch · ':''}? Needs checking</small>}
   {!hasScaleIssue&&slopingAreas.length>0&&(estimatedFaceCount>0||slopingAreas.length<v.faces.length)&&
    <p><strong>{fmt(slopingAreas.reduce((sum,area)=>sum+area,0),'m²')}</strong> {estimatedFaceCount?'estimated sloping area':'measured sloping area'}
@@ -230,6 +235,10 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
    <p style={{margin:0,fontSize:13}}>Systems: <strong>{selectedPoint.systems.length?selectedPoint.systems.join(', '):'Perimeter geometry'}</strong> · Incident edges: {selectedPoint.incidentEdgeIds.join(', ')}{selectedPoint.reviewCandidate?' · Flagged for review':''}</p>
   </div>}
   {(selectedFace||selectedEdge)&&<div className="qc-owner-card" aria-live="polite"><h4>Selected {selectedFace?.label??selectedEdge!.label}</h4>{selectedFace?<p>{fmt(selectedFace.projected,'m²')} projected · {fmt(selectedFace.gross,'m²')} gross sloping · {selectedFace.pitch===null?(selectedPitch?.pending?'Pitch estimate available':'Pitch not established'):`${fmt(selectedFace.pitch,'°')} pitch`}. {previewed.has(selectedFace.id)?'Conditional preview with assumed height.':built.has(selectedFace.id)?'Native candidate plane.':'3D placement requires evidence.'}</p>:<p>{selectedEdge!.kind} · {edgeDescription(selectedEdge!)}. Faces {selectedFaces.map(id=>v.faces.find(f=>f.id===id)?.label??id).join(', ')||'Not associated'}.</p>}
+   {selectedFace&&v.junctions?.filter(j=>j.faceId===selectedFace.id).map((j,i)=><p key={i} className="qc-owner-warning">
+    {j.end?'The dashed line shows a possible ridge.':'Check this junction for a ridge.'} Two {j.kind==='valley'?'valleys':'hips'} meet here.
+    {j.holdReuse?' This face is carried as a new-material allowance until its roof shape is reviewed.':''}
+   </p>)}
    {selectedPitch?.pending&&<p>{selectedPitch.inferred?'Inferred':'Suggested'} pitch <strong>≈{selectedPitch.pitch}°</strong>
     {selectedPitch.slopeEstimate!==null&&<> · {fmt(selectedPitch.slopeEstimate,'m²')} estimated sloping area</>} · Pending pitch confirmation</p>}
    {selectedNumber>0&&pitchReadings.flatMap((reading,index)=>{

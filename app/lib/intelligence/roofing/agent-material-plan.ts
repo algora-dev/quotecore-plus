@@ -25,7 +25,7 @@ export {MATERIAL_ADAPTER_VERSION,parseAgentMaterialSettings,type AgentMaterialSe
 
 export type MaterialPurchase={receiptFingerprint:string;sourceHash:string;purchasedLinealM:number;suppliedCoverAreaM2:number;suppliedProfileAreaM2:number;netRoofAreaM2:number;newSheets:number;effectiveCoverMm:number;purchaseRows:(PurchaseRow&{groupId:string})[];warnings:string[]};
 type MaterialGroup={id:string;label:string;faceIds:string[];/** Legacy saved receipts retain an image fallback. New receipts keep one compact interactive projection. */svg?:string;review?:MaterialReview;reviewUnavailable?:string;newSheets:number;reusedPositions:number;nativeQuantityFingerprint:string;nativeEngineVersion:string};
-export type AgentMaterialPlan={version:1;adapterVersion:typeof MATERIAL_ADAPTER_VERSION|'qc.agent-material.v1'|'qc.agent-material.v2'|'qc.agent-material.v3';sourceHash:string;inputFingerprint:string;componentId:string;componentRevision:string;settingsFingerprint:string;status:'prepared'|'held';reason?:string;durationMs:number;provisional:boolean;geometryBasis?:'measured-image-faces'|'measured-pdf-faces';unplannedFaces?:string[];faceShapeVersion?:2;unclassifiedCuts?:string[];purchase?:MaterialPurchase;groups:MaterialGroup[];commercialAuthorized:false;orderReady:false};
+export type AgentMaterialPlan={version:1;adapterVersion:typeof MATERIAL_ADAPTER_VERSION|'qc.agent-material.v1'|'qc.agent-material.v2'|'qc.agent-material.v3'|'qc.agent-material.v4';sourceHash:string;inputFingerprint:string;componentId:string;componentRevision:string;settingsFingerprint:string;status:'prepared'|'held';reason?:string;durationMs:number;provisional:boolean;geometryBasis?:'measured-image-faces'|'measured-pdf-faces';unplannedFaces?:string[];newStockAllowances?:{faceId:string;label:string;areaM2:number|null}[];faceShapeVersion?:2;unclassifiedCuts?:string[];purchase?:MaterialPurchase;groups:MaterialGroup[];commercialAuthorized:false;orderReady:false};
 const clean=(value:unknown)=>JSON.parse(JSON.stringify(value));
 const agrees=(a:number,b:number)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=Math.max(1e-6,Math.max(Math.abs(a),Math.abs(b))*1e-9);
 
@@ -112,7 +112,8 @@ export function nativeRequest(document:GeometryDocument,groupId:string,settings:
 function faceShapeRequest(view:RoofReviewView,settings:AgentMaterialSettings,sourceRevision:string){
  ensure(view.sheetFaces&&view.faces.length>0&&view.faces.length<=80,'Check the roof face boundaries and measurement scale to calculate sheets.');
  const directions=new Map(view.sheetFaces.map(face=>[face.id,face]));
- const available=view.faces.filter(face=>directions.has(face.id)&&face.gross!==null&&face.gross>0&&face.pitch!==null&&face.pitch>0&&face.pitch<=75);
+ const heldFaces=new Set(view.junctions?.filter(j=>j.holdReuse).map(j=>j.faceId));
+ const available=view.faces.filter(face=>!heldFaces.has(face.id)&&directions.has(face.id)&&face.gross!==null&&face.gross>0&&face.pitch!==null&&face.pitch>0&&face.pitch<=75);
  const names=new Map(available.map(face=>[face.id,face.label]));
  const unplannedFaces=view.faces.filter(face=>!names.has(face.id)).map(face=>face.label);
  ensure(available.length>0,'Check roof face pitches and fall directions to calculate sheet lengths.');
@@ -202,6 +203,9 @@ export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:(
   if(useFaceShapes){
    base.geometryBasis=view.method==='image-scan'?'measured-image-faces':'measured-pdf-faces';
    base.faceShapeVersion=2;
+   const heldFaces=new Set(view.junctions?.filter(j=>j.holdReuse).map(j=>j.faceId));
+   if(heldFaces.size)base.newStockAllowances=view.faces.filter(face=>heldFaces.has(face.id))
+    .map(face=>({faceId:face.id,label:face.label,areaM2:face.gross}));
   }
   const shaped=useFaceShapes?faceShapeRequest(view,settings,inputFingerprint):null;
   const groups=shaped?[{id:shaped.request.roof.pageId,label:'Measured roof faces',faceIds:shaped.request.faces.map(face=>face.id),document:null}]:materialRoofGroups(view);
@@ -257,7 +261,7 @@ export function prepareAgentMaterialPreviewWithSvgs(s:State,raw:AgentMaterialSet
  return {plan,nativeSvgs:plan.status==='prepared'?nativeSvgs:{}};
 }
 
-function receiptFingerprint(plan:AgentMaterialPlan){return digest(clean({adapter:plan.adapterVersion,sourceHash:plan.sourceHash,inputFingerprint:plan.inputFingerprint,componentId:plan.componentId,componentRevision:plan.componentRevision,settingsFingerprint:plan.settingsFingerprint,provisional:plan.provisional,geometryBasis:plan.geometryBasis,unplannedFaces:plan.unplannedFaces,faceShapeVersion:plan.faceShapeVersion,unclassifiedCuts:plan.unclassifiedCuts,groups:plan.groups,purchase:plan.purchase?{...plan.purchase,receiptFingerprint:undefined}:null}));}
+function receiptFingerprint(plan:AgentMaterialPlan){return digest(clean({adapter:plan.adapterVersion,sourceHash:plan.sourceHash,inputFingerprint:plan.inputFingerprint,componentId:plan.componentId,componentRevision:plan.componentRevision,settingsFingerprint:plan.settingsFingerprint,provisional:plan.provisional,geometryBasis:plan.geometryBasis,unplannedFaces:plan.unplannedFaces,newStockAllowances:plan.newStockAllowances,faceShapeVersion:plan.faceShapeVersion,unclassifiedCuts:plan.unclassifiedCuts,groups:plan.groups,purchase:plan.purchase?{...plan.purchase,receiptFingerprint:undefined}:null}));}
 function materialReceiptValid(plan:AgentMaterialPlan){
  try{
   const p=plan.purchase;if(plan.version!==1||plan.status!=='prepared'||plan.commercialAuthorized!==false||plan.orderReady!==false||!p||p.receiptFingerprint!==receiptFingerprint(plan)||p.sourceHash!==plan.sourceHash||!p.purchaseRows.length||p.newSheets!==p.purchaseRows.length||!Number.isSafeInteger(p.newSheets))return false;
