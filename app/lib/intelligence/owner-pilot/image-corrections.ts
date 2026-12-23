@@ -14,6 +14,12 @@ export type ImagePitchCorrection={
  absoluteAccuracyVerified:false;quantityApproved:false;commercialAuthorized:false;
 };
 
+export function clearSplitFacePitches(correction:ImagePitchCorrection|undefined,faceId:string){
+ if(!correction)return undefined;
+ const faces=correction.faces.filter(face=>face.faceId!==faceId+'a'&&face.faceId!==faceId+'b');
+ return faces.length===correction.faces.length?correction:{...correction,faces};
+}
+
 /** Exact, bounded source snapshots are client-safe. Original SHA-256 source and
  * image identities remain authoritative; no weaker replacement hash is used. */
 function context(source:Source,plan:Plan,scan:Scan){

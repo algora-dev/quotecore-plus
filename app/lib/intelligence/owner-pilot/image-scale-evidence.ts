@@ -3,7 +3,7 @@
 import {choice,ensure,finite,hash,id,integer,list,record,text,unique} from '../contracts/validation';
 import type {Calibration,Plan,Point,Scan,Source,State} from './core';
 import {currentPageScan} from './page-image-binding';
-import {applyImagePitchCorrection} from './image-corrections';
+import {currentImageCandidate} from './source-engine-adapters';
 import {calibrationReadyForHandoff} from './agent-calibration';
 import {parseProposalCorrection,applyProposalCorrection} from '../structured-geometry/roof-proposal-correction';
 import type {PdfPaths,XY} from '../structured-geometry/pdf-evidence';
@@ -360,9 +360,13 @@ export function nativeIndependentRoofSpan(document:PdfPaths,points?:XY[]){
 
 function hasConfirmedFacePitches(s:State,plan:Plan,scan:Scan){
  if(!s.source||!s.imagePitchCorrection||!Array.isArray(s.imagePitchCorrection.faces)||
-    s.imagePitchCorrection.faces.length!==scan.geometry.faces.length||typeof s.imagePitchCorrection.evidence!=='string'||
+    typeof s.imagePitchCorrection.evidence!=='string'||
     !s.imagePitchCorrection.evidence.trim())return false;
- try{applyImagePitchCorrection(s.source,plan,scan,s.imagePitchCorrection);return true;}catch{return false;}
+ try{
+  const candidate=currentImageCandidate(s.source,plan,scan,s.imagePitchCorrection,s.imageJunctionDecisions);
+  const confirmed=new Set(s.imagePitchCorrection.faces.map(face=>face.faceId));
+  return candidate.pendingFaceIds.length===0&&candidate.pricingFaceIds.every(id=>confirmed.has(id));
+ }catch{return false;}
 }
 
 function sourceReview(proposal?:PdfFootprintProposal):RoofReview{

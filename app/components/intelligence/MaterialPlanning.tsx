@@ -195,10 +195,10 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    {!!allowances?.length&&<ul aria-label="New material allowances">{allowances.map(face=><li key={face.faceId}>
     <strong>{face.label} · New material allowance</strong>{face.areaM2===null?'':` · ${fmt(face.areaM2)} m² estimated roof surface`}. Review the ridge and fall before ordering sheets for this face.
    </li>)}</ul>}
-   {visible?.simplerLayout&&<details>
+   {purchase&&visible?.simplerLayout&&<details>
     <summary>Compare a simpler cut list</summary>
-    <p>Lowest stock · {fmt(purchase?.purchasedLinealM??0)} lm · {authoritativeCutList.filter(row=>row.count===1).length} one-off lengths</p>
-    <p>Simpler layout · {fmt(visible.simplerLayout.purchasedLinealM)} lm · {visible.simplerLayout.newSheets} sheets · {visible.simplerLayout.distinctLengths} lengths · {visible.simplerLayout.oneOffLengths} one-offs</p>
+    <p>Lowest stock · {fmt(purchase.purchasedLinealM)} lm · {purchase.newSheets} sheets · {totalReusedPositions} reused · {authoritativeCutList.length} lengths · {authoritativeCutList.filter(row=>row.count===1).length} one-offs</p>
+    <p>Simpler layout · {fmt(visible.simplerLayout.purchasedLinealM)} lm · {visible.simplerLayout.newSheets} sheets · {visible.simplerLayout.reused} reused · {visible.simplerLayout.distinctLengths} lengths · {visible.simplerLayout.oneOffLengths} one-offs</p>
     {!!visible.simplerLayout.routes.length&&<ul>{visible.simplerLayout.routes.map(route=><li key={route.from+'-'+route.to}>{route.from} to {route.to} · {route.count} reused</li>)}</ul>}
    </details>}
    {usageNotice}

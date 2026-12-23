@@ -10,7 +10,7 @@ import {executeAgentInvestigation} from './agent-investigation';
 import {nativePrecisionRefreshRequest,recordNativePrecisionRefresh} from './agent-native-refresh';
 import {executeJobSource} from './job-source-service';
 import {executePageImage,currentPlanAsset,currentPageAttempt,currentPageAttempts,currentPageScan} from './page-image-service';
-import {prepareImagePitchCorrection} from './image-corrections';
+import {clearSplitFacePitches,prepareImagePitchCorrection} from './image-corrections';
 import {cadAssessment} from './source-engine-adapters';
 import {requestScanAssistCandidate,verifiedScanAssistImage} from './scanassist-provider.server';
 import {recoverScanAssistCandidate,ScanAssistResponseError} from './scanassist-provider-core';
@@ -1100,7 +1100,9 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
     decisions.push({...details,kind:input.kind});
    }else if(input.kind!=='restore'||!existing)throw Error('Choose a valid roof junction decision.');
    if(decisions.length>120)throw Error('This job has too many retained junction edits.');
-   const imagePitchCorrection=s.imagePitchCorrection&&input.kind==='split-ridge'?{...s.imagePitchCorrection,faces:s.imagePitchCorrection.faces.filter(f=>f.faceId!==target.faceId+'a'&&f.faceId!==target.faceId+'b')}:s.imagePitchCorrection;
+   const keepsSplit=input.kind!=='split-ridge'&&scopedJunctionDecisions(binding,decisions)
+    .some(d=>d.faceId===target.faceId&&d.kind==='split-ridge');
+   const imagePitchCorrection=keepsSplit?s.imagePitchCorrection:clearSplitFacePitches(s.imagePitchCorrection,target.faceId);
    currentImageCandidate(source,plan,scan,imagePitchCorrection,decisions);
    const next={...invalidateAgentReview(s),imagePitchCorrection,imageJunctionDecisions:decisions,agentMaterialPlan:undefined};
    const previous=agentScopeCandidateRoof(s),updated=agentScopeCandidateRoof(next);

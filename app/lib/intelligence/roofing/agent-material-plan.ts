@@ -205,7 +205,8 @@ function solveCoveredLayout(request:SolveRequest&{surface:number},preferLowerSto
      if(cheaper(candidate,preferred))preferred=candidate;
      for(const chain of eaveRecutChains(base,donorId,receiverId)){
       try{
-       const checkedChain=track(checkLayout(adjusted,refineUnconsumedStock(adjusted,chain,validateSolution)));
+       // The recut changed the inventory after the search. Its historical trace cannot guide stock trimming.
+       const checkedChain=track(checkLayout(adjusted,chain));
        if(cheaper(checkedChain,preferred))preferred=checkedChain;
       }catch{/* Reject unverified coverage, order or inventory changes. */}
      }

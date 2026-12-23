@@ -17,7 +17,7 @@ export type ImageCandidateInput={source:Source;plan:Plan;scan:Scan;pitchCorrecti
 /** Unknown scale retains validated pixel geometry upstream. A single model-read
  * dimension is a suggestion; this adapter never turns it into verified scale. */
 export function imageCandidateRoof(input:ImageCandidateInput):(CanonicalRoof&{calibrationStatus:ImageCalibrationStatus})|null{
- const scan=currentImageCandidate(input.source,input.plan,input.scan,input.pitchCorrection);
+ const scan=currentImageCandidate(input.source,input.plan,input.scan,input.pitchCorrection,input.junctionDecisions);
  if(!['missing','provisional','verified','owner-confirmed'].includes(input.calibrationStatus))throw Error('Unsupported image calibration status');
  if(!input.calibration||input.calibrationStatus==='missing')return null;
  const calibration=parseCalibration(input.calibration,input.plan),policy=parseRescanPolicy(input.policy);
