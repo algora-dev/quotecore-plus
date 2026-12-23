@@ -7,11 +7,12 @@ import {initialState,parseCalibration,type Calibration,type Plan,type Scan,type 
 import type {StructuredState} from '../structured-geometry/core';
 import {cadAssessment,currentImageCandidate} from './source-engine-adapters';
 import type {ImagePitchCorrection} from './image-corrections';
+import type {ImageJunctionDecision} from './image-junction-decisions';
 export {currentImageCandidate} from './source-engine-adapters';
 
 export const SOURCE_CANDIDATE_ADAPTER_VERSION='source-candidate-v1';
 export type ImageCalibrationStatus='missing'|'provisional'|'verified'|'owner-confirmed';
-export type ImageCandidateInput={source:Source;plan:Plan;scan:Scan;pitchCorrection?:ImagePitchCorrection;calibration:Calibration|null;calibrationStatus:ImageCalibrationStatus;scope:string;policy:RescanPolicy};
+export type ImageCandidateInput={source:Source;plan:Plan;scan:Scan;pitchCorrection?:ImagePitchCorrection;junctionDecisions?:ImageJunctionDecision[];calibration:Calibration|null;calibrationStatus:ImageCalibrationStatus;scope:string;policy:RescanPolicy};
 
 /** Unknown scale retains validated pixel geometry upstream. A single model-read
  * dimension is a suggestion; this adapter never turns it into verified scale. */
@@ -20,7 +21,9 @@ export function imageCandidateRoof(input:ImageCandidateInput):(CanonicalRoof&{ca
  if(!['missing','provisional','verified','owner-confirmed'].includes(input.calibrationStatus))throw Error('Unsupported image calibration status');
  if(!input.calibration||input.calibrationStatus==='missing')return null;
  const calibration=parseCalibration(input.calibration,input.plan),policy=parseRescanPolicy(input.policy);
- const state={...initialState('Retained image candidate',input.scope),policy,source:input.source,plan:input.plan,calibration,attempts:[{id:scan.requestId,started:scan.at,state:'completed' as const,scan}]};
+ const state={...initialState('Retained image candidate',input.scope),policy,source:input.source,plan:input.plan,calibration,
+  ...(scan.decisions.length?{imageJunctionDecisions:scan.decisions,imagePitchCorrection:input.pitchCorrection}:{}),
+  attempts:[{id:scan.requestId,started:scan.at,state:'completed' as const,scan:scan.decisions.length?input.scan:{...input.scan,geometry:scan.geometry}}]};
  const roof=localImageProjection(state);
  return {...roof,calibrationStatus:input.calibrationStatus,
   inputFingerprint:digest({projectionVersion:SOURCE_CANDIDATE_ADAPTER_VERSION,sourceFingerprint:roof.inputFingerprint,calibrationStatus:input.calibrationStatus,...(input.pitchCorrection?{pitchCorrection:input.pitchCorrection}:{})}),

@@ -4,6 +4,7 @@
  */
 import type {State} from '../owner-pilot/core';
 import {scans} from '../owner-pilot/core';
+import {imageBinding,scopedJunctionDecisions} from '../owner-pilot/image-junction-decisions';
 import type {CanonicalRoof,RoofSource} from './canonical-review';
 import {currentAgent,candidateGroups} from '../owner-pilot/estimating-agent';
 import {activeJobSource,currentSourceHash,currentSourceKind} from '../owner-pilot/job-sources';
@@ -50,7 +51,8 @@ function currentCandidate(s:State){
   // Whole plan includes its native-PDF render frame when one is present.
   // A changed crop/rotation/page-to-image map therefore invalidates review.
   const footprint=currentRoofFootprint(s,page);
-  inputs={source:s.source,plan:s.plan,scan,calibration:s.calibration,scanCalibration:s.scanCalibration??null,dossier:s.dossier??null,...(footprint?{footprint}:{}),...(s.imagePitchCorrection?{imagePitchCorrection:s.imagePitchCorrection}:{})};
+  const decisions=scopedJunctionDecisions(imageBinding(s.source,s.plan,scan),s.imageJunctionDecisions);
+  inputs={source:s.source,plan:s.plan,scan,calibration:s.calibration,scanCalibration:s.scanCalibration??null,dossier:s.dossier??null,...(footprint?{footprint}:{}),...(s.imagePitchCorrection?{imagePitchCorrection:s.imagePitchCorrection}:{}),...(decisions.length?{imageJunctionDecisions:decisions}:{})};
  }else{
   const p=s.pdfEvidence;ensure(kind==='pdf'&&p&&s.source&&p.document.sourceHash===sourceHash&&p.document.page===(s.pdfNativePage??s.plan?.page)&&a.page===p.document.page,'current agent measurement source');
   ensure(s.dossier&&s.dossier.sourceHash===sourceHash,'current drawing evidence');

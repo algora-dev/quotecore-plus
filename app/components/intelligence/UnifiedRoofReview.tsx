@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useMemo,useRef,useState} from 'react';
-import type {State} from '@/app/lib/intelligence/owner-pilot/core';
+import {imageBinding,imageFaceLabel} from '@/app/lib/intelligence/owner-pilot/image-junction-decisions';
+import type {State,Point} from '@/app/lib/intelligence/owner-pilot/core';
 import {analyse} from '@/app/lib/intelligence/structured-geometry/core';
 import {buildRoofReview,type RoofReviewSelection,type RoofReviewEdge} from '@/app/lib/intelligence/structured-geometry/roof-review-view';
 import {derivePerimeterFeatures,type PerimeterPointFeature} from '@/app/lib/intelligence/structured-geometry/roof-perimeter-features';
@@ -17,13 +18,14 @@ import {currentPageScan} from '@/app/lib/intelligence/owner-pilot/page-image-bin
 import {suggestedRoofPitches} from '@/app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
 import {imageRoofReview} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
 export type {RoofReviewSelection} from '@/app/lib/intelligence/structured-geometry/roof-review-view';
-export type UnifiedRoofReviewProps={state:State;detailed?:boolean;adoptDrainage?:()=>Promise<unknown>;busy?:boolean;openSource?:()=>Promise<string>;openPlan?:()=>Promise<string>;sharedPreview?:SharedPlanPreviewState;sourceIdentity?:string;initialTab?:'compare'|'plan'|'3d'|'original';reviewMode?:'compare'|'plan'|'3d'|'original';focusRequest?:number;focusSelection?:RoofReviewSelection|null;onSelect?:(selection:RoofReviewSelection|null)=>void;onEdit?:()=>void;takeoffHref?:string;onOpenTakeoff?:()=>void;saveDownpipeDraft?:(draft:DownpipeDraft & {reset?:boolean})=>Promise<unknown>};
+export type UnifiedRoofReviewProps={state:State;detailed?:boolean;adoptDrainage?:()=>Promise<unknown>;busy?:boolean;openSource?:()=>Promise<string>;openPlan?:()=>Promise<string>;sharedPreview?:SharedPlanPreviewState;sourceIdentity?:string;initialTab?:'compare'|'plan'|'3d'|'original';reviewMode?:'compare'|'plan'|'3d'|'original';focusRequest?:number;focusSelection?:RoofReviewSelection|null;onSelect?:(selection:RoofReviewSelection|null)=>void;onEdit?:()=>void;takeoffHref?:string;onOpenTakeoff?:()=>void;saveJunction?:(decision:Record<string,unknown>)=>Promise<unknown>;saveDownpipeDraft?:(draft:DownpipeDraft & {reset?:boolean})=>Promise<unknown>};
 const fmt=(v:number|null,unit:string)=>v===null?'Not established':`${v.toLocaleString(undefined,{maximumFractionDigits:3})} ${unit}`;
 const edgeDescription=(e:RoofReviewEdge)=>e.physical!==null?`${fmt(e.physical,'m')} physical candidate`:e.projected!==null?`${fmt(e.projected,'m')} projected; physical held`:'Scale or measurement required';
-export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false,openSource,openPlan,sharedPreview,sourceIdentity,initialTab='compare',reviewMode,focusRequest=0,focusSelection,onSelect,onEdit,takeoffHref,onOpenTakeoff,saveDownpipeDraft}:UnifiedRoofReviewProps){
+export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false,openSource,openPlan,sharedPreview,sourceIdentity,initialTab='compare',reviewMode,focusRequest=0,focusSelection,onSelect,onEdit,takeoffHref,onOpenTakeoff,saveJunction,saveDownpipeDraft}:UnifiedRoofReviewProps){
  const result=useMemo(()=>{try{return {view:buildRoofReview(state),error:''};}catch(e){return {view:null,error:e instanceof Error?e.message:'Current geometry could not be validated'};}},[state]);
  const v=result.view,binding=sourceIdentity??`${v?.sourceHash??''}:${v?.page??''}:${v?.method??''}`;
  const [mode,setMode]=useState<'compare'|'plan'|'3d'|'original'>(reviewMode??initialTab),[selected,setSelected]=useState<RoofReviewSelection|null>(null),[selectedPoint,setSelectedPoint]=useState<PerimeterPointFeature|null>(null),[layerFilter,setLayerFilter]=useState<PerimeterLayerFilter>('all'),[showMarkers,setShowMarkers]=useState(true),[groupId,setGroupId]=useState(''),[hidden,setHidden]=useState<string[]>([]),[measurements,setMeasurements]=useState(true),[showPitchLabels,setShowPitchLabels]=useState(true),[componentFilter,setComponentFilter]=useState('all'),[showOther,setShowOther]=useState(false),[background,setBackground]=useState(''),[previewError,setPreviewError]=useState(''),[previewBusy,setPreviewBusy]=useState(false),[previewAttempt,setPreviewAttempt]=useState(0);
+ const [ridgeEdit,setRidgeEdit]=useState<{faceId:string;edgeIds:readonly string[];points:Point[]}|null>(null);
  const perimeter=useMemo(()=>v?derivePerimeterFeatures(v):undefined,[v]);
  const outletNotes=useMemo(()=>v&&state.drainageRule?drawingOutletNotes(state,v):[],[state,v]);
  const drainageRuns=useMemo(()=>v&&perimeter&&state.drainageRule?deriveDownpipeRuns(v,perimeter,state.drainageRule.rule,outletNotes.map(note=>note.excerpt)):[],[v,perimeter,state.drainageRule,outletNotes]);
@@ -32,7 +34,7 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
  const specialFeatures=useMemo(()=>v?extractRoofSpecialFeatures(state,v,perimeter):undefined,[state,v,perimeter]);
  const callbacks=useRef({openSource,openPlan,onSelect});callbacks.current={openSource,openPlan,onSelect};
  const previousBinding=useRef(binding),incomingFocusKey=JSON.stringify(focusSelection);
- useEffect(()=>{if(previousBinding.current===binding)return;previousBinding.current=binding;setSelected(null);setSelectedPoint(null);setGroupId('');setHidden([]);setComponentFilter('all');callbacks.current.onSelect?.(null);},[binding]);
+ useEffect(()=>{if(previousBinding.current===binding)return;previousBinding.current=binding;setRidgeEdit(null);setSelected(null);setSelectedPoint(null);setGroupId('');setHidden([]);setComponentFilter('all');callbacks.current.onSelect?.(null);},[binding]);
  useEffect(()=>{setMode(reviewMode??initialTab);},[initialTab,reviewMode,focusRequest,binding]);
  useEffect(()=>{
   if(focusSelection===undefined||!v)return;if(focusSelection===null){setSelected(null);return;}
@@ -98,7 +100,7 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
   return [face.id,{pitch,pending,inferred,slopeEstimate}];
  }));
  const selectedPitch=selectedFace?facePitches.get(selectedFace.id):undefined;
- const selectedNumber=selectedFace&&scan?v.faces.indexOf(selectedFace)+1:0;
+ const selectedNumber=selectedFace&&scan?Number.parseInt(imageFaceLabel(selectedFace.id).slice(1),10):0;
  const estimatedFaceCount=[...facePitches.values()].filter(face=>face.slopeEstimate!==null).length;
  const slopingAreas=v.faces.flatMap(face=>{
   const area=face.gross??facePitches.get(face.id)?.slopeEstimate;
@@ -125,13 +127,23 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
  const originalOnly=mode==='original',hasOriginal=original?.kind!=='none';
  const categories=[...new Set(v.edges.map(e=>roofEdgeCategory(e.kind)))];
  const visibleMeshEdges=componentFilter==='all'?undefined:Object.entries(activeGroup?.meshEdges??{}).filter(([,id])=>{const edge=v.edges.find(e=>e.id===id);return edge&&roofEdgeCategory(edge.kind)===componentFilter;}).map(([key])=>key);
+ const submitJunction=async(key:{faceId:string;edgeIds:readonly string[]},kind:string,points?:Point[])=>{
+  if(!saveJunction||!scan||!state.source||!state.plan)return;
+  const ok=await saveJunction({...imageBinding(state.source,state.plan,scan),faceId:key.faceId,edgeIds:key.edgeIds,kind,...(points?.length===2?{pointPx:points[0],endPx:points[1]}:{})});
+  if(ok!==false)setRidgeEdit(null);
+ };
  const plan=<div style={{minWidth:0}}>
   {resolvedPreviewError&&<p role="status" className="qc-owner-warning">{resolvedPreviewError} <QcButton size="sm" disabled={resolvedPreviewBusy} onClick={retryPreview}>Retry preview</QcButton></p>}
   {hasOriginal&&!canOpen&&!usesShared&&<p>Original preview is available through the retained source drawing. Source coordinates are shown below.</p>}
   <div style={{position:'relative'}}>
-   {(!originalOnly||resolvedBackground)&&<RoofSourcePlan view={v} originalOnly={originalOnly} background={resolvedBackground} hidden={hidden} selectedFaces={selectedFaces} selectedEdgeId={selectedEdge?.id} selectedPointId={selectedPoint?.id} perimeter={planPerimeter} layerFilter={layerFilter} showMarkers={showMarkers} showMeasurements={measurements} pitchLabels={showPitchLabels?Object.fromEntries([...facePitches].map(([id,face])=>[id,face.pitch===null?'?':`${face.pending?'≈':''}${face.pitch}°`])):undefined} showOther={showOther} componentFilter={componentFilter} select={select} selectPoint={selectPoint}/>}
+   {(!originalOnly||resolvedBackground)&&<RoofSourcePlan view={v} originalOnly={originalOnly} background={resolvedBackground} hidden={hidden} selectedFaces={selectedFaces} selectedEdgeId={selectedEdge?.id} selectedPointId={selectedPoint?.id} perimeter={planPerimeter} layerFilter={layerFilter} showMarkers={showMarkers} showMeasurements={measurements} pitchLabels={showPitchLabels?Object.fromEntries([...facePitches].map(([id,face])=>[id,face.pitch===null?'?':`${face.pending?'≈':''}${face.pitch}°`])):undefined} showOther={showOther} onRidgePoint={ridgeEdit&&ridgeEdit.points.length<2?(point)=>setRidgeEdit({...ridgeEdit,points:[...ridgeEdit.points,point]}):undefined} ridgePoints={ridgeEdit?.points} componentFilter={componentFilter} select={select} selectPoint={selectPoint}/>}
    {resolvedPreviewBusy&&!resolvedBackground&&<div role="status" className="qc-intel-canvas-loading"><div className="qc-intel-spinner" aria-hidden="true"/><span>Loading drawing preview…</span></div>}
   </div>
+ </div>;
+ const ridgeControls=ridgeEdit&&<div className="qc-owner-actions">
+  <span>{ridgeEdit.points.length===2?'Check the new line.':'Pick '+(ridgeEdit.points.length===0?'the first':'the second')+' point on the face boundary.'}</span>
+  <QcButton size="sm" disabled={busy||ridgeEdit.points.length!==2} onClick={()=>void submitJunction(ridgeEdit,'split-ridge',ridgeEdit.points)}>Save ridge</QcButton>
+  <QcButton size="sm" variant="ghost" onClick={()=>setRidgeEdit(null)}>Cancel</QcButton>
  </div>;
  const model=<div style={{minWidth:0}}><h4>3D roof</h4>{v.groups.length>1&&<label>3D roof group<select className="qc-owner-input" value={activeGroup?.id??''} onChange={e=>{setGroupId(e.target.value);setSelected(null);setHidden([]);callbacks.current.onSelect?.(null);}}>{v.groups.map(g=><option key={g.id} value={g.id}>{g.label}{g.preview?' — conditional preview':g.document?'':' — evidence needed'}</option>)}</select></label>}
   {preview && <div role="status" className="qc-owner-warning">
@@ -218,11 +230,17 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
    {mode!=='3d'&&v.unresolvedLines.length>0&&<label className="qc-owner-check"><input type="checkbox" checked={showOther} onChange={e=>setShowOther(e.target.checked)}/>Other source lines ({v.unresolvedLines.length})</label>}
   </div>
   <div style={{display:'grid',gridTemplateColumns:mode==='compare'?'repeat(auto-fit,minmax(min(100%,320px),1fr))':'minmax(0,1fr)',gap:16,alignItems:'start'}}>{mode!=='3d'&&plan}{(mode==='compare'||mode==='3d')&&model}</div>
+  {mode!=='3d'&&mode!=='original'&&ridgeControls}
   {mode!=='original'&&mode!=='3d'&&!!v.junctions?.length&&<div className="qc-owner-actions">
    {v.junctions.map((j,i)=><QcButton key={j.faceId+'-'+i} size="sm" variant="ghost" onClick={()=>select('face',j.faceId)}>
     {v.faces.find(f=>f.id===j.faceId)?.label} · {j.end?'Possible ridge':'Check for a ridge'}
    </QcButton>)}
   </div>}
+  {mode!=='original'&&mode!=='3d'&&saveJunction&&v.junctionDecisions?.map(d=><div key={d.faceId+'-'+d.edgeIds.join('-')} className="qc-owner-actions">
+   <span>{imageFaceLabel(d.faceId)} · {d.kind==='split-ridge'?'Ridge split saved':d.kind==='exclude-face'?'Excluded from pricing':'Kept as one face'}</span>
+   {d.kind==='split-ridge'&&<QcButton size="sm" variant="ghost" disabled={busy} onClick={()=>setRidgeEdit({...d,points:[]})}>Redraw ridge</QcButton>}
+   <QcButton size="sm" variant="ghost" disabled={busy} onClick={()=>void submitJunction(d,'restore')}>Restore original</QcButton>
+  </div>)}
   {mode!=='original'&&mode!=='3d'&&showPitchLabels&&<small>{scan?'≈ Suggested pitch · ':''}? Needs checking</small>}
   {!hasScaleIssue&&slopingAreas.length>0&&(estimatedFaceCount>0||slopingAreas.length<v.faces.length)&&
    <p><strong>{fmt(slopingAreas.reduce((sum,area)=>sum+area,0),'m²')}</strong> {estimatedFaceCount?'estimated sloping area':'measured sloping area'}
@@ -239,6 +257,14 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
     {j.end?'The dashed line shows a possible ridge.':'Check this junction for a ridge.'} Two {j.kind==='valley'?'valleys':'hips'} meet here.
     {j.holdReuse?' This face is carried as a new-material allowance until its roof shape is reviewed.':''}
    </p>)}
+   {selectedFace?.pendingPitch&&<p className="qc-owner-warning">Confirm this split face’s inherited pitch before ordering its sheets.</p>}
+   {selectedFace?.excluded&&<p>Excluded from quote pricing. The original drawing is retained.</p>}
+   {selectedFace&&saveJunction&&v.junctions?.filter(j=>j.faceId===selectedFace.id&&/^scan-face-\d+$/.test(j.faceId)).map((j,i)=><div key={i} className="qc-owner-actions">
+    {j.end&&<QcButton size="sm" disabled={busy} onClick={()=>void submitJunction(j,'split-ridge')}>Accept ridge</QcButton>}
+    <QcButton size="sm" variant="ghost" disabled={busy} onClick={()=>setRidgeEdit({...j,points:[]})}>Draw ridge</QcButton>
+    <QcButton size="sm" variant="ghost" disabled={busy} onClick={()=>void submitJunction(j,'dismiss')}>Keep as one face</QcButton>
+    <QcButton size="sm" variant="ghost" disabled={busy} onClick={()=>void submitJunction(j,'exclude-face')}>Exclude face</QcButton>
+   </div>)}
    {selectedPitch?.pending&&<p>{selectedPitch.inferred?'Inferred':'Suggested'} pitch <strong>≈{selectedPitch.pitch}°</strong>
     {selectedPitch.slopeEstimate!==null&&<> · {fmt(selectedPitch.slopeEstimate,'m²')} estimated sloping area</>} · Pending pitch confirmation</p>}
    {selectedNumber>0&&pitchReadings.flatMap((reading,index)=>{

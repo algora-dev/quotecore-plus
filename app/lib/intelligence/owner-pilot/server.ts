@@ -21,6 +21,9 @@ import {requestPageTriageCandidate,verifiedPageTriageImage} from './page-triage-
 import {validatePageTriageContext,type PageTriageContext} from './pdf-page-selection';
 import {PAGE_TRIAGE_PROMPT_VERSION} from './page-triage-provider';
 import {buildRoofReview} from '../structured-geometry/roof-review-view';
+import {imageBinding,prepareJunctionSplit,sameJunction,scopedJunctionDecisions,type ImageJunctionDecision} from './image-junction-decisions';
+import {currentImageCandidate} from './source-engine-adapters';
+import {record as validateRecord} from '../contracts/validation';
 import {derivePerimeterFeatures} from '../structured-geometry/roof-perimeter-features';
 import {deriveDownpipeRuns,drawingOutletNotes,saveDownpipeDraft} from '../structured-geometry/downpipe-review';
 import {carryReviewAcrossDrainageEdit} from './drainage-review-revision';
@@ -1063,7 +1066,57 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   if(action==='agent-image-pitches'){
    if(prior.extraction!=='image'&&sourceKind!=='image')throw Error('Choose the current image candidate before editing its pitches');
    const imagePitchCorrection=prepareImagePitchCorrection(s,body.correction,a.user,new Date().toISOString());
-   return {job:await persist(row,{...invalidateAgentReview(s),imagePitchCorrection,reviewedAt:null},{...prior,extraction:'image',page:s.plan!.page,stage:s.calibration?'cost':'review',prepared:undefined,componentOptions:undefined,conversation:undefined,message:'Pitch evidence saved. Recalculating native roof areas, supported 3D planes and component prices.'})};
+   const next={...invalidateAgentReview(s),imagePitchCorrection,reviewedAt:null};
+   return {job:await persist(row,next,{...prior,extraction:'image',page:s.plan!.page,stage:s.calibration?'cost':'review',prepared:undefined,componentOptions:undefined,conversation:undefined,
+    ...(s.calibration&&s.imageJunctionDecisions?.length?{reviewRefresh:{kind:'scope-choice',geometryFingerprint:agentGeometryFingerprint(next)},
+     componentSelectionMemoryRevision:prior.componentSelectionMemoryRevision??(!prior.prepared?.reconfirmComponentRequirements?.length?prior.prepared?.businessMemoryRevision:undefined)??undefined}:{}),
+    message:'Pitch evidence saved. Recalculating native roof areas, supported 3D planes and component prices.'})};
+  }
+  if(action==='agent-image-junction'){
+   const scan=currentPageScan(s),source=s.source,plan=s.plan;
+   if(!scan||!source||!plan||prior.extraction!=='image'||!['review','audit'].includes(prior.stage))throw Error('Open the current image roof review.');
+   const input=validateRecord(body.decision,'roof junction decision',['kind','faceId','edgeIds','sourceHash','imageHash','page','scanId','pointPx','endPx']);
+   const binding=imageBinding(source,plan,scan);
+   if(input.sourceHash!==binding.sourceHash||input.imageHash!==binding.imageHash||input.page!==binding.page||input.scanId!==binding.scanId||
+      typeof input.faceId!=='string'||!Array.isArray(input.edgeIds)||input.edgeIds.some(id=>typeof id!=='string'))throw Error('The retained roof junction changed. Reopen the plan.');
+   const key={faceId:input.faceId,edgeIds:input.edgeIds as string[]};
+   const view=buildRoofReview(s);
+   const priorDecisions=scopedJunctionDecisions(binding,s.imageJunctionDecisions);
+   const shown=view?.junctions?.find(j=>sameJunction(j,key));
+   const existing=priorDecisions.find(j=>sameJunction(j,key));
+   const target=shown??existing;
+   if(!target)throw Error('Choose a current roof junction on the plan.');
+   const replacesFace=input.kind==='split-ridge'||input.kind==='exclude-face';
+   const decisions=(s.imageJunctionDecisions??[]).filter(d=>!priorDecisions.includes(d)||
+    (!sameJunction(d,target)&&!(replacesFace&&d.faceId===target.faceId&&d.kind!=='dismiss')));
+   const details={...binding,faceId:target.faceId,edgeIds:target.edgeIds,actor:a.user,at:new Date().toISOString()};
+   if(input.kind==='split-ridge'){
+    const snap=shown?.end?{pointPx:{x:shown.point[0],y:-shown.point[1]},endPx:{x:shown.end[0],y:-shown.end[1]}}:
+     existing?.kind==='split-ridge'?existing:undefined;
+    const split=prepareJunctionSplit(scan.geometry,plan,target.faceId,input.pointPx??snap?.pointPx,input.endPx??snap?.endPx);
+    const decision:ImageJunctionDecision={...details,...split,kind:'split-ridge'};
+    decisions.push(decision);
+   }else if(input.kind==='dismiss'||input.kind==='exclude-face'){
+    decisions.push({...details,kind:input.kind});
+   }else if(input.kind!=='restore'||!existing)throw Error('Choose a valid roof junction decision.');
+   if(decisions.length>120)throw Error('This job has too many retained junction edits.');
+   const imagePitchCorrection=s.imagePitchCorrection&&input.kind==='split-ridge'?{...s.imagePitchCorrection,faces:s.imagePitchCorrection.faces.filter(f=>f.faceId!==target.faceId+'a'&&f.faceId!==target.faceId+'b')}:s.imagePitchCorrection;
+   currentImageCandidate(source,plan,scan,imagePitchCorrection,decisions);
+   const next={...invalidateAgentReview(s),imagePitchCorrection,imageJunctionDecisions:decisions,agentMaterialPlan:undefined};
+   const previous=agentScopeCandidateRoof(s),updated=agentScopeCandidateRoof(next);
+   if(previous&&updated&&previous.inputFingerprint!==updated.inputFingerprint){
+    const previousGeometry=requirementReview(previous);
+    const refreshed=requirementReview(updated);
+    const carried=requirementReview(previous,s.roofScopeHistory).flatMap(old=>{
+     const before=previousGeometry.find(r=>r.id===old.id),now=refreshed.find(r=>r.id===old.id);
+     return old.decision&&before&&now&&canonicalJson(before.quantity)===canonicalJson(now.quantity)&&canonicalJson(before.observedQuantity??null)===canonicalJson(now.observedQuantity??null)?
+      [{...old.decision,fingerprint:updated.inputFingerprint,jobRevision:row.revision+1}]:[];
+    });
+    next.roofScopeHistory=[...(s.roofScopeHistory??[]),...carried];
+   }
+   return {job:await persist(row,next,{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,
+    componentSelectionMemoryRevision:prior.componentSelectionMemoryRevision??(!prior.prepared?.reconfirmComponentRequirements?.length?prior.prepared?.businessMemoryRevision:undefined)??undefined,
+    reviewRefresh:{kind:'scope-choice',geometryFingerprint:agentGeometryFingerprint(next)},message:'Roof junction saved. Updating measurements and prices from the saved drawing.'})};
   }
   if(action==='agent-select-layer'){
    const m=s.structured;if(!m)throw Error('Current CAD source required');

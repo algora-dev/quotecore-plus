@@ -20,7 +20,7 @@ export function agentCandidateRoof(s:State,options:{ifcQualified?:boolean}={}):C
   const bound=s.scanCalibration;
   const valid=bound?.sourceHash===s.source.hash&&bound.imageHash===s.plan.hash&&bound.page===s.plan.page;
   const status=valid?bound!.status:'missing';
-  const roof=imageCandidateRoof({source:s.source,plan:s.plan,scan,pitchCorrection:s.imagePitchCorrection,calibration:valid?s.calibration:null,calibrationStatus:status,scope:s.scope,policy:s.policy});
+  const roof=imageCandidateRoof({source:s.source,plan:s.plan,scan,pitchCorrection:s.imagePitchCorrection,junctionDecisions:s.imageJunctionDecisions,calibration:valid?s.calibration:null,calibrationStatus:status,scope:s.scope,policy:s.policy});
   return roof?{...roof,calibrationStatus:status,calibrationVersion:bound?.version??0}:null;
  }
  return proposalRequirementsRoof(s);

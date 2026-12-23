@@ -14,9 +14,10 @@ import {roofProposalReview} from './roof-proposal-review';
 import {faceLabelPoint,roofProposalPhysicalHeld} from './roof-proposal-consistency';
 import {imageScanReview, type ImageDiagnostics, type ImagePreview} from './image-scan-review';
 import {possibleRoofJunctions,type RoofJunction} from './roof-junctions';
+import {imageFaceLabel,sameJunction,type ImageJunctionDecision} from '../owner-pilot/image-junction-decisions';
 
 export type RoofReviewSelection={kind:'face'|'edge';id:string;sourceHash:string;page?:number;groupId?:string};
-export type RoofReviewFace={id:string;label:string;ring:XY[];holes:XY[][];labelPoint:XY;sourceRefs:string[];projected:number|null;gross:number|null;pitch:number|null;groups:string[];issues:string[]};
+export type RoofReviewFace={id:string;label:string;ring:XY[];holes:XY[][];labelPoint:XY;sourceRefs:string[];projected:number|null;gross:number|null;pitch:number|null;groups:string[];issues:string[];excluded?:boolean;pendingPitch?:boolean};
 export type RoofReviewEdge={id:string;label:string;a:XY;b:XY;faces:string[];kind:string;projected:number|null;physical:number|null;observedPhysical:number|null;joinGapMm?:number;sourceRefs:string[];issues:string[]};
 export type RoofReviewGroup = {
   id:string; label:string; faceIds:string[]; document:GeometryDocument|null;
@@ -32,6 +33,7 @@ export type RoofReviewView={
  sheetFaces?:{id:string;ring:XY[];pitch:number;downhill:number}[];
  sheetEdges?:{id:string;a:XY;b:XY;kind:string}[];
  junctions?:RoofJunction[];
+ junctionDecisions?:ImageJunctionDecision[];
  issues:string[];unresolvedLines:{a:XY;b:XY;label:string}[];observations:{page:number;excerpt:string}[];
  drawingNotes?:string[];
  boundaryProvenance?:NonNullable<ReturnType<typeof proposalBoundaryProvenance>>;
@@ -156,26 +158,27 @@ function modelView(s:State):RoofReviewView{
 }
 function imageView(s: State, conditionalPreview: boolean): RoofReviewView | null {
  if(!s.source||!s.plan)return null;const scan=currentPageScan(s);if(!scan)return null;
- const geometry=currentImageCandidate(s.source,s.plan,scan,s.imagePitchCorrection).geometry,binding=s.scanCalibration;
+ const candidate=currentImageCandidate(s.source,s.plan,scan,s.imagePitchCorrection,s.imageJunctionDecisions);
+ const geometry=candidate.geometry,binding=s.scanCalibration;
  const currentCalibration=!binding||binding.sourceHash===s.source.hash&&binding.imageHash===s.plan.hash&&binding.page===s.plan.page;
  const m=s.calibration&&currentCalibration?measure(geometry,parseCalibration(s.calibration,s.plan)):null;
  const v=base(s,s.source.hash,'image-scan',{kind:'image',hash:s.plan.hash,width:s.plan.width,height:s.plan.height,retainedPlan:s.source.kind!=='image'},s.plan.page);
  v.frame='Retained image pixels; original orientation';v.provisional=!!m&&binding?.status==='provisional';v.scaleStatus=!m?'Image scale required':v.provisional?'Provisional image working scale':binding?.status==='verified'?'Source-correlated image calibration':'Owner-confirmed image calibration';
- v.faces=geometry.faces.map((f,i)=>{const ring=f.points.map(p=>[p.x,-p.y] as XY);return {id:`scan-face-${i+1}`,label:`F${i+1}`,ring,holes:[],labelPoint:faceLabelPoint(ring),sourceRefs:[`Current scan ${scan.requestId}: ${f.name}`],projected:m?.faces[i].plan??null,gross:m?.faces[i].surface??null,pitch:f.pitch,groups:[],issues:f.pitch===null?['Pitch missing']:[]};});
+ v.junctionDecisions=candidate.decisions;
+ v.faces=geometry.faces.map((f,i)=>{const ring=f.points.map(p=>[p.x,-p.y] as XY),id=candidate.faceIds[i];return {id,label:imageFaceLabel(id),ring,holes:[],labelPoint:faceLabelPoint(ring),sourceRefs:[`Current scan ${scan.requestId}: ${f.name}`],projected:m?.faces[i].plan??null,gross:m?.faces[i].surface??null,pitch:f.pitch,groups:[],issues:f.pitch===null?['Pitch missing']:[],excluded:candidate.excludedFaceIds.includes(id),pendingPitch:candidate.pendingFaceIds.includes(id)};});
  v.edges=geometry.edges.map((e,i)=>({id:`scan-edge-${i+1}`,label:`E${i+1}`,a:[e.points[0].x,-e.points[0].y],b:[e.points[1].x,-e.points[1].y],faces:[],kind:e.kind,projected:m?Math.hypot(e.points[0].x-e.points[1].x,e.points[0].y-e.points[1].y)*m.scale:null,physical:null,observedPhysical:null,sourceRefs:[`Current scan ${scan.requestId}: edge ${i+1}`],issues:['Image edge length is projected only; physical edge association is unconfirmed']}));
  const review = m ? imageScanReview(s,{conditionalPreview}) : null;
  if(review&&review.groupResults.length){
   const rings=new Map(review.plan.faces.map(face=>[face.id,face.outer.map(asXY)]));
   v.sheetFaces=review.groupResults.flatMap(group=>group.sheetDirections.map(({id,pitch,downhill})=>({id,pitch,downhill,ring:rings.get(id)!})));
-  v.sheetEdges=geometry.edges.map(({kind,points:[a,b]},i)=>({id:`scan-edge-${i+1}`,kind,
+  v.sheetEdges=candidate.pricingGeometry.edges.map(({kind,points:[a,b]},i)=>({id:candidate.pricingEdgeIds[i],kind,
    a:[a.x*m!.scale,-a.y*m!.scale],b:[b.x*m!.scale,-b.y*m!.scale]}));
   const toPlan=([x,y]:XY):XY=>[x/m!.scale,y/m!.scale];
-  v.junctions=possibleRoofJunctions(v.sheetFaces,v.sheetEdges).map(junction=>({
+  v.junctions=possibleRoofJunctions(v.sheetFaces,v.sheetEdges).filter(j=>!candidate.decisions.some(d=>sameJunction(d,j))).map(junction=>({
    ...junction,point:toPlan(junction.point),end:junction.end?toPlan(junction.end):undefined,
   }));
   for(const face of v.faces){
-   const junction=v.junctions.find(j=>j.faceId===face.id);
-   if(junction?.holdReuse)face.issues.push('The single fall does not meet both valleys. Check for a missing ridge before using offcuts here.');
+   if(v.junctions.some(j=>j.faceId===face.id&&j.holdReuse))face.issues.push('The single fall does not meet both valleys. Check for a missing ridge before using offcuts here.');
   }
  }
  // For image scans the native scene's own boundary edges are visual evidence.

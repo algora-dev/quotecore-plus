@@ -5,7 +5,8 @@ import {QcButton} from '../ui/v2/QcButton';
 import type {Plan, Point, State} from '@/app/lib/intelligence/owner-pilot/core';
 import {currentSavedRoofReview} from '@/app/lib/intelligence/owner-pilot/saved-roof-review';
 import {currentPageScan} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
-import {applyImagePitchCorrection} from '@/app/lib/intelligence/owner-pilot/image-corrections';
+import {currentImageCandidate} from '@/app/lib/intelligence/owner-pilot/source-engine-adapters';
+import {imageFaceLabel} from '@/app/lib/intelligence/owner-pilot/image-junction-decisions';
 import {imageRoofReview} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
 import {readDrawingPitchObservations, suggestedRoofPitches, type DrawingPitchObservation} from '@/app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
 import {DrawingEvidenceDetail} from './DrawingEvidenceDetail';
@@ -31,7 +32,8 @@ export function ImagePitchEditor(props: Props) {
 
 function PitchFields({state, busy, open, save}: Props) {
   const source = state.source!, plan = state.plan!, scan = currentPageScan(state)!;
-  const effective = applyImagePitchCorrection(source, plan, scan, state.imagePitchCorrection);
+  const effective = currentImageCandidate(source, plan, scan, state.imagePitchCorrection,state.imageJunctionDecisions);
+  const sourceFace = (index:number) => Number.parseInt(imageFaceLabel(effective.faceIds[index]).slice(1),10)-1;
   const [edits, setEdits] = useState<Record<number, string>>({});
   const [manual, setManual] = useState<DrawingPitchObservation[]>([]);
   const [measuring, setMeasuring] = useState(false);
@@ -49,8 +51,8 @@ function PitchFields({state, busy, open, save}: Props) {
   const background = typeof preview === 'object' ? preview.url : '';
   const suggestions = suggestedRoofPitches(background ? readings : [], scan.geometry.faces.length);
   const values = effective.geometry.faces.map((face, index) => {
-    const fromDraft = draft?.pitches.some(pitch => pitch.faceMatches?.some(match => match.faceNumber === index + 1));
-    const initial = face.pitch ?? (!state.imagePitchCorrection || fromDraft ? suggestions[index].degrees : undefined);
+    const fromDraft = draft?.pitches.some(pitch => pitch.faceMatches?.some(match => match.faceNumber === sourceFace(index) + 1));
+    const initial = face.pitch ?? (!state.imagePitchCorrection || fromDraft ? suggestions[sourceFace(index)].degrees : undefined);
     return edits[index] ?? (initial === undefined ? '' : String(initial));
   });
   const mapPitches: FaceMapPitch[] = values.map((value, index) => {
@@ -58,7 +60,7 @@ function PitchFields({state, busy, open, save}: Props) {
     if (!value.trim() || !Number.isFinite(degrees) || degrees < 0 || degrees > 75) {
       return {degrees: null, status: 'needs-checking'};
     }
-    return {degrees, status: effective.geometry.faces[index].pitch === degrees ? 'saved' : 'pending'};
+    return {degrees, status: effective.geometry.faces[index].pitch === degrees && !effective.pendingFaceIds.includes(effective.faceIds[index]) ? 'saved' : 'pending'};
   });
   const choices = background ? [...new Set([
     ...suggestions.flatMap(item => item.degrees ?? []),
@@ -66,11 +68,13 @@ function PitchFields({state, busy, open, save}: Props) {
       item.faceMatches.some(match => suggestions[match.faceNumber - 1]?.conflicts)).map(item => item.degrees),
   ])].sort((a, b) => a - b) : [];
   const valid = values.every(value => !value.trim() || (Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 75));
-  const faces = values.flatMap((value, index) => value.trim() && (confirmAll || Number(value) !== scan.geometry.faces[index].pitch)
-    ? [{faceId:`scan-face-${index + 1}`,pitch:Number(value)}] : []);
-  const references = faces.map(face => {
+  const editedFaces = values.flatMap((value, index) => value.trim() && (confirmAll || /[ab]$/.test(effective.faceIds[index]) || Number(value) !== scan.geometry.faces[sourceFace(index)].pitch)
+    ? [{faceId:effective.faceIds[index],pitch:Number(value)}] : []);
+  const retainedParents=(state.imagePitchCorrection?.faces??[]).filter(f=>effective.decisions.some(d=>d.kind==='split-ridge'&&d.faceId===f.faceId));
+  const faces=[...editedFaces,...retainedParents];
+  const references = editedFaces.map(face => {
     if (!background) return null;
-    const faceNumber = Number(face.faceId.slice('scan-face-'.length));
+    const faceNumber = Number.parseInt(face.faceId.slice('scan-face-'.length),10);
     const suggestion = suggestions[faceNumber - 1];
     const matching = readings.filter(item => item.degrees === face.pitch);
     const linked = matching.find(item => item.faceMatches?.some(match => match.faceNumber === faceNumber));
@@ -85,12 +89,12 @@ function PitchFields({state, busy, open, save}: Props) {
   const reference = [evidence.trim(), ...citations.filter(citation => !evidence.includes(citation))].filter(Boolean).join('; ');
   const change = (index: number, value: string) => setEdits(old => ({...old, [index]: value}));
   const selected = selectedFace === null ? null : {
-    number: selectedFace + 1,
-    name: scan.geometry.faces[selectedFace].name,
+    number: imageFaceLabel(effective.faceIds[selectedFace]),
+    name: effective.geometry.faces[selectedFace].name,
     pitch: mapPitches[selectedFace],
-    suggestion: suggestions[selectedFace],
+    suggestion: suggestions[sourceFace(selectedFace)],
     readings: readings.flatMap(item => {
-      const match = item.faceMatches?.find(match => match.faceNumber === selectedFace + 1);
+      const match = item.faceMatches?.find(match => match.faceNumber === sourceFace(selectedFace) + 1);
       return match ? [{item, match}] : [];
     }),
   };
@@ -102,7 +106,7 @@ function PitchFields({state, busy, open, save}: Props) {
     {coverageIssue && <p>Pitch changes apply to the faces shown in the scan.</p>}
     {preview === 'loading' && <p role="status">Loading the saved drawing…</p>}
     {preview === 'failed' && <p role="status">Drawing preview unavailable. <QcButton size="sm" onClick={retry}>Retry preview</QcButton></p>}
-    {!!background && <FaceMap plan={plan} background={background} faces={scan.geometry.faces} pitches={mapPitches}
+    {!!background && <FaceMap plan={plan} background={background} faces={effective.geometry.faces} faceIds={effective.faceIds} pitches={mapPitches}
       selectedFace={selectedFace} onSelect={setSelectedFace}/>}
     {!!background && selected && <section className="qc-owner-card" aria-label="Selected face pitch evidence" aria-live="polite">
       <h4 className="font-semibold">Face {selected.number} · {selected.name}</h4>
@@ -139,14 +143,14 @@ function PitchFields({state, busy, open, save}: Props) {
       setManual(old => [...old.slice(-2), {...item, view:`Owner-marked elevation ${old.length + 1}`}]);
       setMeasuring(false);
     }}/>}
-    <div className="qc-owner-grid">{scan.geometry.faces.map((face, index) => <div key={index}>
-      <label>Face {index + 1} · {face.name} · pitch (°)
+    <div className="qc-owner-grid">{effective.geometry.faces.map((face, index) => <div key={index}>
+      <label>{imageFaceLabel(effective.faceIds[index])} · {face.name} · pitch (°)
         <input className="qc-owner-input" type="number" min="0" max="75" step="any"
           disabled={busy} value={values[index]} placeholder={face.pitch === null ? 'Unknown' : String(face.pitch)}
           onChange={event => change(index, event.target.value)}/>
       </label>
-      {suggestions[index].conflicts ? <p className="qc-owner-warning">Drawing readings differ for this face. Check the evidence and choose a pitch.</p> :
-        suggestions[index].preferred && <p>{suggestions[index].match?.inferred ? 'Inferred from' : 'Suggested from'} {suggestions[index].preferred.view}</p>}
+      {suggestions[sourceFace(index)].conflicts ? <p className="qc-owner-warning">Drawing readings differ for this face. Check the evidence and choose a pitch.</p> :
+        suggestions[sourceFace(index)].preferred && <p>{suggestions[sourceFace(index)].match?.inferred ? 'Inferred from' : 'Suggested from'} {suggestions[sourceFace(index)].preferred?.view}</p>}
       {!!choices.length && <select className="qc-owner-input" aria-label={`Choose a drawing pitch for face ${index + 1}`}
         disabled={busy} value={choices.some(value => String(value) === values[index]) ? values[index] : ''}
         onChange={event => change(index, event.target.value)}>
@@ -162,7 +166,7 @@ function PitchFields({state, busy, open, save}: Props) {
     </label>}
     {reference.length > 1000 && <p role="alert">Shorten the pitch reference before saving.</p>}
     <div className="qc-owner-actions">
-      {state.imagePitchCorrection && <QcButton disabled={busy} onClick={() => setEdits(Object.fromEntries(scan.geometry.faces.map((face, index) => [index, face.pitch === null ? '' : String(face.pitch)])))}>
+      {state.imagePitchCorrection && <QcButton disabled={busy} onClick={() => setEdits(Object.fromEntries(effective.faceIds.map((_, index) => [index, scan.geometry.faces[sourceFace(index)].pitch?.toString() ?? ''])))}>
         Restore original pitch entries
       </QcButton>}
       <QcButton variant="primary" disabled={busy || !valid || (!faces.length && !state.imagePitchCorrection?.faces.length) ||
@@ -214,10 +218,11 @@ type FaceMapPitch = {
   status: 'needs-checking' | 'pending' | 'saved';
 };
 
-function FaceMap({plan, background, faces, pitches, selectedFace, onSelect}: {
+function FaceMap({plan, background, faces, faceIds, pitches, selectedFace, onSelect}: {
   plan: Plan;
   background: string;
   faces: {name: string; points: Point[]}[];
+  faceIds: string[];
   pitches: FaceMapPitch[];
   selectedFace: number | null;
   onSelect: (index: number) => void;
@@ -252,8 +257,9 @@ function FaceMap({plan, background, faces, pitches, selectedFace, onSelect}: {
         const pitch = pitches[index];
         const color = pitch.degrees === null ? uncheckedColor : colors.get(pitch.degrees);
         const selected = selectedFace === index;
-        return <polygon key={index} data-pitch-face={index + 1} data-pitch-status={pitch.status}
-          role="button" tabIndex={0} aria-label={`Review pitch for face ${index + 1} · ${face.name}`} aria-pressed={selected}
+        const label=imageFaceLabel(faceIds[index]).slice(1);
+        return <polygon key={faceIds[index]} data-pitch-face={label} data-pitch-status={pitch.status}
+          role="button" tabIndex={0} aria-label={`Review pitch for face ${label} · ${face.name}`} aria-pressed={selected}
           points={face.points.map(point => `${point.x},${point.y}`).join(' ')}
           fill={color} fillOpacity={pitch.degrees === null ? 0.24 : 0.52} stroke={selected ? '#0f172a' : '#475569'}
           strokeWidth={selected ? 3 : 1.5} strokeDasharray={pitch.status === 'saved' ? undefined : '5 3'}

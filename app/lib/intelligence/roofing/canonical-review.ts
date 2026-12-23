@@ -8,7 +8,7 @@ import {pdfPlanar,pdfPlaneKey} from '../structured-geometry/roof-recognition';
 import {restorePlanReview} from '../structured-geometry/roof-plan-review';
 import {selectedPdf} from '../structured-geometry/pdf-evidence';
 import {measure,scans,type State} from '../owner-pilot/core';
-import {applyImagePitchCorrection} from '../owner-pilot/image-corrections';
+import {currentImageCandidate} from '../owner-pilot/source-engine-adapters';
 import {currentRoofFootprint,roofTransferIssue} from '../owner-pilot/image-scale-evidence';
 export type RoofSource='pdf'|'model'|'scan';
 export type RoofQuantity={basis:'projected-area'|'gross-surface'|'modelled-net-surface'|'physical-length'|'projected-length'|'opening-count';unit:'m2'|'m'|'each';value:number|null;features:string[]};
@@ -42,11 +42,12 @@ function projectRoof(s:State,source:RoofSource):CanonicalRoof{
  const findings=['Roof-cover semantics, complete job scope and independent accuracy require verification.','Physical observations are not purchase quantities. No prices, products or code compliance inferred.'];
  if(source==='scan'){
   const original=scans(s).find(x=>x.sourceHash===s.source!.hash&&x.imageHash===s.plan!.hash)!;
-  const scan=s.imagePitchCorrection?applyImagePitchCorrection(s.source!,s.plan!,original,s.imagePitchCorrection):original;
+  const candidate=currentImageCandidate(s.source!,s.plan!,original,s.imagePitchCorrection,s.imageJunctionDecisions);
+  const scan={...original,geometry:candidate.pricingGeometry};
   const footprint=currentRoofFootprint(s,s.plan!.page);
-  const m=measure(scan.geometry,s.calibration!);sourceHash=scan.sourceHash;locator=`${s.source!.kind==='image'?'Retained plan image':`PDF page ${s.plan!.page}`}; scan ${scan.requestId}`;frame='Image pixels, top-left origin; calibrated metres';binding={scan,...(footprint?{footprint}:{}),plan:s.plan,calibration:s.calibration,...(s.imagePitchCorrection?{imagePitchCorrection:s.imagePitchCorrection}:{})};
-  faces=m.faces.map((f,i)=>({id:`scan-face-${i+1}`,sourceRefs:[`${locator}: face ${i+1}`],projected:f.plan,gross:f.surface,net:null,pitch:scan.geometry.faces[i].pitch}));
-  edges=scan.geometry.edges.map((e,i)=>({id:`scan-edge-${i+1}`,kind:e.kind,faces:[],projected:Math.hypot(e.points[0].x-e.points[1].x,e.points[0].y-e.points[1].y)*m.scale,physical:null}));projection=m.plan;gross=m.surface;findings.push('AI interpretation with shared manual calibration; edge lengths are projected only; openings unknown.',...scan.geometry.notes);
+  const m=measure(scan.geometry,s.calibration!);sourceHash=scan.sourceHash;locator=`${s.source!.kind==='image'?'Retained plan image':`PDF page ${s.plan!.page}`}; scan ${scan.requestId}`;frame='Image pixels, top-left origin; calibrated metres';binding={scan,...(footprint?{footprint}:{}),plan:s.plan,calibration:s.calibration,...(s.imagePitchCorrection?{imagePitchCorrection:s.imagePitchCorrection}:{}),...(candidate.decisions.length?{junctionDecisions:candidate.decisions}:{})};
+  faces=m.faces.map((f,i)=>({id:candidate.pricingFaceIds[i],sourceRefs:[`${locator}: face ${candidate.pricingFaceIds[i].slice(10)}`],projected:f.plan,gross:f.surface,net:null,pitch:scan.geometry.faces[i].pitch}));
+  edges=scan.geometry.edges.map((e,i)=>({id:candidate.pricingEdgeIds[i],kind:e.kind,faces:[],projected:Math.hypot(e.points[0].x-e.points[1].x,e.points[0].y-e.points[1].y)*m.scale,physical:null}));projection=m.plan;gross=m.surface;findings.push('AI interpretation with shared manual calibration; edge lengths are projected only; openings unknown.',...scan.geometry.notes);
  }else{
   let d:GeometryDocument, lift:ReturnType<typeof reconstruct>|null=null,selectedProjection:number|null=null;
   if(source==='pdf'){

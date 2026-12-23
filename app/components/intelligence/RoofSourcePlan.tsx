@@ -1,5 +1,6 @@
 'use client';
 import {useId,type KeyboardEvent} from 'react';
+import type {Point} from '@/app/lib/intelligence/owner-pilot/core';
 import {QcButton} from '../ui/v2/QcButton';
 import {useRoofSvgViewport} from './useRoofSvgViewport';
 import {RoofSvgLabels} from './RoofSvgLabels';
@@ -11,7 +12,7 @@ export type PerimeterLayerFilter='all'|'fascia'|'spouting'|'corners';
 
 const edgeColor=(e:RoofReviewEdge)=>e.issues.length?'#be185d':e.kind==='ridge'?'#dc2626':e.kind==='valley'?'#9333ea':e.kind==='hip'||e.kind==='broken_hip'?'#b45309':e.kind==='eave-candidate'||e.kind==='gutter'?'#15803d':e.kind==='rake-candidate'||e.kind==='barge'?'#2563eb':'#475569';
 
-export function RoofSourcePlan({view:v,originalOnly,background,hidden,selectedFaces,selectedEdgeId,selectedPointId,perimeter,layerFilter='all',showMarkers=true,showMeasurements,pitchLabels,showOther,componentFilter,select,selectPoint}:{view:RoofReviewView;originalOnly:boolean;background:string;hidden:string[];selectedFaces:string[];selectedEdgeId?:string;selectedPointId?:string;perimeter?:PerimeterSummary;layerFilter?:PerimeterLayerFilter;showMarkers?:boolean;showMeasurements:boolean;pitchLabels?:Record<string,string>;showOther:boolean;componentFilter:string;select:(kind:'face'|'edge',id:string)=>void;selectPoint?:(point:PerimeterPointFeature)=>void}){
+export function RoofSourcePlan({view:v,originalOnly,background,hidden,selectedFaces,selectedEdgeId,selectedPointId,perimeter,layerFilter='all',showMarkers=true,showMeasurements,pitchLabels,showOther,componentFilter,select,selectPoint,onRidgePoint,ridgePoints}:{view:RoofReviewView;originalOnly:boolean;background:string;hidden:string[];selectedFaces:string[];selectedEdgeId?:string;selectedPointId?:string;perimeter?:PerimeterSummary;layerFilter?:PerimeterLayerFilter;showMarkers?:boolean;showMeasurements:boolean;pitchLabels?:Record<string,string>;showOther:boolean;componentFilter:string;select:(kind:'face'|'edge',id:string)=>void;selectPoint?:(point:PerimeterPointFeature)=>void;onRidgePoint?:(point:Point)=>void;ridgePoints?:Point[]}){
  const helpId=useId(),original=v.original,size=original.kind==='pdf'?{width:original.document.width,height:original.document.height}:original.kind==='image'?original:null;
  const points=v.faces.flatMap(f=>f.ring),base:RoofViewport=(()=>{
   if(originalOnly&&size)return {x:0,y:original.kind==='image'?0:-size.height,width:size.width,height:size.height};
@@ -33,7 +34,7 @@ export function RoofSourcePlan({view:v,originalOnly,background,hidden,selectedFa
   return true;
  });
 
- const candidates:RoofLabelCandidate[]=faces.map(f=>({id:`face:${f.id}`,text:pitchLabels?.[f.id]?`${f.label} · ${pitchLabels[f.id]}`:f.label,anchor:viewport.toScreen(f.labelPoint[0],-f.labelPoint[1]),selected:selectedFaces.includes(f.id),priority:30}));
+ const candidates:RoofLabelCandidate[]=faces.map(f=>({id:`face:${f.id}`,text:f.excluded?`${f.label} · Excluded`:pitchLabels?.[f.id]?`${f.label} · ${pitchLabels[f.id]}`:f.label,anchor:viewport.toScreen(f.labelPoint[0],-f.labelPoint[1]),selected:selectedFaces.includes(f.id),priority:30}));
  if(showMeasurements)candidates.push(...edges.map(e=>({id:`edge:${e.id}`,text:roofMeasurementLabel(e.physical,e.projected),anchor:viewport.toScreen((e.a[0]+e.b[0])/2,-(e.a[1]+e.b[1])/2),selected:selectedEdgeId===e.id||pointIncidentEdges.has(e.id),priority:10})));
  const layout=layoutRoofLabels(candidates,viewport.size.width,viewport.size.height);
  const description=(key:string)=>{if(key.startsWith('face:'))return `Select ${v.faces.find(f=>f.id===key.slice(5))?.label??key.slice(5)} label on plan`;const e=v.edges.find(x=>x.id===key.slice(5));return e?`${e.label}: ${roofEdgeCategory(e.kind)}, ${roofMeasurementLabel(e.physical,e.projected)}${e.physical===null?'; projected only, physical held':'; original physical length, excluding waste'}`:key;};
@@ -56,11 +57,20 @@ export function RoofSourcePlan({view:v,originalOnly,background,hidden,selectedFa
     <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:'#ea580c',borderRadius:0,clipPath:'polygon(50% 0%,0% 100%,100% 100%)'}}/>Gable apex ({perimeter.gableApexes.length})</span>
    </div>}
   </div>
-  <svg ref={viewport.ref} {...viewport.handlers} role="group" tabIndex={0} aria-describedby={helpId} aria-label={originalOnly?'Original source drawing':'Source plan with selectable roof faces and edges'} className="qc-owner-plan" viewBox={viewport.viewBox} data-hidden-labels={originalOnly?0:layout.hidden.length} style={{height:'min(60vh,520px)',minHeight:320,width:'100%',minWidth:0,touchAction:'none',cursor:'grab'}}>
+  <svg ref={viewport.ref} {...viewport.handlers} onClickCapture={event=>{
+   viewport.handlers.onClickCapture(event);
+   if(!onRidgePoint||event.defaultPrevented)return;
+   const matrix=event.currentTarget.getScreenCTM();
+   if(!matrix)return;
+   const point=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
+   event.stopPropagation();onRidgePoint({x:point.x,y:point.y});
+  }} role="group" tabIndex={0} aria-describedby={helpId} aria-label={originalOnly?'Original source drawing':'Source plan with selectable roof faces and edges'} className="qc-owner-plan" viewBox={viewport.viewBox} data-hidden-labels={originalOnly?0:layout.hidden.length} style={{height:'min(60vh,520px)',minHeight:320,width:'100%',minWidth:0,touchAction:'none',cursor:'grab'}}>
    {background&&size&&<image href={background} x={0} y={original.kind==='image'?0:-size.height} width={size.width} height={size.height} preserveAspectRatio="none"/>}
    {!originalOnly&&<>
+    {ridgePoints?.map((point,i)=><circle key={i} cx={point.x} cy={point.y} r={mr} fill="#b45309" pointerEvents="none"/>)}
+    {ridgePoints?.length===2&&<line x1={ridgePoints[0].x} y1={ridgePoints[0].y} x2={ridgePoints[1].x} y2={ridgePoints[1].y} stroke="#b45309" strokeWidth={3} strokeDasharray="7 5" vectorEffect="non-scaling-stroke" pointerEvents="none"/>}
     {showOther&&v.unresolvedLines.map((l,i)=><line key={`source-${i}`} x1={l.a[0]} y1={-l.a[1]} x2={l.b[0]} y2={-l.b[1]} stroke="#be185d" strokeWidth={1} strokeDasharray="4 3" opacity={.6} vectorEffect="non-scaling-stroke"><title>{l.label}</title></line>)}
-    {faces.map(f=>{const active=selectedFaces.includes(f.id),path=[f.ring,...f.holes].map(r=>r.map((q,i)=>`${i?'L':'M'}${q[0]},${-q[1]}`).join(' ')+'Z').join(' ');return <path key={f.id} d={path} fill={roofFaceColor(f.id)} fillOpacity={active ? .7 : .36} data-face-color={roofFaceColor(f.id)} fillRule="evenodd" stroke={active?'#0284c7':built.has(f.id)?'#475569':'#b45309'} strokeWidth={active?3:1.4} strokeDasharray={built.has(f.id)?undefined:'5 3'} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`Select ${f.label} on plan`} aria-pressed={active} onClick={()=>select('face',f.id)} onKeyDown={e=>keyboard(e,'face',f.id)}/>;})}
+    {faces.map(f=>{const active=selectedFaces.includes(f.id),path=[f.ring,...f.holes].map(r=>r.map((q,i)=>`${i?'L':'M'}${q[0]},${-q[1]}`).join(' ')+'Z').join(' ');return <path key={f.id} d={path} fill={roofFaceColor(f.id)} fillOpacity={f.excluded ? .12 : active ? .7 : .36} data-face-color={roofFaceColor(f.id)} fillRule="evenodd" stroke={active?'#0284c7':built.has(f.id)?'#475569':'#b45309'} strokeWidth={active?3:1.4} strokeDasharray={built.has(f.id)?undefined:'5 3'} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`Select ${f.label} on plan`} aria-pressed={active} onClick={()=>select('face',f.id)} onKeyDown={e=>keyboard(e,'face',f.id)}/>;})}
     {edges.map(e=>{
      const isSel=selectedEdgeId===e.id||pointIncidentEdges.has(e.id);
      const stroke=isSel?'#0284c7':layerFilter==='fascia'?'#0f766e':layerFilter==='spouting'?'#15803d':edgeColor(e);

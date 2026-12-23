@@ -73,7 +73,7 @@ test('v1/v2/v3 historical receipts cannot authorize quantities after the full-wi
  const state=materialState(),settings={...materialSettings(),straightRuns:{version:2 as const,mode:'longest' as const}};
  const plan=prepareAgentMaterialPlan(state,settings);assert.equal(plan.status,'prepared',plan.reason);assert.equal(plan.adapterVersion,MATERIAL_ADAPTER_VERSION);
  const saved={...state,agentMaterialSettings:settings,agentMaterialPlan:plan};
- for(const version of ['qc.agent-material.v1','qc.agent-material.v2','qc.agent-material.v3','qc.agent-material.v4'] as const){
+ for(const version of ['qc.agent-material.v1','qc.agent-material.v2','qc.agent-material.v3','qc.agent-material.v4','qc.agent-material.v5'] as const){
   const legacy={...saved,agentMaterialPlan:{...plan,adapterVersion:version}},before=JSON.stringify(legacy);
   assert.equal(currentMaterialPurchase(legacy,componentId,componentRevision),null);
   assert.equal(materialPlanMatchesInput(legacy,settings,legacy.agentMaterialPlan),false);

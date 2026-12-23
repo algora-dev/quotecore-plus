@@ -11,10 +11,12 @@ import {digest} from '../policy/approval';
 import {ensure} from '../contracts/validation';
 import {flowFromAngle,confirmReviewedFace} from '../../takeoff/offcuts/core/directions';
 import {boundaryForPolygon,drawingToleranceMm,refreshFaceBoundary} from '../../takeoff/offcuts/core/reviewGeometry';
-import {optimise,optimiseLegacy,type SearchHooks} from '../../takeoff/offcuts/core/solver';
+import {optimise,optimiseLegacy,validateSolution,type SearchHooks} from '../../takeoff/offcuts/core/solver';
 import {validateDraft} from '../../takeoff/offcuts/core/editing';
 import {quantitySummary,quoteQuantityProposal,type PurchaseRow} from '../../takeoff/offcuts/core/quantities';
 import {buildMaterialBanks} from '../../takeoff/offcuts/core/materialBanks';
+import {eaveLaneCandidates,eaveRecutChains} from '../../takeoff/offcuts/core/eaveLaneCandidates';
+import {refineUnconsumedStock} from '../../takeoff/offcuts/core/stockLength';
 import {rootSheetLedger} from '../../takeoff/offcuts/core/purchaseLedger';
 import {DEFAULT_SETTINGS,type RoofInput,type RoofFace,type RoofEdge,type Draft,type SolveRequest} from '../../takeoff/offcuts/core/types';
 import {renderSvg} from '../../takeoff/offcuts/ui/svg';
@@ -25,7 +27,8 @@ export {MATERIAL_ADAPTER_VERSION,parseAgentMaterialSettings,type AgentMaterialSe
 
 export type MaterialPurchase={receiptFingerprint:string;sourceHash:string;purchasedLinealM:number;suppliedCoverAreaM2:number;suppliedProfileAreaM2:number;netRoofAreaM2:number;newSheets:number;effectiveCoverMm:number;purchaseRows:(PurchaseRow&{groupId:string})[];warnings:string[]};
 type MaterialGroup={id:string;label:string;faceIds:string[];/** Legacy saved receipts retain an image fallback. New receipts keep one compact interactive projection. */svg?:string;review?:MaterialReview;reviewUnavailable?:string;newSheets:number;reusedPositions:number;nativeQuantityFingerprint:string;nativeEngineVersion:string};
-export type AgentMaterialPlan={version:1;adapterVersion:typeof MATERIAL_ADAPTER_VERSION|'qc.agent-material.v1'|'qc.agent-material.v2'|'qc.agent-material.v3'|'qc.agent-material.v4';sourceHash:string;inputFingerprint:string;componentId:string;componentRevision:string;settingsFingerprint:string;status:'prepared'|'held';reason?:string;durationMs:number;provisional:boolean;geometryBasis?:'measured-image-faces'|'measured-pdf-faces';unplannedFaces?:string[];newStockAllowances?:{faceId:string;label:string;areaM2:number|null}[];faceShapeVersion?:2;unclassifiedCuts?:string[];purchase?:MaterialPurchase;groups:MaterialGroup[];commercialAuthorized:false;orderReady:false};
+export type MaterialLayoutComparison={purchasedLinealM:number;newSheets:number;reused:number;distinctLengths:number;oneOffLengths:number;routes:{from:string;to:string;count:number}[]};
+export type AgentMaterialPlan={version:1;adapterVersion:typeof MATERIAL_ADAPTER_VERSION|'qc.agent-material.v1'|'qc.agent-material.v2'|'qc.agent-material.v3'|'qc.agent-material.v4'|'qc.agent-material.v5';sourceHash:string;inputFingerprint:string;componentId:string;componentRevision:string;settingsFingerprint:string;status:'prepared'|'held';reason?:string;durationMs:number;provisional:boolean;geometryBasis?:'measured-image-faces'|'measured-pdf-faces';unplannedFaces?:string[];newStockAllowances?:{faceId:string;label:string;areaM2:number|null}[];faceShapeVersion?:2;unclassifiedCuts?:string[];simplerLayout?:MaterialLayoutComparison;purchase?:MaterialPurchase;groups:MaterialGroup[];commercialAuthorized:false;orderReady:false};
 const clean=(value:unknown)=>JSON.parse(JSON.stringify(value));
 const agrees=(a:number,b:number)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=Math.max(1e-6,Math.max(Math.abs(a),Math.abs(b))*1e-9);
 
@@ -113,9 +116,10 @@ function faceShapeRequest(view:RoofReviewView,settings:AgentMaterialSettings,sou
  ensure(view.sheetFaces&&view.faces.length>0&&view.faces.length<=80,'Check the roof face boundaries and measurement scale to calculate sheets.');
  const directions=new Map(view.sheetFaces.map(face=>[face.id,face]));
  const heldFaces=new Set(view.junctions?.filter(j=>j.holdReuse).map(j=>j.faceId));
- const available=view.faces.filter(face=>!heldFaces.has(face.id)&&directions.has(face.id)&&face.gross!==null&&face.gross>0&&face.pitch!==null&&face.pitch>0&&face.pitch<=75);
+ const inScope=view.faces.filter(face=>!face.excluded);
+ const available=inScope.filter(face=>!face.pendingPitch&&!heldFaces.has(face.id)&&directions.has(face.id)&&face.gross!==null&&face.gross>0&&face.pitch!==null&&face.pitch>0&&face.pitch<=75);
  const names=new Map(available.map(face=>[face.id,face.label]));
- const unplannedFaces=view.faces.filter(face=>!names.has(face.id)).map(face=>face.label);
+ const unplannedFaces=inScope.filter(face=>!names.has(face.id)).map(face=>face.label);
  ensure(available.length>0,'Check roof face pitches and fall directions to calculate sheet lengths.');
  const sourceFaces=view.sheetFaces.filter(face=>names.has(face.id));
  const vertices=sourceFaces.flatMap(face=>face.ring);
@@ -148,9 +152,14 @@ function faceShapeRequest(view:RoofReviewView,settings:AgentMaterialSettings,sou
  return {request,unplannedFaces,unclassifiedCuts};
 }
 
-function solveCoveredLayout(request:SolveRequest&{surface:number},preferLowerStock:boolean){
+function solveCoveredLayout(request:SolveRequest&{surface:number},preferLowerStock:boolean):{
+ draft:Draft;ledger:ReturnType<typeof rootSheetLedger>;quantity:ReturnType<typeof quantitySummary>;simpler?:MaterialLayoutComparison;
+}{
  function checked(input:SolveRequest, newStockOnly=false, bankVariant?:SearchHooks['bankVariant']){
   const solution=newStockOnly?optimiseLegacy(input,{}, {newStockOnly:true}):optimise(input,{trimUnconsumedStock:input.roof.classifiedReuseOnly,bankVariant});
+  return checkLayout(input,solution);
+ }
+ function checkLayout(input:SolveRequest,solution:NonNullable<Draft['solution']>){
   const draft:Draft={schemaVersion:1,roof:input.roof,faces:input.faces,profile:input.profile,settings:input.settings,solution};
   const ledger=rootSheetLedger(solution),errors=validateDraft(draft).filter(issue=>issue.severity==='error');
   ensure(solution.status!=='invalid'&&!errors.length&&ledger.valid,errors[0]?.message??'Sheet coverage failed validation.');
@@ -160,11 +169,13 @@ function solveCoveredLayout(request:SolveRequest&{surface:number},preferLowerSto
  }
  const lanes={...request,settings:{...request.settings,stockMode:'per-lane' as const}};
  type Checked=ReturnType<typeof checked>;
+ const candidates:Checked[]=[];
+ const track=(result:Checked)=>{candidates.push(result);return result;};
  const cheaper=(a:Checked,b?:Checked)=>!b||a.quantity.purchasedLinealM<b.quantity.purchasedLinealM-1e-7||
   (a.quantity.purchasedLinealM<=b.quantity.purchasedLinealM+1e-7&&a.quantity.newSheetCount<b.quantity.newSheetCount);
  let preferred:Checked|undefined;
  if(request.settings.stockMode==='bank-first'){
-  try{preferred=checked(request);}catch{/* Exact-length stock remains available when a bank cannot be cut or validated. */}
+  try{preferred=track(checked(request));}catch{/* Exact-length stock remains available when a bank cannot be cut or validated. */}
   if(preferred&&!preferLowerStock)return preferred;
   if(request.roof.classifiedReuseOnly){
    const donors=new Set(request.faces.filter(face=>face.boundary.some(edge=>['hip','valley','broken_hip'].includes(edge.kind))).map(face=>face.id));
@@ -174,19 +185,63 @@ function solveCoveredLayout(request:SolveRequest&{surface:number},preferLowerSto
      const seedFaceId=bank.faceIds.find(id=>donors.has(id))!;
      // Start one additional native search at each evidenced donor bank. Rank
      // actual validated stock after trimming, rather than counting reused sheets.
-     const candidate=checked(request,false,{id:'classified-donor:'+bank.id,primaryBankIds:[bank.id],
-      seedFaceId,registrationVariant:0,memberAxisContinuation:false});
-     if(cheaper(candidate,preferred))preferred=candidate;
+     for(const registrationVariant of [0,1]){
+      const candidate=track(checked(request,false,{id:'classified-donor:'+bank.id,primaryBankIds:[bank.id],
+       seedFaceId,registrationVariant,memberAxisContinuation:false}));
+      if(cheaper(candidate,preferred))preferred=candidate;
+     }
     }catch{/* Another checked bank or individual sheet lengths remain available. */}
+   }
+   for(const {donorId,receiverId,offset} of eaveLaneCandidates(request)){
+    const bank=banks.find(b=>b.faceIds.includes(donorId))??buildMaterialBanks(request).find(b=>b.faceIds.includes(donorId));
+    if(!bank)continue;
+    try{
+     const adjusted={...request,faces:request.faces.map(face=>face.id===receiverId?
+      confirmReviewedFace({...face,laneOffsetMm:offset,laneOffsetLocked:true}):face)};
+     const bankVariant={id:'eave-phase:'+receiverId+':'+offset,primaryBankIds:[bank.id],
+      seedFaceId:donorId,preferredReceiverFaceId:receiverId,registrationVariant:0,memberAxisContinuation:true};
+     const base=optimise(adjusted,{bankVariant,trimUnconsumedStock:false});
+     const candidate=track(checkLayout(adjusted,refineUnconsumedStock(adjusted,base,validateSolution)));
+     if(cheaper(candidate,preferred))preferred=candidate;
+     for(const chain of eaveRecutChains(base,donorId,receiverId)){
+      try{
+       const checkedChain=track(checkLayout(adjusted,refineUnconsumedStock(adjusted,chain,validateSolution)));
+       if(cheaper(checkedChain,preferred))preferred=checkedChain;
+      }catch{/* Reject unverified coverage, order or inventory changes. */}
+     }
+    }catch{/* Keep existing checked candidates if a phase cannot be cut. */}
    }
   }
  }
  try{
-  const result=checked(lanes);
-  return preferred&&cheaper(preferred,result)?preferred:result;
+  const result=track(checked(lanes));
+  return compareLayouts(preferred&&cheaper(preferred,result)?preferred:result);
  }catch(error){
-  if(preferred)return preferred;
+  if(preferred)return compareLayouts(preferred);
   try{return checked(lanes,true);}catch{throw error;}
+ }
+ function compareLayouts(selected:Checked){
+  const summarize=({draft,quantity}:Checked):MaterialLayoutComparison=>{
+   const counts=new Map<number,number>();
+   for(const row of quantity.purchaseRows)counts.set(row.lengthM,(counts.get(row.lengthM)??0)+1);
+   const solution=draft.solution!,demands=new Map(solution.demands.map(d=>[d.id,d.faceId]));
+   const offcuts=new Map(solution.offcuts.map(d=>[d.id,d.sourceFaceId]));
+   const names=new Map(draft.faces.map(f=>[f.id,f.name]));
+   const routes=new Map<string,{from:string;to:string;count:number}>();
+   for(const placement of solution.placements){
+    if(placement.kind!=='reuse'||!placement.offcutId)continue;
+    const from=offcuts.get(placement.offcutId),to=demands.get(placement.demandId);
+    if(!from||!to)continue;
+    const key=from+':'+to,value=routes.get(key)??{from:names.get(from)??from,to:names.get(to)??to,count:0};
+    value.count++;routes.set(key,value);
+   }
+   return {purchasedLinealM:quantity.purchasedLinealM,newSheets:quantity.newSheetCount,reused:quantity.reusedPositions,
+    distinctLengths:counts.size,oneOffLengths:[...counts.values()].filter(n=>n===1).length,routes:[...routes.values()]};
+  };
+  const picked=summarize(selected);
+  const simpler=candidates.map(summarize).filter(p=>p.oneOffLengths<picked.oneOffLengths&&p.purchasedLinealM<=picked.purchasedLinealM*1.1)
+    .sort((a,b)=>a.oneOffLengths-b.oneOffLengths||a.newSheets-b.newSheets||a.purchasedLinealM-b.purchasedLinealM)[0];
+  return {...selected,simpler};
  }
 }
 
@@ -204,8 +259,8 @@ export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:(
    base.geometryBasis=view.method==='image-scan'?'measured-image-faces':'measured-pdf-faces';
    base.faceShapeVersion=2;
    const heldFaces=new Set(view.junctions?.filter(j=>j.holdReuse).map(j=>j.faceId));
-   if(heldFaces.size)base.newStockAllowances=view.faces.filter(face=>heldFaces.has(face.id))
-    .map(face=>({faceId:face.id,label:face.label,areaM2:face.gross}));
+   const allowances=view.faces.filter(face=>!face.excluded&&(heldFaces.has(face.id)||face.pendingPitch));
+   if(allowances.length)base.newStockAllowances=allowances.map(face=>({faceId:face.id,label:face.label,areaM2:face.gross}));
   }
   const shaped=useFaceShapes?faceShapeRequest(view,settings,inputFingerprint):null;
   const groups=shaped?[{id:shaped.request.roof.pageId,label:'Measured roof faces',faceIds:shaped.request.faces.map(face=>face.id),document:null}]:materialRoofGroups(view);
@@ -216,7 +271,8 @@ export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:(
   for(const group of groups){
    ensure(now()-started<18000,'The bounded sheet search reached its time limit. Retained geometry can be reviewed or planned in smaller roof groups.');
    const request=shaped?.request??nativeRequest(group.document!,group.id,settings,inputFingerprint);
-   const {draft,ledger,quantity}=solveCoveredLayout(request,Boolean(shaped));
+   const layout=solveCoveredLayout(request,Boolean(shaped)),{draft,ledger,quantity}=layout;
+   if(shaped&&layout.simpler)base.simplerLayout=layout.simpler;
    const proposal=quoteQuantityProposal(draft,'lineal-metres');
    netRoofAreaM2+=quantity.netRoofAreaM2;purchasedLinealM+=quantity.purchasedLinealM;suppliedCoverAreaM2+=quantity.suppliedCoverAreaM2;suppliedProfileAreaM2+=quantity.suppliedProfileAreaM2;newSheets+=quantity.newSheetCount;
    rows.push(...quantity.purchaseRows.map(row=>({...row,groupId:group.id})));warnings.push(...proposal.warnings);
@@ -261,7 +317,7 @@ export function prepareAgentMaterialPreviewWithSvgs(s:State,raw:AgentMaterialSet
  return {plan,nativeSvgs:plan.status==='prepared'?nativeSvgs:{}};
 }
 
-function receiptFingerprint(plan:AgentMaterialPlan){return digest(clean({adapter:plan.adapterVersion,sourceHash:plan.sourceHash,inputFingerprint:plan.inputFingerprint,componentId:plan.componentId,componentRevision:plan.componentRevision,settingsFingerprint:plan.settingsFingerprint,provisional:plan.provisional,geometryBasis:plan.geometryBasis,unplannedFaces:plan.unplannedFaces,newStockAllowances:plan.newStockAllowances,faceShapeVersion:plan.faceShapeVersion,unclassifiedCuts:plan.unclassifiedCuts,groups:plan.groups,purchase:plan.purchase?{...plan.purchase,receiptFingerprint:undefined}:null}));}
+function receiptFingerprint(plan:AgentMaterialPlan){return digest(clean({adapter:plan.adapterVersion,sourceHash:plan.sourceHash,inputFingerprint:plan.inputFingerprint,componentId:plan.componentId,componentRevision:plan.componentRevision,settingsFingerprint:plan.settingsFingerprint,provisional:plan.provisional,geometryBasis:plan.geometryBasis,unplannedFaces:plan.unplannedFaces,newStockAllowances:plan.newStockAllowances,simplerLayout:plan.simplerLayout,faceShapeVersion:plan.faceShapeVersion,unclassifiedCuts:plan.unclassifiedCuts,groups:plan.groups,purchase:plan.purchase?{...plan.purchase,receiptFingerprint:undefined}:null}));}
 function materialReceiptValid(plan:AgentMaterialPlan){
  try{
   const p=plan.purchase;if(plan.version!==1||plan.status!=='prepared'||plan.commercialAuthorized!==false||plan.orderReady!==false||!p||p.receiptFingerprint!==receiptFingerprint(plan)||p.sourceHash!==plan.sourceHash||!p.purchaseRows.length||p.newSheets!==p.purchaseRows.length||!Number.isSafeInteger(p.newSheets))return false;

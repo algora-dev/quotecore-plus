@@ -5,11 +5,17 @@ import {reconstruct} from '../structured-geometry/reconstruct';
 import type {RoofQuantity} from '../roofing/canonical-review';
 import {type Plan,type Scan,type Source} from './core';
 import {applyImagePitchCorrection,type ImagePitchCorrection} from './image-corrections';
+import {applyImageJunctionDecisions,imageBinding,imageFaceId,scopedJunctionDecisions,type ImageJunctionDecision} from './image-junction-decisions';
 
 /** Shared current image binding and the existing native geometry validator.
  * Browser previews and server quantities must use the same source frame. */
-export function currentImageCandidate(source:Source,plan:Plan,scan:Scan,correction?:ImagePitchCorrection){
- return applyImagePitchCorrection(source,plan,scan,correction);
+export function currentImageCandidate(source:Source,plan:Plan,scan:Scan,correction?:ImagePitchCorrection,decisions?:ImageJunctionDecision[]){
+ const checked=applyImagePitchCorrection(source,plan,scan,correction);
+ const relevant=scopedJunctionDecisions(imageBinding(source,plan,scan),decisions);
+ if(relevant.length)return {...checked,...applyImageJunctionDecisions(checked.geometry,plan,relevant,new Map(correction?.faces.map(f=>[f.faceId,f.pitch])))};
+ const faceIds=checked.geometry.faces.map((_,i)=>imageFaceId(i));
+ return {...checked,faceIds,pricingFaceIds:faceIds,pricingGeometry:checked.geometry,
+  pricingEdgeIds:checked.geometry.edges.map((_,i)=>'scan-edge-'+(i+1)),excludedFaceIds:[] as string[],pendingFaceIds:[] as string[],decisions:relevant};
 }
 
 export type CadLayerOption={layer:string;entities:number;roofNameHint:boolean};

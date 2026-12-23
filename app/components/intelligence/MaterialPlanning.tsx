@@ -195,6 +195,12 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    {!!allowances?.length&&<ul aria-label="New material allowances">{allowances.map(face=><li key={face.faceId}>
     <strong>{face.label} · New material allowance</strong>{face.areaM2===null?'':` · ${fmt(face.areaM2)} m² estimated roof surface`}. Review the ridge and fall before ordering sheets for this face.
    </li>)}</ul>}
+   {visible?.simplerLayout&&<details>
+    <summary>Compare a simpler cut list</summary>
+    <p>Lowest stock · {fmt(purchase?.purchasedLinealM??0)} lm · {authoritativeCutList.filter(row=>row.count===1).length} one-off lengths</p>
+    <p>Simpler layout · {fmt(visible.simplerLayout.purchasedLinealM)} lm · {visible.simplerLayout.newSheets} sheets · {visible.simplerLayout.distinctLengths} lengths · {visible.simplerLayout.oneOffLengths} one-offs</p>
+    {!!visible.simplerLayout.routes.length&&<ul>{visible.simplerLayout.routes.map(route=><li key={route.from+'-'+route.to}>{route.from} to {route.to} · {route.count} reused</li>)}</ul>}
+   </details>}
    {usageNotice}
    {!!visible?.unclassifiedCuts?.length&&<p>Some angled edges have no classification. Classify them in Digital Takeoff before checking those edges for additional offcut reuse.</p>}
    {legacy&&<p role="status" className="qc-owner-warning">This saved sheet plan uses an earlier planning method. Review the recalculated quantities before applying them to pricing.</p>}
