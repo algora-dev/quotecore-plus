@@ -29,10 +29,11 @@ export type FootprintOverlay = NonNullable<ReturnType<typeof footprintOverlay>>;
 
 /** This comparison is never a candidate roof, transferable quantity or sum
  * with an earlier image trace. Its only conversion is the printed PDF bar. */
-export function PdfFootprintReview({page, actions, children}: {
+export function PdfFootprintReview({page, actions, children, awaitingFaces}: {
   page: FootprintPage;
   actions?: ReactNode;
   children?: ReactNode;
+  awaitingFaces?: boolean;
 }) {
   const proposal = page.footprintProposal;
   const {fullAreaM2, additionAreaM2, retainedAreaM2} = pdfFootprintQuantities(proposal);
@@ -50,9 +51,10 @@ export function PdfFootprintReview({page, actions, children}: {
     </div>
     <p>The full footprint includes the retained roof and the addition. These plan areas use the {fmt(scaleBar.metres)} m bar at 1:{fmt(scaleBar.denominator)}. Keep them separate from any scanned faces.</p>
     {scaleRestriction && <p className="qc-owner-warning"><strong>Scale restricted.</strong> {scaleRestriction} Check an independent real dimension before using measurements.</p>}
-    <p><strong>Sloping area held.</strong> {pitches.length > 1
+    <p><strong>{awaitingFaces?'Roof faces needed.':'Sloping area held.'}</strong> {pitches.length > 1
       ? `The drawings show ${pitches.map(pitch => fmt(pitch) + '°').join(' and ')}. Confirm the pitch of each roof face.`
       : 'Confirm each roof face and its pitch.'} These areas stay out of estimates and orders.</p>
+    {awaitingFaces&&<p>Scan or trace the individual faces first. Then set the scale against a known dimension, check the roof coverage, and confirm the pitch of each face.</p>}
     {!!pitchEvidence.length && <details><summary>Pitch evidence</summary>
       {pitchEvidence.map((item, i) => <p key={i}>Page {item.page} · {fmt(item.degrees)}° · {item.label}</p>)}
     </details>}

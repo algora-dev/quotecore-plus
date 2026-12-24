@@ -154,7 +154,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
   if(['calibrate','choose_page','choose_group','choose_layer','edit_geometry','edit_scope'].includes(action)){setFocus(action as Focus);setFocusRequest(n=>n+1);return;}
   setFocus('');
   if(action==='choose_source'||action==='inspect_source'){setShowDrawings(true);setFocusRequest(n=>n+1);return;}
-  if(action==='inspect_plan'||action==='inspect_3d'){setFocusRequest(n=>n+1);return;}
+  if(action==='inspect_plan'||action==='inspect_3d'){if(next===stage)scroll(stageSection);setFocusRequest(n=>n+1);return;}
   if(next==='materials')setMaterialsTab('list');
  }
  useEffect(()=>{if(props.focusAction)navigate(props.focusAction);},[props.focusAction]);
@@ -206,18 +206,24 @@ export function JobWorkbench(props:JobWorkbenchProps){
    if(await command('agent-image-scale-evidence',scaleRequest))chooseStage('calibration');
   }}>Find scale evidence</QcButton>
  </section>;
- const heldPage=current?heldNativeRoofPage(s):null;
+ const heldPage=current&&!currentPageScan(s)?heldNativeRoofPage(s):null;
+ const scanRoofFaces=heldPage&&canUseSavedRoofImageFallback(s)&&<QcButton variant="primary" disabled={locked||!agentAvailable}
+  onClick={async()=>{if(await command('agent-saved-roof-fallback',{consent:true},true))chooseStage('calibration');}}>Scan roof faces (1 AI request)</QcButton>;
  const savedRoofFallback=heldPage&&!candidate&&<section className="qc-intel-spec-banner" aria-label="Saved drawing roof recovery">
   <div><strong>Native tools could not measure the roof on page {heldPage}</strong>
    <p>{s.pdfEvidence?.agentCalibration?.method==='owner-points'?'Your dimension is saved. ':''}The drawing is saved. Use the image-assisted scan below or trace the roof in Digital Takeoff.</p>
    {!agentAvailable&&<p>{live?'The workspace AI request allowance is exhausted.':'The AI connection is unavailable.'}</p>}
   </div>
-  {canUseSavedRoofImageFallback(s)&&<QcButton variant="primary" disabled={locked||!agentAvailable}
-   onClick={()=>void command('agent-saved-roof-fallback',{consent:true},true)}>Scan saved roof with AI (1 request)</QcButton>}
+  {scanRoofFaces}
  </section>;
  const linked=props.linkedWorkspace;
  const drawingTools=props.openTakeoff?<QcButton disabled={locked||!registered} onClick={()=>props.openTakeoff!(jobName.trim()||suggestedName)}>Edit in Digital Takeoff</QcButton>:
   linked?.takeoffHref?<a href={linked.takeoffHref} className="qc-button" data-qc-component="C02" data-qc-variant="ghost" data-qc-size="md">Edit in Digital Takeoff</a>:null;
+ const footprintRecovery=footprintOnly&&<>
+  {scanRoofFaces}
+  {drawingTools}
+  {heldPage&&!agentAvailable&&<p>{live?'The workspace AI request allowance is exhausted.':'AI scanning is unavailable. You can trace the roof in Digital Takeoff.'}</p>}
+ </>;
  const footprintAction=footprintRequest&&<section className="qc-intel-spec-banner" aria-label="Check the saved PDF footprint">
   <span>Check page {footprintRequest.page} for the proposed roof outline, addition and scale bar. This uses the saved PDF and makes no AI request.</span>
   <QcButton variant="primary" disabled={locked} onClick={async()=>{
@@ -254,8 +260,9 @@ export function JobWorkbench(props:JobWorkbenchProps){
 
  return <div className="qc-owner-form" aria-label="Job workbench">
   {(candidate||current&&a?.stage==='review')&&<ReviewHeader controls={controls}/>}
-  {activeHubTab==='overview'&&!focus&&footprint&&<PdfFootprintReview page={footprint} actions={<>
-   <QcButton variant="primary" disabled={locked} onClick={()=>chooseStage('calibration')}>Inspect footprint and scale bar</QcButton>
+  {activeHubTab==='overview'&&!focus&&footprint&&<PdfFootprintReview page={footprint} awaitingFaces={footprintOnly} actions={<>
+   {footprintRecovery}
+   <QcButton variant={footprintOnly?'ghost':'primary'} disabled={locked} onClick={()=>chooseStage('calibration')}>Inspect footprint and scale bar</QcButton>
 
   </>}/>}
   {legacyPricing&&<div className="qc-owner-warning" role="alert">Check the current covering and labour rates before using this saved estimate. <QcButton size="sm" disabled={locked} onClick={()=>void command('agent-reprice')}>Refresh prices</QcButton></div>}
@@ -295,7 +302,7 @@ export function JobWorkbench(props:JobWorkbenchProps){
   {reviewDetectedScale&&!hasScaleCheck&&!footprint&&activeHubTab!=='calibration'&&!(quickScale&&activeHubTab==='overview')&&<div className="qc-owner-actions">
    <QcButton variant="primary" disabled={locked} onClick={()=>chooseStage('calibration')}>{imageReview?.canConfirmDetectedScale?'Review and use detected scale':'Inspect detected scale'}</QcButton>
   </div>}
-  {savedRoofFallback}
+  {(!footprintOnly||focus||!['overview','calibration','plan'].includes(activeHubTab))&&savedRoofFallback}
   <div ref={reviewChecksSection} tabIndex={-1}><JobReadiness takeoffAction={drawingTools} readiness={readiness} actionRequest={actionRequest} packet={packet} workspaceSlug={props.workspaceSlug} refresh={props.refresh} openMeasurements={()=>chooseStage('plan')} openPricing={()=>chooseStage('materials')} expanded={detailed} busy={locked} openCalibration={()=>chooseStage('calibration')} onReview={reviewAction} onReviewBatch={props.onReviewBatch} saveForLater={registered?props.saveForLater:undefined} openWorkspace={registered&&props.openWorkspace?()=>props.openWorkspace!(jobName.trim()||suggestedName):undefined}/></div>
 
   {(error||props.actionError||props.busyMessage||props.nativeDestination)&&<div ref={feedbackSection} tabIndex={-1} className="qc-owner-action-feedback">{(error||props.actionError)&&<p role="alert" className="qc-owner-warning">{error||props.actionError}</p>}{props.busyMessage&&<p role="status" aria-live="polite" className="qc-owner-progress">{props.busyMessage}</p>}{props.nativeDestination&&<p role="status">Your Job Space is ready. <a href={props.nativeDestination.href} className="underline font-semibold">{props.nativeDestination.label} →</a></p>}</div>}
@@ -360,7 +367,8 @@ export function JobWorkbench(props:JobWorkbenchProps){
   {/* Tab 1: Calibration uses the exact page frame that produced each measurement. */}
   {activeHubTab==='calibration'&&!focus&&<>{footprintAction}{scaleAnalysis}</>}
   {footprint&&!focus&&(activeHubTab==='calibration'||activeHubTab==='plan')&&
-   <PdfFootprintReview page={footprint} actions={<>
+   <PdfFootprintReview page={footprint} awaitingFaces={footprintOnly} actions={<>
+    {footprintRecovery}
     {activeHubTab==='plan'&&imageOverlay&&<QcButton disabled={locked} onClick={()=>chooseStage('calibration')}>Compare footprint and scan</QcButton>}
 
    </>}>

@@ -57,9 +57,9 @@ window.render=(mode)=>{
  }
  if (mode!=='before') {
    state.pdfNativePage=p.page;
-   state.pdfEvidence={document:mode==='other-page'?{...p,page:p.page+1}:p};
+   state.pdfEvidence={document:mode==='other-page'?{...p,page:p.page+1}:native?{...p,topology:{...p.topology,held:true,cells:[]}}:p};
  }
- ui.render(<JobWorkbench state={state} review={null} revision={1} live={false} candidate={candidate} busy={false}
+ ui.render(<JobWorkbench state={state} review={null} revision={1} live={native} candidate={candidate} busy={false}
   openPlan={async()=>'memory:page'} openSource={async()=>{throw Error('PDF unavailable in harness')}}
   openTakeoff={name=>window.calls.push({action:'takeoff',name})}
   command={async(action,fields)=>{window.calls.push({action,fields});if (action==='agent-pdf-footprint') window.render('after');}}/>);
@@ -124,7 +124,7 @@ async function main(){
   button(/^PDF bar/).click();
   await wait(()=>svg.getAttribute('viewBox')!==start);
   assert.equal(window.calls.length,1);
-  button(/^Trace roof in Digital Takeoff/).click();
+  button(/^Edit in Digital Takeoff/).click();
   await wait(()=>window.calls[1]?.action==='takeoff');
   assert.ok(window.calls[1].name);
   button(/^Enter an independent dimension/).click();
@@ -160,8 +160,18 @@ async function main(){
   assert.equal(q('[data-scale-roof]'),null);
   assert.equal(button(/^Set or confirm scale/),undefined);
   assert.equal(q('[aria-label="Measured roof summary"]'),null);
-  assert.ok(button(/^Trace roof in Digital Takeoff/));
+  assert.ok(button(/^Edit in Digital Takeoff/));
   assert.equal(window.calls.length,3);
+  const scanButton=[...q(footprint).querySelectorAll('button')].find(el=>el.textContent.includes('Scan roof faces'));
+  assert.match(scanButton.textContent,/Scan roof faces \(1 AI request\)/);
+  assert.equal(scanButton.disabled,false);
+  assert.match(q(footprint).textContent,/Scan or trace the individual faces first/);
+  scanButton.click();
+  await wait(()=>window.calls[3]?.action==='agent-saved-roof-fallback');
+  assert.equal(window.calls[3].fields.consent,true);
+  window.render('manual');
+  await wait(()=>q(inspect+' [data-scale-kind="manual"]'));
+  assert.equal(button(/^Scan roof faces/),undefined);
   assert.deepEqual(errors,[]);
   console.log('PASS: native-only recovery, conditional footprint, scale and pitch restrictions, independent dimension, manual takeoff, frame isolation and standalone native result.',values());
   window.unmount();

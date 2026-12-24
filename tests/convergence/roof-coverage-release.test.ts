@@ -163,6 +163,10 @@ test('independent scale and explicit face pitches clear only the holds supported
  const {state,scan,attach,footprint}=fixture();attach();
  footprint.scaleRestriction='Do not scale except for building control.';
  footprint.pitchEvidence=[{page:2,degrees:22,label:'Section'},{page:3,degrees:39,label:'Proposed'}];
+ const waitingForScale=packet({...state,calibration:null,scanCalibration:undefined});
+ assert.ok(waitingForScale.tasks.some(t=>t.id==='calibration:restriction'&&t.actions.some(a=>a.kind==='calibrate')));
+ assert.ok(waitingForScale.tasks.some(t=>t.id==='geometry:pitch'&&t.actions.some(a=>a.kind==='edit_geometry')));
+ assert.ok(!waitingForScale.tasks.some(t=>t.id==='geometry:unavailable'));
  const input={sourceHash,imageHash,page,scanId:scan.requestId,confirmed:true,points:[full[0],full[1]],metres:8,
   independentEvidence:'On-site measurement between the two eave corners'};
  const bar=imageRoofReview(state).scaleBar!;
@@ -216,6 +220,7 @@ test('native-only restriction retains a manual review without inviting printed c
  const review=packet(state);
  assert.ok(review.tasks.some(t=>t.id==='calibration:restriction'&&serverBlocker(t)));
  assert.ok(review.tasks.some(t=>t.id==='geometry:unavailable'&&serverBlocker(t)));
+ assert.ok(review.tasks.some(t=>t.id==='geometry:unavailable'&&t.actions.some(a=>a.label==='Open roof-face options')));
  assert.ok(!review.tasks.some(t=>t.actions.some(a=>a.kind==='calibrate')));
  const readiness=buildJobReadiness({packet:review,revision,agentCurrent:true,agentStage:'review',hasCandidate:false,hasPrice:false,scaleReady:false,provisional:true,primaryActive:true});
  assert.equal(readiness.canPrepareEstimate,false);
