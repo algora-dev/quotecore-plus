@@ -238,7 +238,7 @@ async function main() {
     await wait(() => button(/^Review pitches$/));
     button(/^Review pitches$/).click();
     const pitchChoice = () => query('select[aria-label="Choose a drawing pitch for face 1"]');
-    await wait(pitchChoice);
+    await wait(() => pitchChoice() && query('svg[aria-label="Top-down roof plan by pitch"]'));
     const map = query('svg[aria-label="Top-down roof plan by pitch"]');
     const legend = query('[aria-label="Pitch legend"]');
     assert.deepEqual([...legend.querySelectorAll('li')].map(item => item.textContent.trim()),['29°','47°','Needs checking']);

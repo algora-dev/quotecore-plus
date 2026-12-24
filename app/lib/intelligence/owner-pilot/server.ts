@@ -12,8 +12,9 @@ import {executeJobSource} from './job-source-service';
 import {executePageImage,currentPlanAsset,currentPageAttempt,currentPageAttempts,currentPageScan} from './page-image-service';
 import {clearSplitFacePitches,prepareImagePitchCorrection} from './image-corrections';
 import {cadAssessment} from './source-engine-adapters';
-import {requestScanAssistCandidate,verifiedScanAssistImage} from './scanassist-provider.server';
-import {recoverScanAssistCandidate,ScanAssistResponseError} from './scanassist-provider-core';
+import {prepareScanAssistCandidate,preparePitchEvidenceRequest,verifiedScanAssistImage} from './scanassist-provider.server';
+import {PITCH_REVIEW_PROMPT_VERSION,recoverScanAssistCandidate,ScanAssistResponseError} from './scanassist-provider-core';
+import {currentPitchRefresh,pendingPitchPages,retainedPitchPlans} from './pitch-support-pages';
 import {analyzeImageScale,buildRetainedImageScaleEvidence,IMAGE_SCALE_PROMPT_VERSION} from './image-scale-provider.server';
 import {imageRoofReview,nativeIndependentRoofSpan,imageScaleEvidenceForState} from './image-scale-evidence';
 import {imageScaleTargetId} from './page-image-binding';
@@ -142,6 +143,26 @@ async function verifyActiveSource(a:Access,row:Row){
  const {data,error}=await a.db.storage.from(modelBucket).download(modelPath(a,row,m.source.format));
  if(error||!data||data.size!==m.source.bytes||data.size>MAX_MODEL)throw Error('Retained model unavailable');
  const value=Buffer.from(await data.arrayBuffer());if(digest(value)!==hash)throw Error('Retained model changed');return value;
+}
+/** Read immutable same-source attachments only. The active asset, scan page,
+ * calibration and native measurements always belong to the roof plan. */
+async function readPitchSupport(a:Access,row:Row){
+ const s=row.state,pending=pendingPitchPages(s);
+ const candidates=retainedPitchPlans(s).filter(plan=>pending.includes(plan.page));
+ const downloaded=await Promise.all(candidates.map(async plan=>{
+  try{
+   const asset=plan.asset??'source.png';
+   const {data,error}=await a.db.storage.from(bucket).download(`${a.company}/${a.user}/${row.id}/${sourceStorageSegment(s)}${asset}`);
+   if(error||!data||data.size!==plan.bytes||data.size>MAX_PNG)return null;
+   const image=Buffer.from(await data.arrayBuffer());
+   if(digest(image)!==plan.hash)return null;
+   return {plan,image};
+  }catch{return null;}
+ }));
+ const ready=downloaded.filter(item=>item!==null);
+ const doc=s.pdfEvidence?.document;
+ const pitchHints=doc&&doc.sourceHash===s.source?.hash&&doc.page===s.plan?.page?doc.footprintProposal?.pitchEvidence:undefined;
+ return {images:ready.map(item=>item.image),pitchPlans:ready.map(item=>item.plan),pitchHints};
 }
 async function verifyAgentSources(a:Access,row:Row){
  const activeBytes=await verifyActiveSource(a,row);
@@ -968,6 +989,46 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    }catch(error){trace?.log('execute','error',error);next={...prior,running:undefined,stage:'review',triage:{...triage,status:'failed'},receipts:[...prior.receipts,{id:error instanceof AgentDecisionError?error.receiptId??id:id,model:AGENT_MODEL,tool:null,usage:error instanceof AgentDecisionError?error.usage:null,status:'failed',ruleVersions:[],reasoning:AGENT_REASONING,promptVersion:PAGE_TRIAGE_PROMPT_VERSION}],message:'Page routing did not complete. The request is retained; choose a roof-plan page in review without repeating it.'};}
    return {job:await persist(claimed,claimed.state,next)};
   }
+  if(action==='agent-image-pitch-evidence'){
+   const {source,plan}=s,scan=currentPageScan(s);
+   if(Object.keys(body).some(key=>!['action','id','revision','sourceHash','imageHash','page','scanId','consent'].includes(key))||
+      !source||!plan||!scan||sourceKind!=='pdf'||prior.stage!=='review'||prior.extraction!=='image'||prior.page!==plan.page||
+      body.sourceHash!==source.hash||body.imageHash!==plan.hash||body.page!==plan.page||body.scanId!==scan.requestId||
+      s.jobSources?.processing?.status==='running'||body.consent!==true)
+    throw Error('Open the current saved roof and authorize one pitch evidence check.');
+   if(!pendingPitchPages(s).length)return {job:row};
+   if(!agentProviderReady()||jobAllowanceExhausted(s,a,host)||intelligenceAllowanceExhausted(await budget(a,host)))
+    throw Error('Check the AI connection and request allowance before reviewing pitches.');
+   const {images,pitchPlans,pitchHints}=await readPitchSupport(a,row);
+   if(!images.length)throw Error('A supporting drawing image is required. No AI request was made.');
+   const ctx={source,plan,pitchPlans,pitchHints,scope:s.scope,rules:[]};
+   const [image,original]=await Promise.all([bytes(a,row,'png'),agentSourceBytes(a,row)]);
+   const refresh=currentPitchRefresh(s);
+   const evidenceBase=refresh?{...scan,drawingPitches:refresh.drawingPitches,pitchReview:{requestId:refresh.requestId,pages:refresh.pages}}:scan;
+   const request=preparePitchEvidenceRequest(ctx,evidenceBase,image,original,images);
+   const id=randomUUID(),at=new Date().toISOString();
+   const running={...prior,running:{id,at,model:AGENT_MODEL,effort:AGENT_REASONING,ruleVersions:[],promptVersion:PITCH_REVIEW_PROMPT_VERSION},revision:row.revision+1} satisfies EstimatingAgent;
+   const {data:claim,error}=await a.db.rpc('claim_intelligence_owner_scan',{p_company:a.company,p_user:a.user,p_job:row.id,p_revision:row.revision,p_cap:callCap(a,host),p_state:captureActiveSource({...s,estimatingAgent:running})});
+   if(error||!Array.isArray(claim)||claim.length!==1)throw Error('Pitch review did not start. Check saved progress and the workspace allowance.');
+   const claimed=claim[0] as Row;
+   let receipt:AgentReceipt={id,model:AGENT_MODEL,tool:null,usage:null,status:'failed',ruleVersions:[],reasoning:AGENT_REASONING,promptVersion:PITCH_REVIEW_PROMPT_VERSION};
+   let next=claimed.state,message='Pitch review did not complete. The saved roof is unchanged. Usage may have occurred.';
+   try{
+    const fresh=await authorize(host);
+    if(fresh.company!==a.company||fresh.user!==a.user||!agentEnabled())throw Error('Intelligence access changed');
+    const result=await request([...prior.receipts.map(r=>r.id),...s.attempts.flatMap(x=>x.scan?[x.scan.requestId]:x.receipt?[x.receipt.requestId]:[])]);
+    receipt={...receipt,id:result.id,status:'complete',usage:result.usage};
+    const pitchRefresh={...result.scan.pitchReview,drawingPitches:result.scan.drawingPitches};
+    next={...next,attempts:next.attempts.map(attempt=>attempt.scan?.requestId===scan.requestId?{...attempt,pitchRefresh}:attempt)};
+    message=result.scan.drawingPitches.length>(evidenceBase.drawingPitches?.length??0)
+     ?'Pitch evidence is ready to review. Confirm the pitch on each roof face.'
+     :'No additional usable pitch marks were found. Check the supporting drawings before confirming pitches.';
+   }catch(failure){
+    trace?.log('execute','error',failure);
+    if(failure instanceof AgentDecisionError)receipt={...receipt,id:failure.receiptId??id,usage:failure.usage};
+   }
+   return {job:await persist(claimed,next,{...prior,running:undefined,receipts:[...prior.receipts,receipt],message})};
+  }
   if(action==='agent-image-scale-evidence'||action==='agent-image-scale-confirm'){
    const plan=s.plan,source=s.source,savedScan=currentPageScan(s),targetId=imageScaleTargetId(s);
    const expectedFields=action==='agent-image-scale-evidence'?['consent']:['viewId','confirmed'];
@@ -1067,8 +1128,12 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(prior.extraction!=='image'&&sourceKind!=='image')throw Error('Choose the current image candidate before editing its pitches');
    const imagePitchCorrection=prepareImagePitchCorrection(s,body.correction,a.user,new Date().toISOString());
    const next={...invalidateAgentReview(s),imagePitchCorrection,agentMaterialPlan:undefined,reviewedAt:null};
+   // A correction can be saved before a native candidate exists. When a
+   // candidate is ready, recalculate it without opening a paid audit.
+   let fingerprint:string|undefined;
+   if(s.calibration&&(prior.stage==='review'||s.imageJunctionDecisions?.length))try{fingerprint=agentGeometryFingerprint(next);}catch{/* Drawing remains available for review. */}
    return {job:await persist(row,next,{...prior,extraction:'image',page:s.plan!.page,stage:s.calibration?'cost':'review',prepared:undefined,componentOptions:undefined,conversation:undefined,
-    ...(s.calibration&&s.imageJunctionDecisions?.length?{reviewRefresh:{kind:'scope-choice',geometryFingerprint:agentGeometryFingerprint(next)},
+    ...(fingerprint?{reviewRefresh:{kind:'pitch-correction',geometryFingerprint:fingerprint},
      componentSelectionMemoryRevision:prior.componentSelectionMemoryRevision??(!prior.prepared?.reconfirmComponentRequirements?.length?prior.prepared?.businessMemoryRevision:undefined)??undefined}:{}),
     message:'Pitch evidence saved. Recalculating native roof areas, supported 3D planes and component prices.'})};
   }
@@ -1295,8 +1360,10 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(currentPageAttempt(s)) return {job:await persist(row,s,{...prior,stage:'review',extraction:'image',message:'A prior request for this image is retained. Its result could not be used; review it before authorizing another request.'})};
    const memoryView=await businessMemory(a),memory=decisionBusinessMemory(memoryView);
    if(!memory.complete)return {job:await persist(row,s,{...prior,stage:'review',message:'Approved guidance exceeds the bounded image context. Review business preferences before image interpretation.'})};
-   const ctx={source:s.source!,plan:s.plan,scope:s.scope,rules:memory.records.map(m=>({subject:m.subject,content:m.content,version:m.version}))};
-   const image=await bytes(a,row,'png'),original=await verifyActiveSource(a,row);verifiedScanAssistImage(ctx,image,original);
+   const {images,pitchPlans,pitchHints}=await readPitchSupport(a,row);
+   const ctx={source:s.source!,plan:s.plan,pitchPlans,pitchHints,scope:s.scope,rules:memory.records.map(m=>({subject:m.subject,content:m.content,version:m.version}))};
+   const image=await bytes(a,row,'png'),original=await verifyActiveSource(a,row);
+   const request=prepareScanAssistCandidate(ctx,image,original,images);
    const attempt:Attempt={id:randomUUID(),started:new Date().toISOString(),state:'running',sourceHash,imageHash:s.plan.hash,sourcePage:s.plan.page};
    const claiming=captureActiveSource({...s,attempts:[...s.attempts,attempt],estimatingAgent:{...prior,extraction:'image',page:s.plan.page,stage:'scan',revision:row.revision+1} as EstimatingAgent});
    const {data:claim,error:claimError}=await a.db.rpc('claim_intelligence_owner_scan',{p_company:a.company,p_user:a.user,p_job:row.id,p_revision:row.revision,p_cap:callCap(a,host),p_state:claiming});
@@ -1304,7 +1371,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    const claimed=claim[0] as Row;let result:Attempt;
    try{
     const fresh=await authorize(host);if(fresh.company!==a.company||fresh.user!==a.user||!agentEnabled())throw Error('Intelligence access changed');
-    const answer=await requestScanAssistCandidate(ctx,image,original,{at:new Date().toISOString(),ruleVersions:memoryView.versions,previousRequestIds:s.attempts.flatMap(x=>x.scan?[x.scan.requestId]:[])});
+    const answer=await request({at:new Date().toISOString(),ruleVersions:memoryView.versions,previousRequestIds:s.attempts.flatMap(x=>x.scan?[x.scan.requestId]:[])});
     let scan=answer.scan;
     if(sourceKind==='pdf'&&answer.scaleObservations){
      const candidate=await buildRetainedImageScaleEvidence(ctx.source,ctx.plan,scan,answer.scaleObservations,image,s.pdfEvidence?.document).catch(()=>null);
@@ -1427,11 +1494,11 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    return {job:await persist(row,update.state,update.agent)};
   }
   if(!['page','assess','audit','cad'].includes(prior.stage))return {job:row};
-  // A quick owner inclusion/exclusion has already settled the decision. Keep
-  // its resumed cost refresh native: remaining omissions stay on the review
-  // packet instead of reopening paid evidence investigation or product choice.
-  if(prior.stage==='audit'&&prior.reviewRefresh?.kind==='scope-choice'&&prior.reviewRefresh.geometryFingerprint===agentGeometryFingerprint(s)){
-   const choice=validateChoice(s,prior,{tool:'finish_review',page:null,group:null,reason:'Owner scope choice saved. Native prices refreshed; remaining findings are retained for review.'});
+  // An owner decision refreshes native costs. Keep outstanding findings in
+  // review instead of reopening paid investigation or product choice.
+  if(prior.stage==='audit'&&prior.reviewRefresh&&prior.reviewRefresh.geometryFingerprint===agentGeometryFingerprint(s)){
+   const reason=prior.reviewRefresh.kind==='pitch-correction'?'Roof pitches saved. Native measurements and prices refreshed.':'Owner scope choice saved. Native prices refreshed; remaining findings are retained for review.';
+   const choice=validateChoice(s,prior,{tool:'finish_review',page:null,group:null,reason});
    return {job:await persist(row,s,applyChoice(prior,choice))};
   }
   const limit=jobCallLimit(a,host);

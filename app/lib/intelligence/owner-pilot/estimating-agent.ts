@@ -38,7 +38,7 @@ export type EstimatingAgent={
  version:1;sourceHash:string;mode:'agent'|'native';stage:AgentStage;extraction?:'native'|'image'|'cad';layer?:string|null;page:number|null;tried:number[];group:number|null;
  receipts:AgentReceipt[];running?:{id:string;at:string;model?:string;effort?:'medium';ruleVersions?:string[];promptVersion?:string;knowledgeVersion?:string};message:string;revision:number;
  /** A source-bound owner scope choice needs native cost refresh only. */
- reviewRefresh?:{kind:'scope-choice';geometryFingerprint:string};
+ reviewRefresh?:{kind:'scope-choice'|'pitch-correction';geometryFingerprint:string};
  /** Run one explicitly requested image scan, then return to native review. */
  savedRoofFallback?:true;
  investigation?:AgentInvestigation;

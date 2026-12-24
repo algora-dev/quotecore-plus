@@ -7,6 +7,7 @@ export {PAGE_IMAGE_LIMIT,pageImageAsset,currentPlanAsset,currentPageAttempts,cur
 import {currentAgent,type EstimatingAgent} from './estimating-agent';
 import {currentSourceKind,sourceHasRunningOperation} from './job-sources';
 import {parseRenderFrame} from './agent-intake';
+import {pendingPitchPages} from './pitch-support-pages';
 
 export type PageImageRow={id:string;revision:number;state:State;updated_at:string};
 export type PageImagePorts={
@@ -64,21 +65,29 @@ export async function executePageImage(row:PageImageRow,action:string,input:Reco
  }
  if(action!=='agent-plan-mint'&&action!=='agent-plan-register')throw Error('Unknown retained page-image operation');
  const hash=hashOf(input.hash);
- if(s.plan&&(s.plan.page!==page||s.plan.hash!==hash)||agent.page!==null&&agent.page!==page)throw Error('Select this PDF page before retaining its image');
- let next=archiveCurrent(s),images=retained(next),image=images.find(item=>item.page===page&&item.hash===hash);
+ const support=input.pitchSupport===true;
+ if(support){
+  if(!s.plan||agent.page!==s.plan.page||agent.extraction!=='image'||!['image','scan','review'].includes(agent.stage)
+   ||!pendingPitchPages(s).includes(page))throw Error('Choose a supporting elevation or section for this roof plan');
+ }else if(s.plan&&(s.plan.page!==page||s.plan.hash!==hash)||agent.page!==null&&agent.page!==page)throw Error('Select this PDF page before retaining its image');
+ let next=support?s:archiveCurrent(s),images=retained(next),image=images.find(item=>item.page===page&&item.hash===hash);
+ // Support is an attachment only. Never select its coordinates, change
+ // calibration, archive a scan, clear review or advance the original stage.
+ const attach=(state:State):State=>({...state,estimatingAgent:{...agent,revision:row.revision+1}});
  if(action==='agent-plan-mint'){
   const size=input.size;if(!Number.isSafeInteger(size)||(size as number)<1||(size as number)>MAX_PNG)throw Error('Rendered page exceeds the supported PNG size');
   const renderFrame=parseRenderFrame(input.renderFrame,s.source.hash,page);if(!renderFrame)throw Error('The rendered page must retain its original PDF frame');
   if(image&&(image.bytes!==size||image.renderFrame&&JSON.stringify(image.renderFrame)!==JSON.stringify(renderFrame)))throw Error('Retained page metadata differs from the existing image');
   if(image?.status==='ready'){
-   if(s.plan?.hash===image.hash&&s.plan.page===page)return {job:row,image,registered:true};
+   if(support||s.plan?.hash===image.hash&&s.plan.page===page)return {job:row,image,registered:true};
    await ports.verifySource();return {job:await ports.save(restore(next,row,page,image,ports)),image,registered:true};
   }
   await ports.verifySource();
   if(!image){
    if(images.length>=PAGE_IMAGE_LIMIT)throw Error('This source has reached its retained page-image limit');
    image={sourceHash:s.source.hash,page,hash,bytes:size as number,asset:pageImageAsset(page,hash),status:'uploading',renderFrame};
-   next=nextAgent({...next,pageImages:[...images,image]},row,page,'image');
+   const pending={...next,pageImages:[...images,image]};
+   next=support?attach(pending):nextAgent(pending,row,page,'image');
    const saved=await ports.save(next);
    return {job:saved,image,registered:false,upload:await ports.mint(image)};
   }
@@ -86,7 +95,7 @@ export async function executePageImage(row:PageImageRow,action:string,input:Reco
  }
  if(!image)throw Error('Retain this page image before confirming its upload');
  if(image.status==='ready'){
-  if(s.plan?.hash===image.hash&&s.plan.page===page)return {job:row,image,registered:true};
+  if(support||s.plan?.hash===image.hash&&s.plan.page===page)return {job:row,image,registered:true};
   await ports.verifySource();return {job:await ports.save(restore(next,row,page,image,ports)),image,registered:true};
  }
  if(image.asset!==pageImageAsset(page,hash)||!image.renderFrame)throw Error('Pending page image has no matching original frame');
@@ -97,5 +106,5 @@ export async function executePageImage(row:PageImageRow,action:string,input:Reco
  const plan:Plan={page,hash,bytes:image.bytes,width:meta.width,height:meta.height,asset:image.asset,renderFrame:image.renderFrame};
  image={...image,status:'ready',plan,calibration:null};
  next={...next,pageImages:images.map(item=>key(item)===key(image!)?image!:item)};
- return {job:await ports.save(restore(next,row,page,image,ports)),image,registered:true};
+ return {job:await ports.save(support?attach(next):restore(next,row,page,image,ports)),image,registered:true};
 }

@@ -13,6 +13,8 @@ import {IntelligenceLoadingOverlay} from './IntelligenceLoadingOverlay';
 import {BusinessPreferences,type BusinessPreferencesView} from './BusinessPreferences';
 import {DrainageRulePanel,type DrainagePreferencesView} from './DrainageRuleEditor';
 import {currentAgent} from '@/app/lib/intelligence/owner-pilot/estimating-agent';
+import {PAGE_IMAGE_LIMIT,currentPageAttempt} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
+import {pendingPitchPages,retainedPitchPlans} from '@/app/lib/intelligence/owner-pilot/pitch-support-pages';
 import {revisionFor,retryableRevision} from './owner-job-revision';
 import {clientSupportError} from './client-support';
 import type {OwnerJobSummary} from '@/app/lib/intelligence/owner-pilot/client-result';
@@ -150,19 +152,21 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
   const file=activeJobSource(r.state),out=await request(file?{action:'file-open',id:r.id,fileId:file.id}:r.state.structured&&!r.state.source?{action:'file-open',id:r.id,fileId:'legacy'}:{action:'open',id:r.id,kind:r.state.source?.kind==='image'?'png':'pdf'});
   if(!out.url)throw Error('Retained original unavailable');return out.url;
  }
- async function renderAgentPage(r:Row,page:number|null){
+ async function renderAgentPage(r:Row,page:number|null,pitchSupport=false){
   if(!r.state.source||r.state.source.kind==='image')throw Error('Retained PDF required for page rendering');
+  const purpose=pitchSupport?{pitchSupport:true}:{};
   let current=r;
   // Registration metadata lives with the source, so another browser can resume
   // an uploaded page without rendering it again or replacing earlier images.
   const pendingImage=page===null?undefined:r.state.pageImages?.find(image=>image.page===page&&image.sourceHash===r.state.source!.hash&&image.status==='uploading');
   if(pendingImage){
-   try{return await mutate(current,'agent-plan-register',{page,hash:pendingImage.hash});}
+   try{return await mutate(current,'agent-plan-register',{...purpose,page,hash:pendingImage.hash});}
    catch(error){
     const latest=await request({action:'get',id:r.id});
     if(!latest.job||latest.job.state.source?.hash!==r.state.source.hash||activeJobSource(latest.job.state)?.id!==activeJobSource(r.state)?.id)throw error;
     current=latest.job;setRow(current);
-    if(current.state.plan?.page===page&&current.state.plan.hash===pendingImage.hash)return current;
+    if(pitchSupport?retainedPitchPlans(current.state).some(plan=>plan.page===page&&plan.hash===pendingImage.hash)
+      :current.state.plan?.page===page&&current.state.plan.hash===pendingImage.hash)return current;
     if(current.revision!==r.revision)throw Error('Saved page preparation changed. Resume from the latest retained job.');
     // A pending record can precede the upload. Re-rendering is local and makes
     // no provider request; mint/register still enforce immutable hash identity.
@@ -177,16 +181,49 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
    const imageBase64=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onerror=()=>reject(Error('Page contact sheet could not be read'));reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.readAsDataURL(sheet.blob);});
    return mutate(current,'agent-triage',{contact:{sourceHash:current.state.source!.hash,pageCount:sheet.pageCount,pages:sheet.pages,imageHash:sheet.hash,width:sheet.width,height:sheet.height},imageBase64});
   }
-  setBusy(`Preparing page ${page} for image interpretation…`);
-  const rendered=await renderJobPdfPage(link,current.state.source!.hash,page,signal),file=new File([rendered.blob],`page-${page}.png`,{type:'image/png'}),fileHash=await hash(file);
-  const minted=await request({action:'agent-plan-mint',id:current.id,revision:current.revision,page,hash:fileHash,size:file.size,renderFrame:rendered.frame});
+  setBusy(pitchSupport?`Checking page ${page} for roof pitch evidence…`:`Preparing page ${page} for image interpretation…`);
+  const rendered=await renderJobPdfPage(link,current.state.source!.hash,page,signal).catch(error=>{
+   // An oversize or unreadable supporting page cannot block the roof plan.
+   // No upload, provider request or job write has started for this image.
+   if(pitchSupport)return null;
+   throw error;
+  });
+  if(!rendered)return current;
+  const file=new File([rendered.blob],`page-${page}.png`,{type:'image/png'}),fileHash=await hash(file);
+  const minted=await request({action:'agent-plan-mint',id:current.id,revision:current.revision,...purpose,page,hash:fileHash,size:file.size,renderFrame:rendered.frame});
   if(!minted.job||minted.job.id!==current.id||minted.job.revision<current.revision)throw Error('Retained page metadata was not confirmed');
   current=minted.job;setRow(current);
   if(minted.registered)return current;
   const upload=minted.upload;if(!upload)throw Error('Retained page upload unavailable. Its pending record is saved in this job.');
   const {error}=await createClient().storage.from(upload.bucket).uploadToSignedUrl(upload.path,upload.token,file,{contentType:'image/png'});
   if(error)throw await clientSupportError('client-upload','Rendered page upload not confirmed. Resume this job to verify its retained page before retrying.');
-  return mutate(current,'agent-plan-register',{page,hash:fileHash});
+  return mutate(current,'agent-plan-register',{...purpose,page,hash:fileHash});
+ }
+ async function preparePitchPages(r:Row,review=false){
+  let current=r;
+  for(const page of pendingPitchPages(r.state)){
+   if(!review&&stopPreparation.current)break;
+   if(retainedPitchPlans(current.state).some(plan=>plan.page===page))continue;
+   const retained=current.state.pageImages??[];
+   if(retained.length>=PAGE_IMAGE_LIMIT&&!retained.some(item=>item.page===page&&item.status==='uploading'))continue;
+   try{current=await renderAgentPage(current,page,true);}
+   catch(error){
+    if(review)throw error;
+    // A failed attachment must not strand primary extraction. Resume only
+    // after checking that any successful earlier upload kept the same plan.
+    const latest=await request({action:'get',id:current.id});
+    const job=latest.job,previous=currentAgent(current.state),agent=job&&currentAgent(job.state);
+    if(!job||job.id!==current.id||job.revision<current.revision||
+      job.state.source?.hash!==current.state.source?.hash||job.state.plan?.hash!==current.state.plan?.hash||
+      activeJobSource(job.state)?.id!==activeJobSource(current.state)?.id||
+      !agent||agent.running||agent.stage!==previous?.stage||job.state.scope!==current.state.scope||
+      job.state.jobSources?.processing?.status!==current.state.jobSources?.processing?.status||
+      currentPageAttempt(job.state))throw error;
+    current=job;
+    setRow(current);
+   }
+  }
+  return current;
  }
  async function returnToSavedJobs(current:Row){
   // Registration and every mutation are already revision-checked durable
@@ -219,6 +256,11 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
    }
    if(wholeJob?current.state.jobSources?.processing?.status!=='running':!agent||agent.running||['review','held','calibration'].includes(agent.stage))break;
    if(current.state.attempts.some(a=>a.state==='running')||agent?.running)break;
+   if(agent?.mode==='agent'&&agent.extraction==='image'&&['image','scan'].includes(agent.stage)&&current.state.plan
+     &&(!wholeJob||current.state.jobSources?.processing?.phase==='prepare')&&!currentPageAttempt(current.state)){
+    current=await preparePitchPages(current);
+    if(stopPreparation.current)continue;
+   }
    setBusy(agent?.message??current.state.jobSources?.processing?.message??'Preparing supported job evidence…');
    const out=await request({action:wholeJob?'job-next':'agent-next',id:current.id,revision:current.revision});
    if(!out.job||out.job.id!==current.id||out.job.revision<current.revision)throw Error('Saved preparation progress was not confirmed');
@@ -237,7 +279,8 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
   try{
    if(action==='native-quote-edit-approve')return await request({action,id:latestRow.current.id,revision:latestRow.current.revision,...fields});
    if(action==='business-preference-save'){const result=await request({action,...fields});await load(latestRow.current.id);return result;}
-   let current=await mutate(latestRow.current,action,fields);
+   const prepared=action==='agent-image-pitch-evidence'&&fields.consent===true?await preparePitchPages(latestRow.current,true):latestRow.current;
+   let current=await mutate(prepared,action,fields);
    if(action==='job-scope'){
      if(current.state.jobSources){const previous=current.state.jobSources.processing;current=await mutate(current,'job-start',{mode:previous?.mode??'native',consent:previous?.consent??false});await advancePreparedJob(current,true);}
      else await advancePreparedJob(current,false);

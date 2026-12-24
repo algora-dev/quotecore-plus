@@ -88,6 +88,31 @@ test('server adapter verifies both retained byte hashes before one mocked reques
  }finally{hooks.deregister();}
 });
 
+test('pitch-only review requires an unchecked frame and cannot substitute geometry, an unlabelled page or a reused receipt',async()=>{
+ const {pitchEvidenceRequest,parsePitchEvidenceResponse}=await import('../../app/lib/intelligence/owner-pilot/scanassist-provider-core');
+ const {scan}=parseScanAssistResponse(ctx,response(),record);
+ const frame={...ctx.plan,page:2,hash:'d'.repeat(64),renderFrame:{sourceHash:ctx.source.hash,page:2,width:1000,height:800,rotation:90}};
+ const bound={...ctx,pitchPlans:[frame]};
+ const read=(drawingPitches:unknown[],extra:Record<string,unknown>={},id='review-only')=>parsePitchEvidenceResponse(bound,scan,response({
+  id,output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({drawingPitches,...extra})}]}],
+ }));
+ const mark={kind:'elevation',view:'Section A',a:{x:200,y:150},b:{x:300,y:100},printedDegrees:null,faceMatches:[]};
+ assert.throws(()=>pitchEvidenceRequest(ctx,scan,png,[]),/unchecked/);
+ assert.throws(()=>pitchEvidenceRequest(bound,scan,png,[]),/retained image/);
+ assert.throws(()=>pitchEvidenceRequest({...bound,pitchPlans:[frame,frame]},scan,png,[png,png]),/frame/);
+ assert.throws(()=>pitchEvidenceRequest({...bound,pitchPlans:[{...frame,renderFrame:{...frame.renderFrame,page:3}}]},scan,png,[png]),/frame/);
+ assert.throws(()=>read([mark]),/matched/);
+ assert.throws(()=>read([{...mark,page:3}]),/matched/);
+ assert.throws(()=>read([{...mark,page:2}],geometry),/only bounded pitch/);
+ assert.throws(()=>read([{...mark,page:2}],{},scan.requestId),/Distinct/);
+ const result=read([{...mark,page:2}]);
+ assert.equal(result.scan.drawingPitches?.[0].degrees,26.6);
+ assert.equal(result.scan.drawingPitches?.[0].imageHash,frame.hash);
+ assert.equal(result.scan.geometry,scan.geometry);
+ assert.equal(scan.drawingPitches,undefined);
+ assert.throws(()=>pitchEvidenceRequest(bound,result.scan,png,[png]),/unchecked/);
+});
+
 test('takes pitch readings from the drawing, without supplying pitches to native quantities', async () => {
  const {applyImagePitchCorrection, prepareImagePitchCorrection} = await import('../../app/lib/intelligence/owner-pilot/image-corrections');
  const {suggestedDrawingPitch} = await import('../../app/lib/intelligence/owner-pilot/drawing-pitch-evidence');

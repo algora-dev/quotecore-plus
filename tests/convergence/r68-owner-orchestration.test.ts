@@ -542,6 +542,97 @@ test('held vector roof uses one consented image request without repeating invent
  assert.equal(h.claims,1);
 });
 
+test('a supporting elevation stays separate from the primary plan for fallback and explicit saved-scan pitch review',async()=>{
+ const {agentGeometryFingerprint}=await import('../../app/lib/intelligence/roofing/agent-review');
+ const {agentCandidateRoof}=await import('../../app/lib/intelligence/roofing/agent-candidate');
+ const {currentRoofPitchReadings}=await import('../../app/lib/intelligence/owner-pilot/saved-roof-review');
+ for(const refresh of [false,true]){
+  reset();ai();
+  h.document={...h.document,roofProposal:undefined,topology:{...h.document.topology,held:true,cells:[]}};
+  h.dossier.pages[2]={page:3,status:'text',roles:['reference'],hits:[]};
+  const file=await upload('pdf',sourceBytes);
+  await command('job-start',{mode:'native',consent:false});await finishJob();
+  await command('agent-saved-roof-fallback',{consent:true});
+  const primary=h.job.state.pdfEvidence.document.page;
+  assert.equal((await command('agent-next')).renderRequest.page,primary);
+  async function retain(page:number,pitchSupport=false){
+   const data=png(page),identity={page,hash:hash(data),pitchSupport};
+   const minted=await command('agent-plan-mint',{...identity,size:data.length,renderFrame:{sourceHash:file.hash,page,width:1000,height:800,rotation:0}});
+   const path=minted.upload.bucket+'/'+minted.upload.path;
+   h.storage.set(path,data);
+   h.job=clone(h.job);
+   await command('agent-plan-register',identity);
+   return {path,data};
+  }
+  const plan=await retain(primary);
+  if(refresh){
+   imageProvider(false);await command('agent-next');await confirmPitches();await confirmImage();await untilReview();
+  }
+  const before=clone(h.job.state),scan=before.attempts[0]?.scan;
+  const action='agent-image-pitch-evidence';
+  const fields={consent:true,scanId:scan?.requestId,sourceHash:file.hash,page:primary,imageHash:hash(plan.data)};
+  if(refresh)await assert.rejects(command(action,fields),/supporting drawing image|supporting page/i);
+  await assert.rejects(retain(4,true),/supporting/);
+  const elevation=await retain(2,true);
+  const attached=h.job.state;
+  assert.deepEqual(attached.plan,before.plan);assert.deepEqual(attached.attempts,before.attempts);
+  assert.deepEqual(attached.calibration,before.calibration);assert.deepEqual(attached.imagePitchCorrection,before.imagePitchCorrection);
+  assert.equal(attached.estimatingAgent.stage,before.estimatingAgent.stage);
+  assert.equal(attached.estimatingAgent.page,primary);
+  const mark={page:2,view:'Proposed rear elevation',kind:'elevation',a:{x:100,y:230},b:{x:200,y:180},printedDegrees:null,
+   faceMatches:[{faceNumber:1,reason:'Section cuts the northern slope.',inferred:false}]};
+  const drawingPitches=[mark,{...mark,page:4},{...mark,b:{x:1200,y:200}}];
+  h.provider=async(request:Data)=>{
+   h.pitchRequest=request;
+   const response=imageReply(false);
+   response.output[0].content[0].text=JSON.stringify({...(refresh?{}:geometry(false)),drawingPitches});
+   return response;
+  };
+  const revision=h.job.revision;
+  if(refresh){
+   for(const invalid of [{consent:false},{scanId:'stale'},{page:2},{sourceHash:'a'.repeat(64)},{drawingPitches}])
+    await assert.rejects(command(action,{...fields,...invalid}));
+   const corrupt=Buffer.from(elevation.data);corrupt[corrupt.length-1]^=1;
+   h.storage.set(elevation.path,corrupt);
+   await assert.rejects(command(action,fields));
+   h.storage.set(elevation.path,elevation.data);
+   assert.equal(h.claims,1);assert.equal(h.providerCalls,1);
+   await command(action,fields);
+  }else await command('agent-next');
+  const {content}=h.pitchRequest.input[0];
+  assert.equal(content.length,4);
+  assert.equal(JSON.parse(content[0].text).page,primary);assert.equal(JSON.parse(content[2].text).page,2);
+  assert.equal(JSON.parse(content[2].text).role,'pitch-evidence-only');
+  assert.equal(content[1].image_url,'data:image/png;base64,'+plan.data.toString('base64'));
+  assert.equal(content[3].image_url,'data:image/png;base64,'+elevation.data.toString('base64'));
+  assert.equal(h.pitchRequest.text.format.name,refresh?'drawing_pitch_review':'roof_geometry_candidate');
+  h.job=clone(h.job);
+  const s=(await command('get')).job.state,result=s.attempts[0].scan;
+  assert.equal(s.attempts.length,1);assert.deepEqual(s.plan,before.plan);assert.equal(s.estimatingAgent.stage,'review');
+  const marks=currentRoofPitchReadings(s),review=refresh?s.attempts[0].pitchRefresh:result.pitchReview;
+  assert.equal(marks.length,1);assert.equal(marks[0].page,2);assert.equal(marks[0].degrees,26.6);
+  assert.equal(marks[0].imageHash,hash(elevation.data));assert.equal(marks[0].sourceHash,file.hash);
+  assert.equal(result.geometry.faces[0].pitch,null);
+  assert.deepEqual(review.pages,[2]);assert.equal(h.job.revision,revision+2);
+  if(refresh){
+   assert.deepEqual(h.pitchRequest.text.format.schema.required,['drawingPitches']);
+   assert.deepEqual(JSON.parse(content[0].text).faces.map((face:Data)=>face.faceNumber),[1,2]);
+   assert.equal(s.estimatingAgent.receipts.at(-1).id,review.requestId);
+   assert.notEqual(result.requestId,review.requestId);
+   assert.deepEqual(result,scan);
+   assert.deepEqual(s.calibration,before.calibration);assert.equal(s.scanCalibration.status,'owner-confirmed');
+   assert.equal(agentGeometryFingerprint(s),agentGeometryFingerprint(before));
+   assert.ok(agentCandidateRoof(before)?.inputFingerprint);
+   assert.equal(agentCandidateRoof(s)?.inputFingerprint,agentCandidateRoof(before)?.inputFingerprint);
+   assert.deepEqual(s.jobSources.files[0].workspace.attempts[0].pitchRefresh,review);
+   assert.deepEqual(s.attempts[0].receipt,before.attempts[0].receipt);
+   assert.deepEqual(s.imagePitchCorrection,before.imagePitchCorrection);
+  }
+  await command(action,{...fields,scanId:result.requestId});
+  assert.equal(h.providerCalls,refresh?2:1);assert.equal(h.claims,h.providerCalls);assert.equal(jobReasoningCalls(s),h.claims);
+ }
+});
+
 test('a recovered PDF worker failure leaves an advisory after image fallback, while real calibration still blocks final review',async()=>{
  reset();ai();imageProvider();const file=await upload('pdf',sourceBytes);h.dossierError.add(file.hash);
  await command('job-start',{mode:'agent',consent:true});await command('job-next');h.dossierError.clear();

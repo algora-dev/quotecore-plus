@@ -13,9 +13,9 @@ import {RoofSourcePlan,type PerimeterLayerFilter} from './RoofSourcePlan';
 import {roofEdgeCategory,roofMeasurementLabel} from '@/app/lib/intelligence/structured-geometry/roof-review-display';
 import {renderNativePlanPreview,readRetainedPlanImage,type SharedPlanPreviewState} from './native-plan-preview';
 import {QcButton} from '../ui/v2/QcButton';
-import {currentSavedRoofReview} from '@/app/lib/intelligence/owner-pilot/saved-roof-review';
+import {currentRoofPitchReadings,currentSavedRoofReview} from '@/app/lib/intelligence/owner-pilot/saved-roof-review';
 import {currentPageScan} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
-import {suggestedRoofPitches} from '@/app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
+import {originalPitchFaceIndex,suggestedRoofPitches} from '@/app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
 import {imageRoofReview} from '@/app/lib/intelligence/owner-pilot/image-scale-evidence';
 export type {RoofReviewSelection} from '@/app/lib/intelligence/structured-geometry/roof-review-view';
 export type UnifiedRoofReviewProps={state:State;detailed?:boolean;adoptDrainage?:()=>Promise<unknown>;busy?:boolean;openSource?:()=>Promise<string>;openPlan?:()=>Promise<string>;sharedPreview?:SharedPlanPreviewState;sourceIdentity?:string;initialTab?:'compare'|'plan'|'3d'|'original';reviewMode?:'compare'|'plan'|'3d'|'original';focusRequest?:number;focusSelection?:RoofReviewSelection|null;onSelect?:(selection:RoofReviewSelection|null)=>void;onEdit?:()=>void;takeoffHref?:string;onOpenTakeoff?:()=>void;saveJunction?:(decision:Record<string,unknown>)=>Promise<unknown>;saveDownpipeDraft?:(draft:DownpipeDraft & {reset?:boolean})=>Promise<unknown>};
@@ -88,11 +88,11 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
  });
  const scan=v.method==='image-scan'?currentPageScan(state):undefined;
  const draft=scan?currentSavedRoofReview(state):undefined;
- const pitchReadings=[...(scan?.drawingPitches??[]),...(draft?.pitches??[])];
+ const pitchReadings=scan?currentRoofPitchReadings(state):[];
  const suggestions=suggestedRoofPitches(pitchReadings,scan?.geometry.faces.length??0);
  const hasScaleIssue=!!scan&&!!imageRoofReview(state).scaleIssue;
- const facePitches=new Map(v.faces.map((face,index)=>{
-  const suggestion=suggestions[index],pending=face.pitch===null&&suggestion?.degrees!==undefined;
+ const facePitches=new Map(v.faces.map(face=>{
+  const suggestion=suggestions[originalPitchFaceIndex(face.id)],pending=face.pitch===null&&suggestion?.degrees!==undefined;
   const pitch=face.pitch??suggestion?.degrees??null;
   const inferred=!!pending&&!!suggestion.match?.inferred;
   const slopeEstimate=pending&&pitch!==null&&face.projected!==null&&!hasScaleIssue
@@ -100,7 +100,7 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
   return [face.id,{pitch,pending,inferred,slopeEstimate}];
  }));
  const selectedPitch=selectedFace?facePitches.get(selectedFace.id):undefined;
- const selectedNumber=selectedFace&&scan?Number.parseInt(imageFaceLabel(selectedFace.id).slice(1),10):0;
+ const selectedNumber=selectedFace&&scan?originalPitchFaceIndex(selectedFace.id)+1:0;
  const estimatedFaceCount=[...facePitches.values()].filter(face=>face.slopeEstimate!==null).length;
  const slopingAreas=v.faces.flatMap(face=>{
   const area=face.gross??facePitches.get(face.id)?.slopeEstimate;
@@ -269,7 +269,7 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
     {selectedPitch.slopeEstimate!==null&&<> · {fmt(selectedPitch.slopeEstimate,'m²')} estimated sloping area</>} · Pending pitch confirmation</p>}
    {selectedNumber>0&&pitchReadings.flatMap((reading,index)=>{
     const match=reading.faceMatches?.find(item=>item.faceNumber===selectedNumber);
-    return match?[<p key={index}><strong>{reading.view} · {reading.kind==='elevation'?'≈':''}{reading.degrees}°{match.inferred?' · Inferred':''}</strong> · {match.reason}</p>]:[];
+    return match?[<p key={index}><strong>Page {reading.page??v.page} · {reading.view} · {reading.kind==='elevation'?'≈':''}{reading.degrees}°{match.inferred?' · Inferred':''}</strong> · {match.reason}</p>]:[];
    })}
    {(selectedFace?.issues.filter(issue=>!selectedPitch?.pending||issue!=='Pitch missing')??selectedEdge?.issues??[]).map(issue=><p key={issue} className="qc-owner-warning">{issue}</p>)}
    <div className="qc-owner-actions"><QcButton disabled={!selectedFaces.length} onClick={()=>setHidden(v.faces.filter(f=>!selectedFaces.includes(f.id)).map(f=>f.id))}>Isolate selected faces</QcButton><QcButton disabled={!selectedFaces.length} onClick={()=>setHidden(old=>[...new Set([...old,...selectedFaces])])}>Hide selected faces</QcButton>{imageRoute&&onOpenTakeoff?<QcButton disabled={busy} onClick={onOpenTakeoff}>Edit in Digital Takeoff</QcButton>:onEdit&&<QcButton disabled={busy} onClick={onEdit}>{imageRoute?'Review scanned pitches':'Edit in drawing tools'}</QcButton>}</div>

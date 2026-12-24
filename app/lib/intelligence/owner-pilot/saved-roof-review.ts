@@ -1,6 +1,7 @@
 import type {State} from './core';
 import {readDrawingPitchObservations, type DrawingPitchObservation} from './drawing-pitch-evidence';
 import {currentPageScan} from './page-image-binding';
+import {currentPitchRefresh,retainedPitchPlans} from './pitch-support-pages';
 
 export type SavedRoofReview = {
   sourceHash: string;
@@ -15,7 +16,22 @@ export function currentSavedRoofReview(state: State): SavedRoofReview | undefine
   const review = state.savedRoofReview;
   const scan = currentPageScan(state);
   if (review && scan && state.plan && review.sourceHash === state.source?.hash && review.imageHash === state.plan.hash &&
-      review.page === state.plan.page && review.scanId === scan.requestId) return review;
+      review.page === state.plan.page && review.scanId === scan.requestId) {
+    const frames = [state.plan, ...retainedPitchPlans(state)];
+    if (review.pitches.every(item => item.page === undefined && item.imageHash === undefined && item.sourceHash === undefined ||
+        item.sourceHash === review.sourceHash && frames.some(frame => frame.page === item.page && frame.hash === item.imageHash))) return review;
+  }
+}
+
+export function currentRoofPitchReadings(state: State): DrawingPitchObservation[] {
+  const {source,plan} = state;
+  const scan = currentPageScan(state);
+  if (!source || !plan || !scan) return [];
+  const frames = [plan,...retainedPitchPlans(state)];
+  const readings = (currentPitchRefresh(state)?.drawingPitches ?? scan.drawingPitches ?? []).filter(item =>
+    item.page === undefined && item.imageHash === undefined && item.sourceHash === undefined ||
+    item.sourceHash === source.hash && frames.some(frame => frame.page === item.page && frame.hash === item.imageHash));
+  return [...readings,...(currentSavedRoofReview(state)?.pitches ?? [])];
 }
 
 export function prepareSavedRoofReview(state: State, value: unknown): SavedRoofReview {
@@ -33,7 +49,8 @@ export function prepareSavedRoofReview(state: State, value: unknown): SavedRoofR
       checks.some(check => typeof check !== 'string' || !check.trim() || check.length > 350)) {
     throw Error('Invalid roof review evidence.');
   }
-  const observations = readDrawingPitchObservations(pitches, state.plan, scan.geometry.faces.length);
+  const observations = readDrawingPitchObservations(pitches, state.plan, scan.geometry.faces.length,
+    {sourceHash: state.source.hash, pitchPlans: retainedPitchPlans(state), ownerDraft: true});
   if (observations.length !== pitches.length || observations.some(pitch => !pitch.faceMatches?.length)) {
     throw Error('Each draft pitch needs a visible source mark and a matching roof face.');
   }

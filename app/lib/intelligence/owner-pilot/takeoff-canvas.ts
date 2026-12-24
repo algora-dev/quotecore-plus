@@ -8,9 +8,9 @@ import {buildRoofReview} from '../structured-geometry/roof-review-view';
 import type {XY} from '../structured-geometry/pdf-evidence';
 import {parseCalibration,type State} from './core';
 import {currentPageScan} from './page-image-binding';
-import {currentSavedRoofReview} from './saved-roof-review';
+import {currentRoofPitchReadings} from './saved-roof-review';
 import {resolveSelectedPlanSelection} from './native-workspace-helpers';
-import {suggestedRoofPitches} from './drawing-pitch-evidence';
+import {originalPitchFaceIndex,suggestedRoofPitches} from './drawing-pitch-evidence';
 
 type Raster = {hash:string;width:number;height:number;page:number;sourceHash:string};
 const importedScaleId='intelligence-source-scale';
@@ -40,15 +40,15 @@ export function buildTakeoffCanvas(state:State,raster:Raster) {
     return project(x,down);
   };
   const marks: Mark[] = [];
-  const suggestion = scan ? suggestedRoofPitches([...(scan.drawingPitches??[]),...(currentSavedRoofReview(state)?.pitches??[])],view.faces.length) : [];
+  const suggestion = scan ? suggestedRoofPitches(currentRoofPitchReadings(state),scan.geometry.faces.length) : [];
   const confirmed = new Set(state.imagePitchCorrection?.faces.map(face=>face.faceId));
   const entry = (id:string,label:string):IntelligenceMark => ({origin:INTELLIGENCE_CANVAS,
     source_geometry_id:digest([view.sourceHash,raster.hash,raster.page,view.method,id]),intelligence_label:label});
-  for (const [index,face] of view.faces.entries()) {
+  for (const face of view.faces) {
     // A separate detail on the same sheet may have its own printed scale.
     if (original.kind==='pdf' && face.projected===null) continue;
     if (face.holes.length) continue; // Takeoff has no native polygon with holes.
-    const pitch = face.pitch ?? suggestion[index]?.degrees;
+    const pitch = face.pitch ?? suggestion[originalPitchFaceIndex(face.id)]?.degrees;
     const pitchConfirmed = imageScan ? confirmed.has(face.id) : face.groups.some(id=>view.groups.some(g=>g.id===id&&g.datum==='evidenced'));
     marks.push({type:'area',points:face.ring.map(point),value:view.provisional?0:face.projected??0,
       entry:{...entry(face.id,face.label),intelligence_kind:'roof-face',intelligence_face:face.id,...(pitch!=null?{intelligence_pitch:pitch}:{}),intelligence_pitch_pending:!pitchConfirmed || pitch==null}});

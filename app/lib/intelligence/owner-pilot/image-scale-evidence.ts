@@ -4,6 +4,9 @@ import {choice,ensure,finite,hash,id,integer,list,record,text,unique} from '../c
 import type {Calibration,Plan,Point,Scan,Source,State} from './core';
 import {currentPageScan} from './page-image-binding';
 import {currentImageCandidate} from './source-engine-adapters';
+import {originalPitchFaceIndex,suggestedRoofPitches} from './drawing-pitch-evidence';
+import {imageFaceLabel} from './image-junction-decisions';
+import {currentRoofPitchReadings} from './saved-roof-review';
 import {calibrationReadyForHandoff} from './agent-calibration';
 import {parseProposalCorrection,applyProposalCorrection} from '../structured-geometry/roof-proposal-correction';
 import type {PdfPaths,XY} from '../structured-geometry/pdf-evidence';
@@ -306,6 +309,7 @@ type RoofReview={
  pitchEvidence:PdfFootprintProposal['pitchEvidence'];
 };
 export type ImageRoofReview=RoofReview&{
+ pitchProgress?:{total:number;pending:string[]};
  canConfirmDetectedScale:boolean;
  scaleBar:{a:Point;b:Point;metres:number;denominator:number}|null;
 };
@@ -469,7 +473,22 @@ export function imageRoofReview(s:State):ImageRoofReview{
      calibration.imageHash===plan.hash&&calibration.page===plan.page&&confirmation?.scanId===scan.requestId&&typeof confirmation.evidence==='string'&&confirmation.evidence.trim()&&
      s.calibration&&confirmation.span===independentScaleKey(s.calibration)&&independentRoofSpan(s,s.calibration.points,review.scaleBar))
    review.scaleIssue=null;
-  if(review.pitchIssue&&hasConfirmedFacePitches(s,plan,scan))review.pitchIssue=null;
+  try {
+   const candidate=currentImageCandidate(s.source!,plan,scan,s.imagePitchCorrection,s.imageJunctionDecisions);
+   const pending=new Set(candidate.pendingFaceIds);
+   const unresolved=candidate.pricingFaceIds.filter(id=>pending.has(id)||
+    candidate.geometry.faces[candidate.faceIds.indexOf(id)].pitch===null);
+   review.pitchProgress={total:candidate.pricingFaceIds.length,pending:unresolved.map(imageFaceLabel)};
+   const readings=currentRoofPitchReadings(s);
+   const suggestions=suggestedRoofPitches(readings,scan.geometry.faces.length);
+   const conflicts=unresolved.filter(id=>suggestions[originalPitchFaceIndex(id)]?.conflicts);
+   const allNotesLinked=review.pitchEvidence.every(note=>readings.some(reading=>
+    (reading.page??plan.page)===note.page&&reading.kind==='printed'&&reading.degrees===note.degrees&&reading.faceMatches?.length));
+   if(conflicts.length)review.pitchIssue='Linked pitch readings disagree for '+conflicts.map(imageFaceLabel).join(', ')+'. Compare the marked roof plan and supporting elevations.';
+   else if(allNotesLinked||hasConfirmedFacePitches(s,plan,scan))review.pitchIssue=null;
+  } catch {
+   // An invalid retained correction must not clear the drawing's pitch check.
+  }
  }
  review.canConfirmDetectedScale=!!(evidence?.origin==='view-observations'&&evidence.calibration&&
   (evidence.status==='verified'||evidence.status==='provisional')&&!review.scaleRestriction&&(!bound||review.scaleBar));

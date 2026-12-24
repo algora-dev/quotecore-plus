@@ -17,7 +17,7 @@ import {effectiveAgentCalibration} from './agent-calibration';
 import {currentRoofFootprint,imageRoofReview,nativeRoofReview} from './image-scale-evidence';
 import {currentPageScan} from './page-image-binding';
 import {suggestedRoofPitches} from './drawing-pitch-evidence';
-import {currentSavedRoofReview} from './saved-roof-review';
+import {currentRoofPitchReadings} from './saved-roof-review';
 import {applicableBusinessChecklist,type BusinessMemoryView} from './business-memory';
 import {digest} from '../policy/approval';
 import {ensure,record,text,id,hash,integer,list,unique,choice} from '../contracts/validation';
@@ -143,22 +143,26 @@ export function buildReviewTasks(input:ReviewTasksInput):ReviewTaskPacket{
  if(drawingReview?.scaleIssue)add('calibration:restriction',{kind:'calibration',status:'held',priority:'blocker',title:'Check the drawing’s scale restriction',found:drawingReview.scaleIssue,reason:'The printed scale cannot establish quantities for this estimate.',how:['Check the original drawing notes and obtain an independent dimension.','Keep the displayed areas for comparison and use the verified dimensions in Job Space.'],actions:[...(imageRoute?currentPageScan(s):pdf&&(pdf.document.roofProposal?.faces.length||(a?selectedAgentIds(s,a):pdf.selection?.ids)?.length))?[action('calibrate','Enter an independent dimension')]:[],action('inspect_plan','Review scale evidence'),action('inspect_source','Open original drawing')]},drawingReview.scaleIssue);
  if(outlineOnly)add('geometry:unavailable',{kind:'geometry',status:'held',priority:'blocker',title:'Find the individual roof faces',found:'The PDF provides the outer roof outline. The individual roof faces still need to be found.',reason:'Face boundaries are needed to check pitches and calculate sloped areas.',how:['Open the roof outline and use the roof-face scan if available, or trace the faces in Digital Takeoff.','Then confirm a known dimension and check the pitches on the measured faces.'],actions:[action('inspect_plan','Open roof-face options'),action('inspect_source','Open original drawing')]});
  else if(retryPdf)add('geometry:unavailable',{kind:'geometry',status:'held',priority:'blocker',title:'Recover roof measurements',found:'The saved PDF has no usable roof geometry yet.',reason:'A drawing scale can only be applied after the roof has been identified.',how:['Retry saved PDF measurements using the native tools.','Check the selected roof view and confirm its scale against a known dimension.'],actions:[action('inspect_source','Inspect source'),...((s.dossier?.pageCount??a?.triage?.pageCount??0)>1?[action('choose_page','Choose roof-plan page')]:[])]});
- else if(primary&&!roof&&!(footprint&&scanFaces)&&!tasks.some(t=>t.id==='geometry:group'))add('geometry:unavailable',{kind:'geometry',status:'held',priority:'blocker',title:'Inspect the measurement result',found:roofError??'A measurable roof has not been prepared from the selected source.',reason:'The source may need a different page, drawing group or extraction path.',how:['Open the retained source and inspect the current extraction result.','Choose the correct plan view or edit the supported geometry.','Keep any unavailable quantities visible for review.'],actions:[action('inspect_source','Inspect source'),...(primary.kind==='pdf'?[action('choose_page','Choose roof-plan page')]:[]),action('edit_geometry','Review or edit geometry')]});
+ else if(primary&&!roof&&!scanFaces&&!tasks.some(t=>t.id==='geometry:group'))add('geometry:unavailable',{kind:'geometry',status:'held',priority:'blocker',title:'Inspect the measurement result',found:roofError??'A measurable roof has not been prepared from the selected source.',reason:'The source may need a different page, drawing group or extraction path.',how:['Open the retained source and inspect the current extraction result.','Choose the correct plan view or edit the supported geometry.','Keep any unavailable quantities visible for review.'],actions:[action('inspect_source','Inspect source'),...(primary.kind==='pdf'?[action('choose_page','Choose roof-plan page')]:[]),action('edit_geometry','Review or edit geometry')]});
  const surfaceItems=new Set(['covering','underlay','labour']);
- const missingPitch=!!roof?.faces.some(f=>f.pitch===null)&&[...requested].some(id=>surfaceItems.has(id));
- if(drawingReview?.pitchIssue)add('geometry:pitch',{kind:'geometry',status:'held',priority:'blocker',title:'Resolve the conflicting roof pitches',found:drawingReview.pitchIssue,reason:'Different pitches produce different sloping areas. The proposed footprint only describes a plan area.',how:['Check the roof plan and the supporting elevation or section.','Confirm the pitch of each retained and new face before pricing in Job Space.'],actions:[...(imageRoute?currentPageScan(s):pdf?.document.roofProposal)?[action('edit_geometry','Confirm roof pitches')]:[],action('inspect_plan','Review the pitch evidence'),action('inspect_source','Open original drawing')]},drawingReview.pitchEvidence);
- else if(missingPitch&&roof){
+ const imagePitchProgress=imageReview?.pitchProgress;
+ const missingPitch=(!!imagePitchProgress?.pending.length||!!roof?.faces.some(f=>f.pitch===null))&&
+  [...requested].some(id=>surfaceItems.has(id));
+ if(drawingReview?.pitchIssue)add('geometry:pitch',{kind:'geometry',status:'held',priority:'blocker',title:'Resolve the conflicting roof pitches',found:drawingReview.pitchIssue+(imagePitchProgress?' '+(imagePitchProgress.total-imagePitchProgress.pending.length)+' of '+imagePitchProgress.total+' face pitches saved.':''),reason:'Different pitches produce different sloping areas. The proposed footprint only describes a plan area.',how:['Check the roof plan and the supporting elevation or section.','Confirm the pitch of each retained and new face before pricing in Job Space.'],actions:[...(imageRoute?currentPageScan(s):pdf?.document.roofProposal)?[action('edit_geometry','Confirm roof pitches')]:[],action('inspect_plan','Review the pitch evidence'),action('inspect_source','Open original drawing')]},drawingReview.pitchEvidence);
+ else if(missingPitch&&(roof||imagePitchProgress)){
   const scan=imageRoute?currentPageScan(s):undefined;
-  const readings=[...(scan?.drawingPitches??[]),...(currentSavedRoofReview(s)?.pitches??[])];
+  const readings=scan?currentRoofPitchReadings(s):[];
   const suggestions=scan?suggestedRoofPitches(readings,scan.geometry.faces.length):[];
-  const missing=roof.faces.flatMap((face,index)=>face.pitch===null?[{label:'F'+(index+1),suggestion:suggestions[index]}]:[]);
+  const missing=imagePitchProgress
+   ? imagePitchProgress.pending.map(label=>({label,suggestion:/[ab]$/.test(label)?undefined:suggestions[Number.parseInt(label.slice(1),10)-1]}))
+   : roof!.faces.flatMap((face,index)=>face.pitch===null?[{label:'F'+(index+1),suggestion:suggestions[index]}]:[]);
   const unassignedViews=[...new Set(readings.filter(reading=>!reading.faceMatches?.length).map(reading=>reading.view))].slice(0,3);
   const pending=missing.map(({label,suggestion})=>suggestion?.degrees===undefined?label:label+' ≈'+suggestion.degrees+'°');
   const unlinked=unassignedViews.length?' Unassigned pitch evidence: '+unassignedViews.join(', ')+'.':'';
   add('geometry:pitch',{kind:'geometry',status:'held',priority:'blocker',title:missing.length===1?'Check pitch for '+missing[0].label:'Review roof pitches',
-   found:pending.join(', ')+' need pitch confirmation.'+unlinked,reason:'Plan measurements are available. Covering, underlay and other slope-dependent quantities need confirmed pitches.',
+   found:pending.join(', ')+' need pitch confirmation.'+unlinked,reason:'Covering, underlay and other slope-dependent quantities need confirmed pitches. You can check pitches before confirming scale.',
    how:['Open the affected faces and compare the elevation or section evidence.','Confirm supported pitches together.'],
-   evidence:nativeEvidence(roof.inputFingerprint,roof.locator),actions:[action('edit_geometry','Review roof pitches'),action('inspect_plan','Inspect plan')],},[roof.faces,readings]);
+   evidence:roof?nativeEvidence(roof.inputFingerprint,roof.locator):[],actions:[action('edit_geometry','Review roof pitches'),action('inspect_plan','Inspect plan')],},[missing,readings]);
  }
  const heldByRequirement=new Map<string,string[]>();
  for(const held of prepared?.held??[]){
