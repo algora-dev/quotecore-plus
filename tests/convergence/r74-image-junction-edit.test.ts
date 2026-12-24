@@ -16,6 +16,7 @@ import {buildRoofReview} from '../../app/lib/intelligence/structured-geometry/ro
 import {eaveLaneCandidates} from '../../app/lib/takeoff/offcuts/core/eaveLaneCandidates';
 import {validateDraft} from '../../app/lib/takeoff/offcuts/core/editing';
 import {rootSheetLedger} from '../../app/lib/takeoff/offcuts/core/purchaseLedger';
+import {renderSvg} from '../../app/lib/takeoff/offcuts/ui/svg';
 import {DEFAULT_PROFILE,DEFAULT_SETTINGS,type SolveRequest,type RoofFace} from '../../app/lib/takeoff/offcuts/core/types';
 
 const source:Source={name:'Local plan',hash:'a'.repeat(64),bytes:10};
@@ -165,6 +166,12 @@ test('Test 333 rev 22 prices the same excluded or split roof that the verified s
   near(children[0].flow!.x*children[1].flow!.x+children[0].flow!.y*children[1].flow!.y,-1);
   const donorIds=new Set(draft.solution.offcuts.filter(o=>chord.childIds.includes(o.sourceFaceId)).map(o=>o.id));
   assert.ok(draft.solution.placements.some(p=>p.kind==='reuse'&&p.offcutId&&donorIds.has(p.offcutId)));
+  const oldOverlay=renderSvg(draft,{phase:'solution',showSources:true});
+  const installed=renderSvg(draft,{phase:'solution',installedOnly:true});
+  assert.match(oldOverlay,/ - source offcut/);
+  assert.doesNotMatch(installed,/ - source offcut/);
+  assert.match(installed,/data-installed-face="scan-face-3a" data-material-role="offcut" clip-path="url\(#installed-face-/);
+  assert.match(installed,/data-installed-face="scan-face-3b" data-material-role="(?:new-cut|filler)" clip-path="url\(#installed-face-/);
  });
  assert.equal(pending.status,'prepared',pending.reason);
  assert.deepEqual(pending.pendingPitchFaces,['F3a','F3b']);

@@ -50,6 +50,8 @@ function containedArrow(polygon: Ring, start: Point, direction: Point, length: n
 export interface RenderOptions {
   phase: 'faces' | 'solution'; selectedFaceId?: string; selectedOffcutId?: string;
   showSheets?: boolean; showCoverMarks?: boolean; showSources?: boolean; showEnvelope?: boolean;
+  /** Installer overview of installed cover only. */
+  installedOnly?: boolean;
   editPieces?: boolean; editGroups?: boolean; selectedGroupId?: string;
   selectedSectionId?: string; sections?: MaterialSection[]; showDetailedLabels?: boolean;
   print?: boolean; viewBox?: string; pendingPolygon?: Point[];
@@ -71,28 +73,30 @@ export function renderSvg(draft: Draft, options: RenderOptions): string {
   const px = options.print ? 1 : options.sceneUnitsPerPixel ?? 1;
   const hidden = (id: string): boolean => options.phase === 'faces' && !options.print && !!options.hiddenFaceIds?.has(id);
   const ids = new Map(faces.map((f,i)=>[f.id,i]));
+  const installedOnly = options.phase==='solution' && options.installedOnly;
+  const faceClips=installedOnly?faces.map((f,i)=>`<clipPath id="installed-face-${i}"><polygon points="${points(f.polygon)}"/></clipPath>`).join(''):'';
   const plan = s ? materialPlan(faces, s) : [];
   const sections = s ? options.sections ?? materialSections(s) : [];
   const selectedSection = sections.find(a=>a.id===options.selectedSectionId);
   const activeFaces = new Set(selectedSection ? [selectedSection.faceId,...selectedSection.sourceFaceIds] : []);
-  let shapes = '';
+  let shapes = faceClips ? `<defs>${faceClips}</defs>` : '';
   // Export excludes signed plan URLs. A reviewer may attach their source plan
   // separately; external image URLs must never leak in downloadable drawings.
   const planImageHref = options.embedImage ?? (!options.print ? roof.imageUrl : null);
   if (planImageHref && /^(https?:|blob:|data:image\/)/.test(planImageHref)) shapes += `<image href="${escapeHtml(planImageHref)}" x="0" y="0" width="${roof.sceneWidth}" height="${roof.sceneHeight}" preserveAspectRatio="none" opacity="0.82"/>`;
   for (const outline of roof.outlines) shapes += `<polygon points="${points(outline.polygon)}" fill="#f3f5f7" fill-opacity="${roof.imageUrl ? '.05' : '.65'}" stroke="#253443" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
-  if(options.showSources)for (const edge of roof.edges) shapes += `<line x1="${n(edge.a.x)}" y1="${n(edge.a.y)}" x2="${n(edge.b.x)}" y2="${n(edge.b.y)}" stroke="${edge.kind==='valley'?'#a96c23':edge.kind==='broken_hip'?'#d36f25':'#697784'}" stroke-width="1.2" vector-effect="non-scaling-stroke"${edge.kind==='spouting'?' stroke-dasharray="6 4"':''}/>`;
+if(options.showSources&&!installedOnly)for (const edge of roof.edges) shapes += `<line x1="${n(edge.a.x)}" y1="${n(edge.a.y)}" x2="${n(edge.b.x)}" y2="${n(edge.b.y)}" stroke="${edge.kind==='valley'?'#a96c23':edge.kind==='broken_hip'?'#d36f25':'#697784'}" stroke-width="1.2" vector-effect="non-scaling-stroke"${edge.kind==='spouting'?' stroke-dasharray="6 4"':''}/>`;
   for (const f of faces) {
     if (hidden(f.id)) continue;
     if (options.phase === 'faces') shapes += `<polygon data-face="${escapeHtml(f.id)}" points="${points(f.polygon)}" fill="#FF6B35" fill-opacity="${options.selectedFaceId===f.id?'.22':'.10'}" stroke="${options.selectedFaceId===f.id?'#B63D0A':'#825000'}" stroke-width="${options.selectedFaceId===f.id?3:1.5}" vector-effect="non-scaling-stroke"/>`;
   }
   if (s && options.phase === 'solution') {
     const demands = new Map(s.demands.map(d=>[d.id,d]));
-    if (options.showEnvelope) for (const d of s.demands) if (s.placements.some(p=>p.demandId===d.id&&p.kind==='new')) shapes += `<path d="${regionFillPath(d.blank,p=>demandPointToScene(p,d))}" fill="${supply!.color(supply!.blockByPlacement.get(d.id))}" fill-opacity=".06" stroke="${supply!.color(supply!.blockByPlacement.get(d.id))}" stroke-width=".6" vector-effect="non-scaling-stroke"/>`;
+    if (options.showEnvelope&&!installedOnly) for (const d of s.demands) if (s.placements.some(p=>p.demandId===d.id&&p.kind==='new')) shapes += `<path d="${regionFillPath(d.blank,p=>demandPointToScene(p,d))}" fill="${supply!.color(supply!.blockByPlacement.get(d.id))}" fill-opacity=".06" stroke="${supply!.color(supply!.blockByPlacement.get(d.id))}" stroke-width=".6" vector-effect="non-scaling-stroke"/>`;
     if (!options.editPieces && !options.editGroups && s.status !== 'invalid') {
       const sourceDemands=new Set(selectedSection?.offcutIds.map(id=>s.offcuts.find(o=>o.id===id)?.sourceDemandId).filter(Boolean)??[]);
       for (const section of sections) {
-        const reused = section.role==='offcut'||section.role==='self-fill';
+        const reused = section.role==='offcut'||section.role==='self-fill'||installedOnly&&section.role==='bank-continuation';
         const filler = section.role==='new-filler', selected = section.id===selectedSection?.id;
         const related = selectedSection && ((selectedSection.role==='new-bank'||selectedSection.role==='new-filler')
           ? section.rootDemandIds.some(id=>selectedSection.rootDemandIds.includes(id))
@@ -103,6 +107,11 @@ export function renderSvg(draft: Draft, options: RenderOptions): string {
         const role=section.salvagedFiller?'Salvaged straight fillers - cut source first':section.role==='bank-continuation'?'Common-bank stock':filler?'New filler':reused?section.role==='self-fill'?'Self-fill offcuts':section.reuseGeneration>=2?'Recut offcuts (generation '+section.reuseGeneration+')':'Offcuts':'New bank';
         const materialRole=section.role==='bank-continuation'?'bank-continuation':reused?'offcut':filler?'filler':'new-cut';
         const label=`${name} - ${role}, ${section.positionCount} sheet positions. Select for source and lengths.`;
+        if(installedOnly){
+          const finish=reused?'Reused offcut':filler?'New filler':'New sheet';
+          shapes+=`<g data-installed-face="${escapeHtml(section.faceId)}" data-material-role="${reused?'offcut':filler?'filler':'new-cut'}" clip-path="url(#installed-face-${ids.get(section.faceId)})"><title>${escapeHtml(name)} · ${finish} · ${section.positionCount} positions</title><path d="${regionFillPath(section.region,p=>p)}" fill="${reused?`url(#${hatch(section.supplyBlockId)})`:filler?FILLER_COLOR:col}" fill-opacity="${reused?'1':filler?'.78':'.40'}"/><path d="${regionOutlinePath(section.region,p=>p)}" fill="none" stroke="${filler?'#46505E':col}" stroke-width="${reused?1.6:1}" vector-effect="non-scaling-stroke"/></g>`;
+          continue;
+        }
         shapes+=`<g data-section="${escapeHtml(section.id)}" data-salvaged-filler="${section.salvagedFiller===true}" data-reuse-generation="${section.reuseGeneration}" data-demand="${escapeHtml(section.demandIds[0])}" data-material-role="${materialRole}" data-supply-block="${escapeHtml(section.supplyBlockId)}" opacity="${dim?'.18':'1'}" ${options.print?'':`role="button" tabindex="0" aria-pressed="${selected}" aria-label="${escapeHtml(label)}" style="cursor:pointer"`}><title>${escapeHtml(label)}</title>
           <path d="${regionFillPath(section.region,p=>p)}" fill="${reused?`url(#${hatch(section.supplyBlockId)})`:filler?FILLER_COLOR:col}" fill-opacity="${reused?'.92':filler?'.64':'.16'}"/>
           <path d="${regionOutlinePath(section.region,p=>p)}" fill="none" stroke="${selected?'#191B20':filler?'#46505E':col}" stroke-width="${selected?3:reused?1.6:1.1}" stroke-opacity="${selected||reused||filler||options.showSheets?1:0}" ${reused?'stroke-dasharray="6 4"':filler?'stroke-dasharray="2 4"':''} vector-effect="non-scaling-stroke"/>`;
@@ -114,7 +123,7 @@ export function renderSvg(draft: Draft, options: RenderOptions): string {
       }
       // Focus tells the physical story: show the actual available cut at its
       // immediately preceding cutting site, not an imaginary whole triangle.
-      if(selectedSection&&!options.print)for(const id of selectedSection.offcutIds){
+      if(selectedSection&&!options.print&&!installedOnly)for(const id of selectedSection.offcutIds){
         const o=s.offcuts.find(o=>o.id===id),d=o&&demands.get(o.sourceDemandId);if(!o||!d)continue;
         const col=supply!.color(selectedSection.supplyBlockId);
         shapes+=`<g data-source-highlight="${escapeHtml(o.sourceDemandId)}" pointer-events="none"><title>Source cut before any further trimming: ${escapeHtml(o.sourceDemandId)}</title><path d="${regionFillPath(o.region,p=>demandPointToScene(p,d))}" fill="${col}" fill-opacity=".10"/><path d="${regionOutlinePath(o.region,p=>demandPointToScene(p,d))}" fill="none" stroke="${col}" stroke-width="2.5" stroke-dasharray="8 3" vector-effect="non-scaling-stroke"/></g>`;
@@ -162,7 +171,7 @@ export function renderSvg(draft: Draft, options: RenderOptions): string {
       }
     }
     }
-    if(options.showCoverMarks!==false&&!options.editPieces&&!options.editGroups)for(const face of faces){
+    if(!installedOnly&&options.showCoverMarks!==false&&!options.editPieces&&!options.editGroups)for(const face of faces){
       const ds=s.demands.filter(d=>d.faceId===face.id),col=color(face.id);
       // Outward setout marks have constant on-screen length. They do not extend
       // the purchased metal or change the station coordinates / selected cover.
@@ -173,7 +182,7 @@ export function renderSvg(draft: Draft, options: RenderOptions): string {
       }
     }
     for (const f of faces) shapes += `<polygon data-plan-face="${escapeHtml(f.id)}" points="${points(f.polygon)}" fill="none" stroke="#334e5a" stroke-width="1.3" vector-effect="non-scaling-stroke" pointer-events="stroke"/>`;
-    if(options.showSources||options.selectedOffcutId)for(const o of s.offcuts){
+    if(!installedOnly&&(options.showSources||options.selectedOffcutId))for(const o of s.offcuts){
       if(!options.showSources&&o.id!==options.selectedOffcutId)continue;
       const d=demands.get(o.sourceDemandId);if(!d)continue;
       const unused=!s.placements.some(p=>p.offcutId===o.id&&p.kind==='reuse');
@@ -202,7 +211,7 @@ export function renderSvg(draft: Draft, options: RenderOptions): string {
       labelObstacles.push({x:Math.min(start.x,end.x)-6*px,y:Math.min(start.y,end.y)-6*px,width:Math.abs(end.x-start.x)+12*px,height:Math.abs(end.y-start.y)+12*px});
       shapes+=`<line data-water-face="${escapeHtml(f.id)}" x1="${n(start.x)}" y1="${n(start.y)}" x2="${n(end.x)}" y2="${n(end.y)}" stroke="#191B20" stroke-width="2" marker-end="url(#water-arrow)" vector-effect="non-scaling-stroke"/>`;
       if(options.phase==='faces'&&!options.print)shapes+=`<circle data-flow="${escapeHtml(f.id)}" cx="${n(end.x)}" cy="${n(end.y)}" r="${n(6*px)}" fill="#fff" stroke="#191B20" stroke-width="2"><title>Drag to change water direction</title></circle>`;
-      if(options.phase==='solution'){
+      if(options.phase==='solution'&&!installedOnly){
         const lap=s?.lapByFace[f.id]??f.lap,u={x:flow.y*lap,y:-flow.x*lap};
         const lapLength=Math.min(arrowLength*.75,28*px);
         // Separate the lap marker from the water arrow's centroid path.
@@ -283,5 +292,6 @@ export function renderSvg(draft: Draft, options: RenderOptions): string {
   }
   const salvageNote=salvageLines.map((text,i)=>`<text x="16" y="${roof.sceneHeight+88+i*18}" font-family="system-ui" font-size="12" fill="#303641">${escapeHtml(text)}</text>`).join('');
   const salvageExtra=salvageLines.length?salvageLines.length*18+40:0;
-  return `<svg xmlns="http://www.w3.org/2000/svg" class="qc-scene" role="${options.print ? 'img' : 'group'}" aria-label="Roof faces and offcut review" viewBox="${options.viewBox??`${-padding} ${-padding} ${roof.sceneWidth+padding*2} ${roof.sceneHeight+padding*2+salvageExtra}`}" style="background:#fff;touch-action:none;user-select:none;width:100%;height:100%"><defs>${supply?.blocks.map(b=>`<pattern id="${hatch(b.id)}" patternUnits="userSpaceOnUse" width="${n(10*px)}" height="${n(10*px)}"><path d="M0 0L${n(10*px)} ${n(10*px)}M${n(10*px)} 0L0 ${n(10*px)}" stroke="${supply.color(b.id)}" stroke-width="${n(1.0*px)}"/><rect width="${n(10*px)}" height="${n(10*px)}" fill="${supply.color(b.id)}" fill-opacity=".12"/></pattern>`).join('')??''}<marker id="water-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#191B20"/></marker>${defs}</defs>${shapes}${options.print?`<text x="16" y="-12" font-family="system-ui" font-size="11" fill="#303641">Solid: new · crosshatch: reused · grey: fillers · ticks: cover stations</text>`:''}${options.print?`<text x="16" y="${roof.sceneHeight+20}" font-family="system-ui" font-size="12" fill="#B63D0A">DRAFT CUT / REUSE PLAN - VERIFY PROFILE AND SITE LENGTHS - NOT AN ORDER</text>${quantities?`<text x="16" y="${roof.sceneHeight+40}" font-family="system-ui" font-size="12" fill="#303641">${quantities.newSheetCount} new sheets · ${quantities.purchasedLinealM.toFixed(2)} lm · ${quantities.suppliedCoverAreaM2.toFixed(2)} m² cover-based supply · selected scope only · no spares</text>`:''}${hasReviewGaps ? `<text x="16" y="${roof.sceneHeight+60}" font-family="system-ui" font-size="11" fill="#825000">AMBER AREAS: drawing discrepancies remain; no missing area was filled by this plan.</text>` : ''}`:''}${salvageNote}</svg>`;
+  const hatchDefs=supply?.blocks.map(b=>`<pattern id="${hatch(b.id)}" patternUnits="userSpaceOnUse" width="${n(10*px)}" height="${n(10*px)}">${installedOnly?`<rect width="${n(10*px)}" height="${n(10*px)}" fill="#fff"/>`:''}<path d="M0 0L${n(10*px)} ${n(10*px)}M${n(10*px)} 0L0 ${n(10*px)}" stroke="${supply.color(b.id)}" stroke-width="${n(1.0*px)}"/>${installedOnly?'':`<rect width="${n(10*px)}" height="${n(10*px)}" fill="${supply.color(b.id)}" fill-opacity=".12"/>`}</pattern>`).join('')??'';
+  return `<svg xmlns="http://www.w3.org/2000/svg" class="qc-scene" role="${options.print ? 'img' : 'group'}" aria-label="Roof faces and offcut review" viewBox="${options.viewBox??`${-padding} ${-padding} ${roof.sceneWidth+padding*2} ${roof.sceneHeight+padding*2+salvageExtra}`}" style="background:#fff;touch-action:none;user-select:none;width:100%;height:100%"><defs>${hatchDefs}<marker id="water-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#191B20"/></marker>${defs}</defs>${shapes}${options.print?`<text x="16" y="-12" font-family="system-ui" font-size="11" fill="#303641">Solid: new · crosshatch: reused · grey: fillers · ticks: cover stations</text>`:''}${options.print?`<text x="16" y="${roof.sceneHeight+20}" font-family="system-ui" font-size="12" fill="#B63D0A">DRAFT CUT / REUSE PLAN - VERIFY PROFILE AND SITE LENGTHS - NOT AN ORDER</text>${quantities?`<text x="16" y="${roof.sceneHeight+40}" font-family="system-ui" font-size="12" fill="#303641">${quantities.newSheetCount} new sheets · ${quantities.purchasedLinealM.toFixed(2)} lm · ${quantities.suppliedCoverAreaM2.toFixed(2)} m² cover-based supply · selected scope only · no spares</text>`:''}${hasReviewGaps ? `<text x="16" y="${roof.sceneHeight+60}" font-family="system-ui" font-size="11" fill="#825000">AMBER AREAS: drawing discrepancies remain; no missing area was filled by this plan.</text>` : ''}`:''}${salvageNote}</svg>`;
 }

@@ -318,7 +318,7 @@ export function prepareAgentMaterialPreviewWithSvgs(s:State,raw:AgentMaterialSet
  const plan=prepareAgentMaterialPlan(s,raw,now,(id,draft)=>{
   try{
    const px=Math.max(draft.roof.sceneWidth,draft.roof.sceneHeight,1)/960;
-   nativeSvgs[id]=renderSvg(draft,{phase:'solution',showSheets:true,showSources:true,sceneUnitsPerPixel:px});
+   nativeSvgs[id]=renderSvg(draft,{phase:'solution',installedOnly:true,sceneUnitsPerPixel:px});
   }catch{/* Keep the reconciled receipt and its interactive inspector. */}
  });
  return {plan,nativeSvgs:plan.status==='prepared'?nativeSvgs:{}};

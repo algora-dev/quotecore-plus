@@ -6,8 +6,7 @@ import type {State} from '@/app/lib/intelligence/owner-pilot/core';
 import {hasCurrentImageSplit} from '@/app/lib/intelligence/owner-pilot/image-junction-decisions';
 import {MATERIAL_ADAPTER_VERSION,type AgentMaterialSettings,type AgentStockProfile} from '@/app/lib/intelligence/roofing/agent-material-settings';
 import type {MaterialReviewGroup} from '@/app/lib/intelligence/roofing/material-review-types';
-import {MATERIAL_PALETTE,FILLER_COLOR} from '@/app/lib/takeoff/offcuts/ui/materialColors';
-import {MaterialReviewPanel} from './MaterialReviewPanel';
+import {InstalledMaterialLegend,MaterialReviewPanel} from './MaterialReviewPanel';
 import {allowSheetEndForEnd} from '@/app/lib/intelligence/roofing/sheet-eligibility';
 
 const lengthMode=(stock?:AgentStockProfile):'longest'|'exact'=>stock===undefined?'longest':stock.straightRuns?.version===2?stock.straightRuns.mode:stock.straightRuns?'longest':'exact';
@@ -248,19 +247,15 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
     {/* Offcuts Map View (Exact main QuoteCore+ Offcuts engine SVG + interactive inspector) */}
     {(viewMode==='offcuts'||viewMode==='all')&&<>
      {visible!.groups.map(group=>{
-      const svg=(isPreviewOnly?nativeSvgs[group.id]:undefined)??group.svg;
+      const svg=(isPreviewOnly?nativeSvgs[group.id]:undefined)??(group.review?undefined:group.svg);
       if(!svg&&group.review)return null;
       return <section key={group.id} className="qc-owner-card" aria-label={`Offcuts map for ${group.label}`}>
        <div className="qc-owner-head" style={{alignItems:'center'}}>
         <div>
          <h4 style={{margin:0}}>{group.label} · {group.newSheets} new sheets · {group.reusedPositions} reused offcuts</h4>
-         <p style={{margin:'2px 0 0',fontSize:13}}>Rendered directly by QuoteCore+’s native Offcuts engine.</p>
+         <p style={{margin:'2px 0 0',fontSize:13}}>Shows where each new sheet and reused offcut goes on the roof.</p>
         </div>
-        <div className="qc-intel-legend" aria-label="Offcuts colour legend">
-         <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:MATERIAL_PALETTE[0],borderRadius:2,width:12,height:12}}/>Solid = New sheets</span>
-         <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{width:12,height:12,borderRadius:2,border:`1.5px dashed ${MATERIAL_PALETTE[0]}`,background:`repeating-linear-gradient(45deg, transparent, transparent 2px, ${MATERIAL_PALETTE[0]} 2px, ${MATERIAL_PALETTE[0]} 3px), repeating-linear-gradient(-45deg, transparent, transparent 2px, ${MATERIAL_PALETTE[0]} 2px, ${MATERIAL_PALETTE[0]} 3px)`}}/>Cross-hatch = Reused offcuts</span>
-         <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:FILLER_COLOR,borderRadius:2,width:12,height:12,border:'1px dotted #46505E'}}/>Grey = Fillers</span>
-        </div>
+        <InstalledMaterialLegend/>
        </div>
        {svg?<NativeSheetImage svg={svg} label={`Native QuoteCore+ Offcuts map for ${group.label}`}/>:previewBusy?<p role="status" style={{margin:0,fontSize:13}}>Rendering native Offcuts map…</p>:<p>{group.reviewUnavailable??'A detailed layout is unavailable for this group. The reconciled purchase schedule remains in the cut list.'}</p>}
       </section>;

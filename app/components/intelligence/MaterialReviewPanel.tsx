@@ -45,6 +45,14 @@ import {useRoofSvgViewport} from './useRoofSvgViewport';
 import {RoofSvgLabels} from './RoofSvgLabels';
 type View='layout'|'purchase'|'reuse';
 
+export function InstalledMaterialLegend(){
+ return <div className="qc-intel-legend" aria-label="Installed sheet legend">
+  <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:MATERIAL_PALETTE[0],borderRadius:2,width:12,height:12}}/>Solid colour · New sheets</span>
+  <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{width:12,height:12,borderRadius:2,border:`1px solid ${MATERIAL_PALETTE[0]}`,background:`repeating-linear-gradient(45deg, transparent 0 2px, ${MATERIAL_PALETTE[0]} 2px 3px), repeating-linear-gradient(-45deg, transparent 0 2px, ${MATERIAL_PALETTE[0]} 2px 3px)`}}/>Cross-hatch · Installed offcuts</span>
+  <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:FILLER_COLOR,borderRadius:2,width:12,height:12,border:'1px solid #46505E'}}/>Solid grey · New fillers</span>
+ </div>;
+}
+
 export function MaterialReviewPanel({groups,componentId,componentRevision,initialView='layout',hidePurchaseTab=false}:{groups:MaterialReviewGroup[];componentId:string;componentRevision:string;initialView?:View;hidePurchaseTab?:boolean}){
  const [view,setView]=useState<View>(initialView),[groupId,setGroup]=useState(groups[0]?.id??''),[selectedId,setSelected]=useState('');
  const group=groups.find(g=>g.id===groupId)??groups[0],review=group?.review;
@@ -58,11 +66,7 @@ export function MaterialReviewPanel({groups,componentId,componentRevision,initia
  return <section aria-label="Sheet and offcut review" className="qc-owner-card">
   <div className="qc-owner-head" style={{alignItems:'center'}}>
    <div role="tablist" aria-label="Material review views" className="qc-intel-subtabs">{tabs.map(([id,label])=><button key={id} type="button" role="tab" aria-selected={view===id} className={`qc-intel-subtab${view===id?' is-active':''}`} onClick={()=>setTab(id)}>{label}</button>)}</div>
-   <div className="qc-intel-legend" aria-label="Offcuts colour legend">
-    <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:MATERIAL_PALETTE[0],borderRadius:2,width:12,height:12}}/>Solid colour = New sheets</span>
-    <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{width:12,height:12,borderRadius:2,border:`1.5px dashed ${MATERIAL_PALETTE[0]}`,background:`repeating-linear-gradient(45deg, transparent, transparent 2px, ${MATERIAL_PALETTE[0]} 2px, ${MATERIAL_PALETTE[0]} 3px), repeating-linear-gradient(-45deg, transparent, transparent 2px, ${MATERIAL_PALETTE[0]} 2px, ${MATERIAL_PALETTE[0]} 3px)`}}/>Cross-hatch = Reused offcuts (same parent colour)</span>
-    <span className="qc-intel-legend-item"><span className="qc-intel-dot" style={{background:FILLER_COLOR,borderRadius:2,width:12,height:12,border:'1px dotted #46505E'}}/>Grey = Fillers</span>
-   </div>
+   <InstalledMaterialLegend/>
   </div>
   {view!=='purchase'&&<>
    {groups.length>1&&<label>Roof group<select className="qc-owner-input" value={group.id} onChange={e=>{setGroup(e.target.value);setSelected('');}}>{groups.map(g=><option key={g.id} value={g.id}>{g.label}</option>)}</select></label>}
@@ -106,6 +110,8 @@ function MaterialSheetCanvas({review,selectedId,onSelect,showReuse}:{review:Mate
  const viewport=useRoofSvgViewport({x:x-pad,y:y-pad,width:w+2*pad,height:h+2*pad},`${review.sourceRevision}:${JSON.stringify(review.bounds)}`);
  const px=viewport.view.width/Math.max(1,viewport.size.width);
  const hatchStep=Math.max(10*px,1e-3);
+ const facePaths=review.faces.map((face,index)=>({id:face.id,clipId:`${svgPrefix}-face-${index}`,path:polygonsPath([face.polygon])}));
+ const faceClips=new Map(facePaths.map(face=>[face.id,face.clipId]));
  const paths=useMemo(()=>new Map(review.positions.map(position=>[position.id,materialCoveragePaths(position.polygons)])),[review]);
  const supplyColors=useMemo(()=>buildSupplyBlockColors(review),[review]);
  const labels=materialLayoutLabels(review,showReuse).filter(label=>!selection||label.positionIds.some(id=>chainIds.has(id)));
@@ -119,14 +125,15 @@ function MaterialSheetCanvas({review,selectedId,onSelect,showReuse}:{review:Mate
   <div className="qc-owner-actions" aria-label="Sheet viewport controls"><QcButton aria-label="Zoom in on sheet layout" onClick={()=>viewport.zoom(1.3)}>Zoom in</QcButton><QcButton aria-label="Zoom out of sheet layout" onClick={()=>viewport.zoom(1/1.3)}>Zoom out</QcButton><QcButton onClick={viewport.reset}>Fit sheets</QcButton>{selectedId&&<QcButton size="sm" variant="ghost" onClick={()=>onSelect('')}>Show all sheets</QcButton>}<label className="qc-owner-check"><input type="checkbox" checked={lengths} onChange={e=>setLengths(e.target.checked)}/> Sheet lengths</label></div>
   <svg ref={viewport.ref} {...viewport.handlers} role="group" tabIndex={0} aria-label="Interactive native sheet layout" viewBox={viewport.viewBox} data-hidden-labels={lengths?layout.hidden.length:0} style={{width:'100%',height:'min(65vh,560px)',minHeight:280,background:'#ffffff',border:'1px solid #d6d3d1',borderRadius:8,touchAction:'none',cursor:'grab'}}>
     <defs>
+     {facePaths.map(face=><clipPath key={face.id} id={face.clipId}><path d={face.path}/></clipPath>)}
      {[...supplyColors.colorByKey.values()].map(({color,index})=>(
       <pattern key={index} id={`${svgPrefix}-hatch-${index}`} patternUnits="userSpaceOnUse" width={hatchStep} height={hatchStep}>
-       <rect width={hatchStep} height={hatchStep} fill={color} fillOpacity=".16"/>
+       <rect width={hatchStep} height={hatchStep} fill="#fff"/>
        <path d={`M0 0L${hatchStep} ${hatchStep}M${hatchStep} 0L0 ${hatchStep}`} stroke={color} strokeWidth={hatchStep*0.14}/>
       </pattern>
      ))}
     </defs>
-    {review.faces.map(face=><path key={face.id} d={polygonsPath([face.polygon])} fill="#f3f5f7" fillOpacity=".45" stroke="#253443" strokeWidth={1.6} vectorEffect="non-scaling-stroke"/>)}
+    {facePaths.map(face=><path key={face.id} d={face.path} fill="#f3f5f7" pointerEvents="none"/>)}
     {review.positions.map(p=>{
      const receiver=p.id===selection?.receiver.id,donor=p.id===selection?.donor?.id,root=p.id===selection?.root.id;
      const inSelectedFamily=selectedRootId!==null&&p.rootId===selectedRootId;
@@ -136,18 +143,20 @@ function MaterialSheetCanvas({review,selectedId,onSelect,showReuse}:{review:Mate
      const {color:blockColor,index:colorIdx}=supplyColors.lookup(p);
      const fill=isReuse?`url(#${svgPrefix}-hatch-${colorIdx})`:isFiller?FILLER_COLOR:blockColor;
      const dim=selectedId!==''&&!chain;
-     const fillOpacity=dim?.12:isReuse?.95:isFiller?.65:(chain?.48:.30);
+     const fillOpacity=isReuse?1:isFiller?.78:(chain?.50:.40);
      const strokeColor=receiver||root?'#191B20':isFiller?'#46505E':blockColor;
      const strokeWidth=receiver||root?2.6:chain?2.0:isReuse?1.4:.9;
      const path=paths.get(p.id)!;
-     return <g key={p.id} data-position-id={p.id} data-highlight={role} data-purchased-root={root} data-immediate-donor={donor} opacity={dim?.24:1}>
+     const clip=faceClips.get(p.faceId);
+     return <g key={p.id} clipPath={clip?`url(#${clip})`:undefined} data-position-id={p.id} data-highlight={role} data-purchased-root={root} data-immediate-donor={donor} opacity={dim?.24:1}>
       <path data-sheet-coverage="true" d={path.fill} fill={fill} fillOpacity={fillOpacity} stroke="none" role="button" tabIndex={0} aria-pressed={receiver} aria-label={`Sheet ${p.label}, ${p.faceId}, ${fmt(p.coverLengthMm/1000)} metres${isReuse?', reused offcut':''}`} onClick={()=>onSelect(p.id===selectedId?'':p.id)} onKeyDown={e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();onSelect(p.id===selectedId?'':p.id);}}}><title>{`${p.label} · ${p.faceId} · ${fmt(p.coverLengthMm/1000)} m · ${isReuse?'Reused offcut (same colour as parent)':isFiller?'Filler sheet':'Purchased parent sheet'}`}</title></path>
-      <path data-sheet-outline="true" d={path.outline} fill="none" stroke={strokeColor} strokeWidth={strokeWidth} strokeDasharray={isReuse?'6 4':isFiller?'2 4':undefined} vectorEffect="non-scaling-stroke" pointerEvents="none"/>
+      <path data-sheet-outline="true" d={path.outline} fill="none" stroke={strokeColor} strokeWidth={strokeWidth} vectorEffect="non-scaling-stroke" pointerEvents="none"/>
      </g>;
     })}
+    {facePaths.map(face=><path key={face.id} d={face.path} fill="none" stroke="#253443" strokeWidth={1.6} vectorEffect="non-scaling-stroke" pointerEvents="none"/>)}
     {lengths&&<RoofSvgLabels labels={layout.placed} view={viewport.view} width={viewport.size.width} height={viewport.size.height} describe={describe} select={id=>{const label=labelById.get(id);if(label)onSelect(label.positionIds.includes(selectedId)?'':label.positionIds[0]);}}/>}
   </svg>
-  <p>Solid colour = new parent sheets · matching cross-hatch = where that sheet’s offcuts go · grey = fillers. Click any sheet or offcut to isolate its parent→offcut family.</p>
+  <p>Select a sheet or offcut to see where it was cut and where it goes.</p>
  </>;
 }
 

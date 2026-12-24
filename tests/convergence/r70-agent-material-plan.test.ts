@@ -76,6 +76,11 @@ test('one sheet calculation supplies the native map and cut receipt, and cached 
  assert.equal(preview.plan.status,'prepared',preview.plan.reason);
  assert.deepEqual(Object.keys(preview.nativeSvgs),preview.plan.groups.map(g=>g.id));
  assert.ok(preview.plan.groups.every(g=>g.review&&preview.nativeSvgs[g.id]?.includes('<svg')));
+ for(const svg of Object.values(preview.nativeSvgs)){
+  assert.match(svg,/<clipPath id="installed-face-0">/);
+  assert.match(svg,/data-installed-face="[^"]+" data-material-role="(?:new-cut|filler)" clip-path="url\(#installed-face-/);
+  assert.doesNotMatch(svg,/ - source offcut|data-cover-mark=|data-action="flip-lap"/);
+ }
  const retained=prepareAgentMaterialPreviewWithSvgs({...s,agentMaterialSettings:rule,agentMaterialPlan:preview.plan},rule);
  assert.equal(retained.plan,preview.plan);
  assert.deepEqual(retained.nativeSvgs,{},'A retained receipt uses its own captured layout.');
