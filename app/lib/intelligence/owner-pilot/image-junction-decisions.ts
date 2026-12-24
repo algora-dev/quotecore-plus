@@ -1,4 +1,5 @@
-import {parseGeometry,points,type Geometry,type Plan,type Point,type Scan,type Source} from './core';
+import {parseGeometry,points,type Geometry,type Plan,type Point,type Scan,type Source,type State} from './core';
+import {currentPageScan} from './page-image-binding';
 import {signedArea,validateRing} from '../../takeoff/offcuts/core/math';
 
 type Binding={sourceHash:string;imageHash:string;page:number;scanId:string};
@@ -11,6 +12,10 @@ export const imageFaceLabel=(id:string)=>id.replace('scan-face-','F');
 export const imageBinding=(source:Source,plan:Plan,scan:Scan):Binding=>({sourceHash:source.hash,imageHash:plan.hash,page:plan.page,scanId:scan.requestId});
 export function scopedJunctionDecisions(binding:Binding,decisions:ImageJunctionDecision[]=[]){
  return decisions.filter(d=>d.sourceHash===binding.sourceHash&&d.imageHash===binding.imageHash&&d.page===binding.page&&d.scanId===binding.scanId);
+}
+export function hasCurrentImageSplit(s:State){
+ const scan=currentPageScan(s);
+ return !!(s.source&&s.plan&&scan&&scopedJunctionDecisions(imageBinding(s.source,s.plan,scan),s.imageJunctionDecisions).some(d=>d.kind==='split-ridge'));
 }
 export const sameJunction=(a:{faceId:string;edgeIds:readonly string[]},b:{faceId:string;edgeIds:readonly string[]})=>
  a.faceId===b.faceId&&a.edgeIds.length===2&&b.edgeIds.length===2&&a.edgeIds.every(id=>b.edgeIds.includes(id));

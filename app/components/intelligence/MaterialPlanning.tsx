@@ -3,6 +3,7 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import {currentSourceHash} from '@/app/lib/intelligence/owner-pilot/job-sources';
 import {QcButton} from '../ui/v2/QcButton';
 import type {State} from '@/app/lib/intelligence/owner-pilot/core';
+import {hasCurrentImageSplit} from '@/app/lib/intelligence/owner-pilot/image-junction-decisions';
 import {MATERIAL_ADAPTER_VERSION,type AgentMaterialSettings,type AgentStockProfile} from '@/app/lib/intelligence/roofing/agent-material-settings';
 import type {MaterialReviewGroup} from '@/app/lib/intelligence/roofing/material-review-types';
 import {MATERIAL_PALETTE,FILLER_COLOR} from '@/app/lib/takeoff/offcuts/ui/materialColors';
@@ -45,7 +46,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
  const matching=current&&!staleBusinessRules&&plan?.sourceHash===currentSourceHash(state)&&plan?.sourceHash===saved?.sourceHash&&plan?.componentId===component?.componentId&&plan?.componentRevision===component?.componentRevision?plan:undefined;
  const fromImage=state.estimatingAgent?.extraction==='image'||state.source?.kind==='image';
  const currentMethod=matching?.adapterVersion===MATERIAL_ADAPTER_VERSION&&
-  (!fromImage||matching.geometryBasis==='measured-image-faces')&&(!matching.geometryBasis||matching.faceShapeVersion===2)&&
+  (!fromImage||matching.geometryBasis==='measured-image-faces')&&(!matching.geometryBasis||matching.faceShapeVersion===(hasCurrentImageSplit(state)?3:2))&&
   !(matching.status==='held'&&!matching.geometryBasis&&state.pdfEvidence?.document.roofProposal);
  const legacy=!currentMethod?matching:undefined,savedVisible=currentMethod?matching:undefined;
  const previewCover=knownWidth;
@@ -71,12 +72,17 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
  const isPreviewOnly=!savedVisible&&!!visible;
  const purchase=visible?.status==='prepared'?visible.purchase:undefined;
  const partial=visible?.unplannedFaces?.length?visible.unplannedFaces:undefined;
+ const pendingPitches=visible?.pendingPitchFaces;
+ const requiresReview=!!(partial||pendingPitches?.length);
  const extraCover=purchase?purchase.suppliedCoverAreaM2-purchase.netRoofAreaM2:0;
  const excessPercent=purchase&&extraCover>=2?100*extraCover/purchase.netRoofAreaM2:0;
  const usageNotice=purchase&&excessPercent>=15?<p className="qc-owner-warning">Review material allowance. The cut list uses <strong>{Math.round(excessPercent)}% extra cover</strong> ({fmt(purchase.suppliedCoverAreaM2)} m² of sheet cover for {fmt(purchase.netRoofAreaM2)} m² of measured sloped roof). Check the layout before pricing.</p>:null;
  const previewProblem=previewError||(visible?.status==='held'?visible.reason:undefined);
  const allowances=visible?.newStockAllowances;
- const unavailable=partial?<p className="qc-owner-warning">Cut lengths are ready for the checked faces. Review the roof shape, pitch or fall for {partial.join(', ')} to complete the order. Quote pricing can continue from measured quantities.</p>:previewProblem?<p className="qc-owner-warning">{previewProblem}</p>:null;
+ const unavailable=<>
+  {pendingPitches?.length ? <p className="qc-owner-warning">Sheet lengths and offcuts include the new ridge. Confirm the pitches for {pendingPitches.join(', ')} before applying the cut list to pricing.</p> : null}
+  {partial?<p className="qc-owner-warning">Cut lengths are ready for the checked faces. Review the roof shape, pitch or fall for {partial.join(', ')} to complete the order. Quote pricing can continue from measured quantities.</p>:previewProblem?<p className="qc-owner-warning">{previewProblem}</p>:null}
+ </>;
  const reviewGroups:MaterialReviewGroup[]=useMemo(()=>visible?.groups.flatMap(group=>group.review?[{id:group.id,label:group.label,review:group.review}]:[])??[],[visible]);
 
  // Build the authoritative Cut List directly from purchase.purchaseRows so large
@@ -116,7 +122,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
  const stock=():AgentStockProfile=>({profile:{id:`component:${component!.componentId}`,...Object.fromEntries(Object.entries(values).map(([key,value])=>[key,Number(value)])) as Omit<AgentMaterialSettings['profile'],'id'|'allowEndForEnd'|'rulesConfirmed'>,allowEndForEnd:reuse,rulesConfirmed:true},stockMode,straightRuns:{version:2 as const,mode:straightMode}});
 
  const applySettings=async()=>{
-  if(!component||busy||!current||!valid||partial||Number(values.coverMm)!==knownWidth)return;
+  if(!component||busy||!current||!valid||requiresReview||Number(values.coverMm)!==knownWidth)return;
   const profile=stock();
   const savedPlan=await save({version:1,sourceHash:currentSourceHash(state)!,componentId:component.componentId,componentRevision:component.componentRevision,...profile,confirmed:true});
   if(savedPlan!==false&&rememberForProduct&&onSaveProfile){
@@ -150,7 +156,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    </details>
    {onSaveProfile&&<label className="qc-owner-check"><input type="checkbox" checked={rememberForProduct} disabled={busy||savingProfile} onChange={e=>setRememberForProduct(e.target.checked)}/>Remember these rules for future jobs using this product</label>}
    <div className="qc-owner-actions">
-    <QcButton variant="primary" disabled={busy||savingProfile||!current||!valid||!!partial||Number(values.coverMm)!==knownWidth} onClick={()=>void applySettings()}>{purchase&&!isPreviewOnly?'Recalculate cut list & offcuts':'Apply these sheet lengths to pricing'}</QcButton>
+    <QcButton variant="primary" disabled={busy||savingProfile||!current||!valid||requiresReview||Number(values.coverMm)!==knownWidth} onClick={()=>void applySettings()}>{purchase&&!isPreviewOnly?'Recalculate cut list & offcuts':'Apply these sheet lengths to pricing'}</QcButton>
     {saved&&<QcButton variant="ghost" disabled={busy} onClick={()=>void clear()}>Use measured area instead</QcButton>}
    </div>
    {profileStatus&&<p role="status">{profileStatus}</p>}
@@ -161,7 +167,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
   <h3>Sheet quantities</h3>
   {previewBusy&&!purchase&&<p role="status">Calculating sheet lengths…</p>}
   {unavailable}
-  {purchase&&<><p><strong>{purchase.newSheets} new sheets · {fmt(purchase.purchasedLinealM)} lm</strong> · {totalReusedPositions?totalReusedPositions+' positions covered by offcuts':'New stock for every position'}{isPreviewOnly&&!partial?' · preview, ready to review':''}</p>{usageNotice}</>}
+  {purchase&&<><p><strong>{purchase.newSheets} new sheets · {fmt(purchase.purchasedLinealM)} lm</strong> · {totalReusedPositions?totalReusedPositions+' positions covered by offcuts':'New stock for every position'}{isPreviewOnly&&!requiresReview?' · preview, ready to review':''}</p>{usageNotice}</>}
   {onOpenCutList&&<QcButton size="sm" onClick={onOpenCutList}>Review cut list</QcButton>}
  </section>;
 
@@ -180,13 +186,13 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    </div>
 
    {previewBusy&&!purchase&&<p role="status" style={{margin:0,fontSize:13}}>Running native Offcuts generator &amp; deriving sheet cut list…</p>}
-   {isPreviewOnly&&purchase&&!partial&&<div className="qc-intel-spec-banner">
+   {isPreviewOnly&&purchase&&!requiresReview&&<div className="qc-intel-spec-banner">
     <div>
      <strong style={{fontSize:13}}>Sheet layout &amp; cut list ({purchase.effectiveCoverMm} mm effective cover)</strong>
      <p style={{margin:'2px 0 0',fontSize:12,color:'var(--qc-text-secondary)'}}>{component?`Roof coverage (${fmt(purchase.netRoofAreaM2)} m²) → Offcuts engine (${purchase.newSheets} new parent sheets + ${totalReusedPositions} reused offcuts).`:'Choose a covering component to price these sheets.'}</p>
     </div>
     <div className="qc-owner-actions">
-     {component?<QcButton size="sm" variant="primary" disabled={busy||savingProfile||!current||!valid||!!partial} onClick={()=>void applySettings()}>Apply to quote pricing</QcButton>:onSelectCovering&&<QcButton size="sm" variant="primary" disabled={busy} onClick={onSelectCovering}>+ Choose covering component</QcButton>}
+     {component?<QcButton size="sm" variant="primary" disabled={busy||savingProfile||!current||!valid||requiresReview} onClick={()=>void applySettings()}>Apply to quote pricing</QcButton>:onSelectCovering&&<QcButton size="sm" variant="primary" disabled={busy} onClick={onSelectCovering}>+ Choose covering component</QcButton>}
     </div>
    </div>}
 
@@ -218,7 +224,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
     {/* Cut List View (Derived directly from Offcuts engine purchase.purchaseRows) */}
     {(viewMode==='cutlist'||viewMode==='all')&&<section className="qc-owner-card" aria-label="Authoritative sheet cut list">
      <div className="qc-owner-head" style={{alignItems:'center'}}>
-      <div><h4 style={{margin:0}}>{partial?'Cut list for checked faces':'Order cut list'} ({purchase.newSheets} purchased sheets across {authoritativeCutList.length} lengths)</h4><p style={{margin:'2px 0 0'}}>Derived directly from the Offcuts layout — new parent sheets only ({totalReusedPositions} offcut positions reused without double-billing).</p></div>
+      <div><h4 style={{margin:0}}>{partial?'Cut list for checked faces':requiresReview?'Provisional cut list':'Order cut list'} ({purchase.newSheets} purchased sheets across {authoritativeCutList.length} lengths)</h4><p style={{margin:'2px 0 0'}}>Derived directly from the Offcuts layout — new parent sheets only ({totalReusedPositions} offcut positions reused without double-billing).</p></div>
      </div>
      <div className="qc-owner-table">
       <table>

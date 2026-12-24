@@ -157,6 +157,22 @@ test('Test 333 rev 22 prices the same excluded or split roof that the verified s
  near(originalPlan.simplerLayout?.purchasedLinealM,110.575,.001);
  assert.deepEqual(originalPlan.simplerLayout?.routes.map(({from,to})=>[from,to]).sort(),
   [['F4','F1'],['F4','F2'],['F5','F6'],['F6','F5']]);
+ const pending=prepareAgentMaterialPlan(split,settings,Date.now,(_group,draft)=>{
+  assert.deepEqual(validateDraft(draft).filter(issue=>issue.severity==='error'),[]);
+  assert.ok(draft.solution&&rootSheetLedger(draft.solution).valid);
+  const children=draft.faces.filter(face=>chord.childIds.includes(face.id));
+  assert.equal(children.length,2);
+  near(children[0].flow!.x*children[1].flow!.x+children[0].flow!.y*children[1].flow!.y,-1);
+  const donorIds=new Set(draft.solution.offcuts.filter(o=>chord.childIds.includes(o.sourceFaceId)).map(o=>o.id));
+  assert.ok(draft.solution.placements.some(p=>p.kind==='reuse'&&p.offcutId&&donorIds.has(p.offcutId)));
+ });
+ assert.equal(pending.status,'prepared',pending.reason);
+ assert.deepEqual(pending.pendingPitchFaces,['F3a','F3b']);
+ assert.deepEqual(pending.unplannedFaces??[],[]);
+ assert.deepEqual(pending.newStockAllowances??[],[]);
+ assert.notEqual(pending.inputFingerprint,originalPlan.inputFingerprint);
+ assert.ok(pending.purchase!.purchasedLinealM>originalPlan.purchase!.purchasedLinealM);
+ assert.equal(currentMaterialPurchase({...split,agentMaterialSettings:settings,agentMaterialPlan:pending},component,componentRevision),null);
  for(const [candidate,expectedArea,faceCount] of [[excluded,71.18,5],[corrected,83.38,7]] as const){
   const roof=agentCandidateRoof(candidate)!;
   const view=buildRoofReview(candidate)!;
@@ -170,6 +186,7 @@ test('Test 333 rev 22 prices the same excluded or split roof that the verified s
   });
   assert.equal(plan.status,'prepared',plan.reason);
   assert.deepEqual(plan.unplannedFaces??[],[]);
+  assert.deepEqual(plan.pendingPitchFaces??[],[]);
   assert.equal(plan.groups.flatMap(group=>group.faceIds).length,faceCount);
   const priced={...candidate,agentMaterialSettings:settings,agentMaterialPlan:plan};
   const purchase=currentMaterialPurchase(priced,component,componentRevision);

@@ -3,6 +3,7 @@
  * quantity authorities. This receipt never approves an order or a quote. */
 import type {State} from '../owner-pilot/core';
 import {currentSourceHash} from '../owner-pilot/job-sources';
+import {hasCurrentImageSplit} from '../owner-pilot/image-junction-decisions';
 import {agentGeometryFingerprint} from './agent-review';
 import {agentCandidateRoof} from './agent-candidate';
 import {buildRoofReview,type RoofReviewView,type RoofReviewGroup} from '../structured-geometry/roof-review-view';
@@ -28,7 +29,7 @@ export {MATERIAL_ADAPTER_VERSION,parseAgentMaterialSettings,type AgentMaterialSe
 export type MaterialPurchase={receiptFingerprint:string;sourceHash:string;purchasedLinealM:number;suppliedCoverAreaM2:number;suppliedProfileAreaM2:number;netRoofAreaM2:number;newSheets:number;effectiveCoverMm:number;purchaseRows:(PurchaseRow&{groupId:string})[];warnings:string[]};
 type MaterialGroup={id:string;label:string;faceIds:string[];/** Legacy saved receipts retain an image fallback. New receipts keep one compact interactive projection. */svg?:string;review?:MaterialReview;reviewUnavailable?:string;newSheets:number;reusedPositions:number;nativeQuantityFingerprint:string;nativeEngineVersion:string};
 export type MaterialLayoutComparison={purchasedLinealM:number;newSheets:number;reused:number;distinctLengths:number;oneOffLengths:number;routes:{from:string;to:string;count:number}[]};
-export type AgentMaterialPlan={version:1;adapterVersion:typeof MATERIAL_ADAPTER_VERSION|'qc.agent-material.v1'|'qc.agent-material.v2'|'qc.agent-material.v3'|'qc.agent-material.v4'|'qc.agent-material.v5';sourceHash:string;inputFingerprint:string;componentId:string;componentRevision:string;settingsFingerprint:string;status:'prepared'|'held';reason?:string;durationMs:number;provisional:boolean;geometryBasis?:'measured-image-faces'|'measured-pdf-faces';unplannedFaces?:string[];newStockAllowances?:{faceId:string;label:string;areaM2:number|null}[];faceShapeVersion?:2;unclassifiedCuts?:string[];simplerLayout?:MaterialLayoutComparison;purchase?:MaterialPurchase;groups:MaterialGroup[];commercialAuthorized:false;orderReady:false};
+export type AgentMaterialPlan={version:1;adapterVersion:typeof MATERIAL_ADAPTER_VERSION|'qc.agent-material.v1'|'qc.agent-material.v2'|'qc.agent-material.v3'|'qc.agent-material.v4'|'qc.agent-material.v5';sourceHash:string;inputFingerprint:string;componentId:string;componentRevision:string;settingsFingerprint:string;status:'prepared'|'held';reason?:string;durationMs:number;provisional:boolean;geometryBasis?:'measured-image-faces'|'measured-pdf-faces';unplannedFaces?:string[];pendingPitchFaces?:string[];newStockAllowances?:{faceId:string;label:string;areaM2:number|null}[];faceShapeVersion?:2|3;unclassifiedCuts?:string[];simplerLayout?:MaterialLayoutComparison;purchase?:MaterialPurchase;groups:MaterialGroup[];commercialAuthorized:false;orderReady:false};
 const clean=(value:unknown)=>JSON.parse(JSON.stringify(value));
 const agrees=(a:number,b:number)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=Math.max(1e-6,Math.max(Math.abs(a),Math.abs(b))*1e-9);
 
@@ -40,7 +41,7 @@ export function materialInputFingerprint(s:State,settings:AgentMaterialSettings)
  const proposalHasHeldEdges=!!s.pdfEvidence?.document.roofProposal&&agentCandidateRoof(s)?.edges.some(edge=>edge.physical===null);
  const faceShapeMethod=image||proposalHasHeldEdges;
  return digest(clean({adapter:MATERIAL_ADAPTER_VERSION,geometry:agentGeometryFingerprint(s),settings,
-  ...(faceShapeMethod?{sheetMethod:'classified-face-shapes-v2'}:{})}));
+  ...(faceShapeMethod?{sheetMethod:hasCurrentImageSplit(s)?'classified-face-shapes-v3':'classified-face-shapes-v2'}:{})}));
 }
 
 /** Invalid geometry can still produce a local held task. The compact sentinel
@@ -117,7 +118,7 @@ function faceShapeRequest(view:RoofReviewView,settings:AgentMaterialSettings,sou
  const directions=new Map(view.sheetFaces.map(face=>[face.id,face]));
  const heldFaces=new Set(view.junctions?.filter(j=>j.holdReuse).map(j=>j.faceId));
  const inScope=view.faces.filter(face=>!face.excluded);
- const available=inScope.filter(face=>!face.pendingPitch&&!heldFaces.has(face.id)&&directions.has(face.id)&&face.gross!==null&&face.gross>0&&face.pitch!==null&&face.pitch>0&&face.pitch<=75);
+ const available=inScope.filter(face=>!heldFaces.has(face.id)&&directions.has(face.id)&&face.gross!==null&&face.gross>0&&face.pitch!==null&&face.pitch>0&&face.pitch<=75);
  const names=new Map(available.map(face=>[face.id,face.label]));
  const unplannedFaces=inScope.filter(face=>!names.has(face.id)).map(face=>face.label);
  ensure(available.length>0,'Check roof face pitches and fall directions to calculate sheet lengths.');
@@ -149,7 +150,7 @@ function faceShapeRequest(view:RoofReviewView,settings:AgentMaterialSettings,sou
   const alignment=Math.abs(dx*face.flow!.x+dy*face.flow!.y)/Math.hypot(dx,dy);
   return alignment>angleThreshold&&alignment<Math.cos(1.5*Math.PI/180);
  }).map(edge=>edge.id)))];
- return {request,unplannedFaces,unclassifiedCuts};
+ return {request,unplannedFaces,unclassifiedCuts,pendingPitchFaces:available.filter(face=>face.pendingPitch).map(face=>face.label)};
 }
 
 function solveCoveredLayout(request:SolveRequest&{surface:number},preferLowerStock:boolean):{
@@ -258,7 +259,7 @@ export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:(
   const useFaceShapes=view.method==='image-scan'||!!view.sheetFaces&&view.edges.some(edge=>edge.physical===null);
   if(useFaceShapes){
    base.geometryBasis=view.method==='image-scan'?'measured-image-faces':'measured-pdf-faces';
-   base.faceShapeVersion=2;
+   base.faceShapeVersion=hasCurrentImageSplit(s)?3:2;
    const heldFaces=new Set(view.junctions?.filter(j=>j.holdReuse).map(j=>j.faceId));
    const allowances=view.faces.filter(face=>!face.excluded&&(heldFaces.has(face.id)||face.pendingPitch));
    if(allowances.length)base.newStockAllowances=allowances.map(face=>({faceId:face.id,label:face.label,areaM2:face.gross}));
@@ -288,9 +289,14 @@ export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:(
   }
   const expected=roof.quantities.find(q=>q.basis==='modelled-net-surface'&&q.value!==null)??roof.quantities.find(q=>q.basis==='gross-surface'&&q.value!==null);
   if(!shaped?.unplannedFaces.length)ensure(expected?.value!==null&&expected?.value!==undefined&&agrees(netRoofAreaM2,expected.value),'The sheet plan covers a different measured roof scope. Review the source selection.');
+  const plannedFaceIds=new Set(resultGroups.flatMap(group=>group.faceIds));
+  const remainingAllowances=base.newStockAllowances?.filter(face=>!plannedFaceIds.has(face.faceId));
+  if(remainingAllowances?.length)base.newStockAllowances=remainingAllowances;
+  else delete base.newStockAllowances;
   const purchase:MaterialPurchase={receiptFingerprint:'',sourceHash:settings.sourceHash,purchasedLinealM,suppliedCoverAreaM2,suppliedProfileAreaM2,netRoofAreaM2,newSheets,effectiveCoverMm:settings.profile.coverMm,purchaseRows:rows,warnings:[...new Set(warnings)]};
   const plan:AgentMaterialPlan={...base,status:'prepared',durationMs:Math.max(0,now()-started),purchase,groups:resultGroups,
    ...(shaped?.unplannedFaces.length?{unplannedFaces:shaped.unplannedFaces}:{}),
+   ...(shaped?.pendingPitchFaces.length?{pendingPitchFaces:shaped.pendingPitchFaces}:{}),
    ...(shaped?.unclassifiedCuts.length?{unclassifiedCuts:shaped.unclassifiedCuts}:{})};
   // Multiple independent roof groups share one storage budget. Retain complete
   // purchase authority and an explicit per-group preview notice when necessary.
@@ -318,7 +324,7 @@ export function prepareAgentMaterialPreviewWithSvgs(s:State,raw:AgentMaterialSet
  return {plan,nativeSvgs:plan.status==='prepared'?nativeSvgs:{}};
 }
 
-function receiptFingerprint(plan:AgentMaterialPlan){return digest(clean({adapter:plan.adapterVersion,sourceHash:plan.sourceHash,inputFingerprint:plan.inputFingerprint,componentId:plan.componentId,componentRevision:plan.componentRevision,settingsFingerprint:plan.settingsFingerprint,provisional:plan.provisional,geometryBasis:plan.geometryBasis,unplannedFaces:plan.unplannedFaces,newStockAllowances:plan.newStockAllowances,simplerLayout:plan.simplerLayout,faceShapeVersion:plan.faceShapeVersion,unclassifiedCuts:plan.unclassifiedCuts,groups:plan.groups,purchase:plan.purchase?{...plan.purchase,receiptFingerprint:undefined}:null}));}
+function receiptFingerprint(plan:AgentMaterialPlan){return digest(clean({adapter:plan.adapterVersion,sourceHash:plan.sourceHash,inputFingerprint:plan.inputFingerprint,componentId:plan.componentId,componentRevision:plan.componentRevision,settingsFingerprint:plan.settingsFingerprint,provisional:plan.provisional,geometryBasis:plan.geometryBasis,unplannedFaces:plan.unplannedFaces,pendingPitchFaces:plan.pendingPitchFaces,newStockAllowances:plan.newStockAllowances,simplerLayout:plan.simplerLayout,faceShapeVersion:plan.faceShapeVersion,unclassifiedCuts:plan.unclassifiedCuts,groups:plan.groups,purchase:plan.purchase?{...plan.purchase,receiptFingerprint:undefined}:null}));}
 function materialReceiptValid(plan:AgentMaterialPlan){
  try{
   const p=plan.purchase;if(plan.version!==1||plan.status!=='prepared'||plan.commercialAuthorized!==false||plan.orderReady!==false||!p||p.receiptFingerprint!==receiptFingerprint(plan)||p.sourceHash!==plan.sourceHash||!p.purchaseRows.length||p.newSheets!==p.purchaseRows.length||!Number.isSafeInteger(p.newSheets))return false;
@@ -332,7 +338,7 @@ function materialReceiptValid(plan:AgentMaterialPlan){
 export function currentMaterialPurchase(s:State,componentId:string,componentRevision:string):MaterialPurchase|null{
  try{
   const plan=s.agentMaterialPlan,settings=s.agentMaterialSettings&&parseAgentMaterialSettings(s.agentMaterialSettings);
-  if(!plan||!settings||plan.unplannedFaces?.length||plan.adapterVersion!==MATERIAL_ADAPTER_VERSION||settings.componentId!==componentId||settings.componentRevision!==componentRevision||plan.componentId!==componentId||plan.componentRevision!==componentRevision||plan.settingsFingerprint!==digest(settings)||plan.inputFingerprint!==materialInputFingerprint(s,settings)||!materialReceiptValid(plan))return null;
+  if(!plan||!settings||plan.unplannedFaces?.length||plan.pendingPitchFaces?.length||plan.adapterVersion!==MATERIAL_ADAPTER_VERSION||settings.componentId!==componentId||settings.componentRevision!==componentRevision||plan.componentId!==componentId||plan.componentRevision!==componentRevision||plan.settingsFingerprint!==digest(settings)||plan.inputFingerprint!==materialInputFingerprint(s,settings)||!materialReceiptValid(plan))return null;
   return plan.purchase!;
  }catch{return null;}
 }

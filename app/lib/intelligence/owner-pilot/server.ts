@@ -1066,7 +1066,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   if(action==='agent-image-pitches'){
    if(prior.extraction!=='image'&&sourceKind!=='image')throw Error('Choose the current image candidate before editing its pitches');
    const imagePitchCorrection=prepareImagePitchCorrection(s,body.correction,a.user,new Date().toISOString());
-   const next={...invalidateAgentReview(s),imagePitchCorrection,reviewedAt:null};
+   const next={...invalidateAgentReview(s),imagePitchCorrection,agentMaterialPlan:undefined,reviewedAt:null};
    return {job:await persist(row,next,{...prior,extraction:'image',page:s.plan!.page,stage:s.calibration?'cost':'review',prepared:undefined,componentOptions:undefined,conversation:undefined,
     ...(s.calibration&&s.imageJunctionDecisions?.length?{reviewRefresh:{kind:'scope-choice',geometryFingerprint:agentGeometryFingerprint(next)},
      componentSelectionMemoryRevision:prior.componentSelectionMemoryRevision??(!prior.prepared?.reconfirmComponentRequirements?.length?prior.prepared?.businessMemoryRevision:undefined)??undefined}:{}),
@@ -1188,7 +1188,8 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    }
    const next={...invalidateAgentReview(s),agentMaterialSettings:settings,agentMaterialPlan:undefined,agentMaterialPreferenceOrigin:undefined,agentMaterialPreferenceDismissal:undefined};
    const agentMaterialPlan=prepareAgentMaterialPlan(next,settings);
-   if(agentMaterialPlan.unplannedFaces?.length)throw Error('Finish checking '+agentMaterialPlan.unplannedFaces.join(', ')+' before applying sheet quantities to quote pricing.');
+   const uncheckedFaces=[...(agentMaterialPlan.unplannedFaces??[]),...(agentMaterialPlan.pendingPitchFaces??[])];
+   if(uncheckedFaces.length)throw Error('Finish checking '+uncheckedFaces.join(', ')+' before applying sheet quantities to quote pricing.');
    const nextState=stateForAgent(row,{...next,agentMaterialPlan},{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,message:agentMaterialPlan.status==='prepared'?'Native sheet plan retained. Pricing purchased material while retaining measured installation quantities.':'Measured roof retained. Sheet planning needs review: '+agentMaterialPlan.reason});
    const purchase=currentMaterialPurchase(nextState,sheet.componentId,sheet.componentRevision);
    if(purchase){
