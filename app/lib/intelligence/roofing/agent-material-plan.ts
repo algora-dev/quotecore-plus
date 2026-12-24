@@ -16,12 +16,13 @@ import {optimise,optimiseLegacy,validateSolution,type SearchHooks} from '../../t
 import {validateDraft} from '../../takeoff/offcuts/core/editing';
 import {quantitySummary,quoteQuantityProposal,type PurchaseRow} from '../../takeoff/offcuts/core/quantities';
 import {buildMaterialBanks} from '../../takeoff/offcuts/core/materialBanks';
+import {ridgeDonorCandidates} from '../../takeoff/offcuts/core/ridgeDonorCandidates';
 import {eaveLaneCandidates,eaveRecutChains} from '../../takeoff/offcuts/core/eaveLaneCandidates';
 import {refineUnconsumedStock} from '../../takeoff/offcuts/core/stockLength';
 import {rootSheetLedger} from '../../takeoff/offcuts/core/purchaseLedger';
 import {DEFAULT_SETTINGS,type RoofInput,type RoofFace,type RoofEdge,type Draft,type SolveRequest} from '../../takeoff/offcuts/core/types';
 import {renderSvg} from '../../takeoff/offcuts/ui/svg';
-import {MATERIAL_ADAPTER_VERSION,parseAgentMaterialSettings,type AgentMaterialSettings} from './agent-material-settings';
+import {MATERIAL_ADAPTER_VERSION,SPLIT_FACE_SHAPE_VERSION,parseAgentMaterialSettings,type AgentMaterialSettings} from './agent-material-settings';
 import {buildMaterialReview} from './material-review';
 import type {MaterialReview} from './material-review-types';
 export {MATERIAL_ADAPTER_VERSION,parseAgentMaterialSettings,type AgentMaterialSettings,type AgentStockProfile} from './agent-material-settings';
@@ -29,7 +30,7 @@ export {MATERIAL_ADAPTER_VERSION,parseAgentMaterialSettings,type AgentMaterialSe
 export type MaterialPurchase={receiptFingerprint:string;sourceHash:string;purchasedLinealM:number;suppliedCoverAreaM2:number;suppliedProfileAreaM2:number;netRoofAreaM2:number;newSheets:number;effectiveCoverMm:number;purchaseRows:(PurchaseRow&{groupId:string})[];warnings:string[]};
 type MaterialGroup={id:string;label:string;faceIds:string[];/** Legacy saved receipts retain an image fallback. New receipts keep one compact interactive projection. */svg?:string;review?:MaterialReview;reviewUnavailable?:string;newSheets:number;reusedPositions:number;nativeQuantityFingerprint:string;nativeEngineVersion:string};
 export type MaterialLayoutComparison={purchasedLinealM:number;newSheets:number;reused:number;distinctLengths:number;oneOffLengths:number;routes:{from:string;to:string;count:number}[]};
-export type AgentMaterialPlan={version:1;adapterVersion:typeof MATERIAL_ADAPTER_VERSION|'qc.agent-material.v1'|'qc.agent-material.v2'|'qc.agent-material.v3'|'qc.agent-material.v4'|'qc.agent-material.v5';sourceHash:string;inputFingerprint:string;componentId:string;componentRevision:string;settingsFingerprint:string;status:'prepared'|'held';reason?:string;durationMs:number;provisional:boolean;geometryBasis?:'measured-image-faces'|'measured-pdf-faces';unplannedFaces?:string[];pendingPitchFaces?:string[];newStockAllowances?:{faceId:string;label:string;areaM2:number|null}[];faceShapeVersion?:2|3;unclassifiedCuts?:string[];simplerLayout?:MaterialLayoutComparison;purchase?:MaterialPurchase;groups:MaterialGroup[];commercialAuthorized:false;orderReady:false};
+export type AgentMaterialPlan={version:1;adapterVersion:typeof MATERIAL_ADAPTER_VERSION|'qc.agent-material.v1'|'qc.agent-material.v2'|'qc.agent-material.v3'|'qc.agent-material.v4'|'qc.agent-material.v5';sourceHash:string;inputFingerprint:string;componentId:string;componentRevision:string;settingsFingerprint:string;status:'prepared'|'held';reason?:string;durationMs:number;provisional:boolean;geometryBasis?:'measured-image-faces'|'measured-pdf-faces';unplannedFaces?:string[];pendingPitchFaces?:string[];newStockAllowances?:{faceId:string;label:string;areaM2:number|null}[];faceShapeVersion?:2|3|4;unclassifiedCuts?:string[];simplerLayout?:MaterialLayoutComparison;purchase?:MaterialPurchase;groups:MaterialGroup[];commercialAuthorized:false;orderReady:false};
 const clean=(value:unknown)=>JSON.parse(JSON.stringify(value));
 const agrees=(a:number,b:number)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=Math.max(1e-6,Math.max(Math.abs(a),Math.abs(b))*1e-9);
 
@@ -41,7 +42,7 @@ export function materialInputFingerprint(s:State,settings:AgentMaterialSettings)
  const proposalHasHeldEdges=!!s.pdfEvidence?.document.roofProposal&&agentCandidateRoof(s)?.edges.some(edge=>edge.physical===null);
  const faceShapeMethod=image||proposalHasHeldEdges;
  return digest(clean({adapter:MATERIAL_ADAPTER_VERSION,geometry:agentGeometryFingerprint(s),settings,
-  ...(faceShapeMethod?{sheetMethod:hasCurrentImageSplit(s)?'classified-face-shapes-v3':'classified-face-shapes-v2'}:{})}));
+  ...(faceShapeMethod?{sheetMethod:`classified-face-shapes-v${hasCurrentImageSplit(s)?SPLIT_FACE_SHAPE_VERSION:2}`}:{})}));
 }
 
 /** Invalid geometry can still produce a local held task. The compact sentinel
@@ -158,15 +159,15 @@ function solveCoveredLayout(request:SolveRequest&{surface:number},preferLowerSto
 }{
  function checked(input:SolveRequest, newStockOnly=false, bankVariant?:SearchHooks['bankVariant']){
   const solution=newStockOnly?optimiseLegacy(input,{}, {newStockOnly:true}):optimise(input,{trimUnconsumedStock:input.roof.classifiedReuseOnly,bankVariant});
-  return checkLayout(input,solution);
+  return checkLayout(input,solution,bankVariant?.receiverSourceFaceIds);
  }
- function checkLayout(input:SolveRequest,solution:NonNullable<Draft['solution']>){
+ function checkLayout(input:SolveRequest,solution:NonNullable<Draft['solution']>,donorSequence?:Record<string,string[]>){
   const draft:Draft={schemaVersion:1,roof:input.roof,faces:input.faces,profile:input.profile,settings:input.settings,solution};
   const ledger=rootSheetLedger(solution),errors=validateDraft(draft).filter(issue=>issue.severity==='error');
   ensure(solution.status!=='invalid'&&!errors.length&&ledger.valid,errors[0]?.message??'Sheet coverage failed validation.');
   const quantity=quantitySummary(solution);
   ensure(agrees(quantity.netRoofAreaM2,request.surface)&&quantity.suppliedCoverAreaM2+1e-6>=request.surface,'Sheet coverage does not reconcile with the measured sloped area.');
-  return {draft,ledger,quantity};
+  return {draft,ledger,quantity,donorSequence};
  }
  const lanes={...request,settings:{...request.settings,stockMode:'per-lane' as const}};
  type Checked=ReturnType<typeof checked>;
@@ -180,7 +181,14 @@ function solveCoveredLayout(request:SolveRequest&{surface:number},preferLowerSto
   if(preferred&&!preferLowerStock)return preferred;
   if(request.roof.classifiedReuseOnly){
    const donors=new Set(request.faces.filter(face=>face.boundary.some(edge=>['hip','valley','broken_hip'].includes(edge.kind))).map(face=>face.id));
-   const banks=buildMaterialBanks(request).filter(bank=>bank.faceIds.some(id=>donors.has(id))).slice(0,4);
+   const materialBanks=buildMaterialBanks(request);
+   const banks=materialBanks.filter(bank=>bank.faceIds.some(id=>donors.has(id))).slice(0,4);
+   for(const {input,variant} of ridgeDonorCandidates(request,materialBanks)){
+    try{
+     const candidate=track(checked(input,false,variant));
+     if(cheaper(candidate,preferred))preferred=candidate;
+    }catch{/* Keep a checked layout if this cutting sequence cannot be validated. */}
+   }
    for(const bank of banks){
     try{
      const seedFaceId=bank.faceIds.find(id=>donors.has(id))!;
@@ -194,7 +202,7 @@ function solveCoveredLayout(request:SolveRequest&{surface:number},preferLowerSto
     }catch{/* Another checked bank or individual sheet lengths remain available. */}
    }
    for(const {donorId,receiverId,offset} of eaveLaneCandidates(request)){
-    const bank=banks.find(b=>b.faceIds.includes(donorId))??buildMaterialBanks(request).find(b=>b.faceIds.includes(donorId));
+    const bank=materialBanks.find(b=>b.faceIds.includes(donorId));
     if(!bank)continue;
     try{
      const adjusted={...request,faces:request.faces.map(face=>face.id===receiverId?
@@ -241,7 +249,9 @@ function solveCoveredLayout(request:SolveRequest&{surface:number},preferLowerSto
     distinctLengths:counts.size,oneOffLengths:[...counts.values()].filter(n=>n===1).length,routes:[...routes.values()]};
   };
   const picked=summarize(selected);
-  const simpler=candidates.map(summarize).filter(p=>p.oneOffLengths<picked.oneOffLengths&&p.purchasedLinealM<=picked.purchasedLinealM*1.1)
+  const compatible=selected.donorSequence?candidates.filter(candidate=>candidate.donorSequence&&
+   JSON.stringify(candidate.donorSequence)===JSON.stringify(selected.donorSequence)):candidates;
+  const simpler=compatible.map(summarize).filter(p=>p.oneOffLengths<picked.oneOffLengths&&p.purchasedLinealM<=picked.purchasedLinealM*1.1)
     .sort((a,b)=>a.oneOffLengths-b.oneOffLengths||a.newSheets-b.newSheets||a.purchasedLinealM-b.purchasedLinealM)[0];
   return {...selected,simpler};
  }
@@ -259,7 +269,7 @@ export function prepareAgentMaterialPlan(s:State,raw:AgentMaterialSettings,now:(
   const useFaceShapes=view.method==='image-scan'||!!view.sheetFaces&&view.edges.some(edge=>edge.physical===null);
   if(useFaceShapes){
    base.geometryBasis=view.method==='image-scan'?'measured-image-faces':'measured-pdf-faces';
-   base.faceShapeVersion=hasCurrentImageSplit(s)?3:2;
+   base.faceShapeVersion=hasCurrentImageSplit(s)?SPLIT_FACE_SHAPE_VERSION:2;
    const heldFaces=new Set(view.junctions?.filter(j=>j.holdReuse).map(j=>j.faceId));
    const allowances=view.faces.filter(face=>!face.excluded&&(heldFaces.has(face.id)||face.pendingPitch));
    if(allowances.length)base.newStockAllowances=allowances.map(face=>({faceId:face.id,label:face.label,areaM2:face.gross}));

@@ -6,6 +6,7 @@ import {record,ensure,hash,text,finite,choice} from '../contracts/validation';
 import {isUuid} from '../../smart-assistant/v2/contracts';
 
 export const MATERIAL_ADAPTER_VERSION='qc.agent-material.v6';
+export const SPLIT_FACE_SHAPE_VERSION=4;
 export type AgentMaterialSettings={version:1;sourceHash:string;componentId:string;componentRevision:string;profile:Profile;stockMode:'bank-first'|'per-lane';straightRuns?:StraightRunPolicy;confirmed:true};
 export type AgentStockProfile=Pick<AgentMaterialSettings,'profile'|'stockMode'|'straightRuns'>;
 

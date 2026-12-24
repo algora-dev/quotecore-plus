@@ -4,7 +4,7 @@ import {currentSourceHash} from '@/app/lib/intelligence/owner-pilot/job-sources'
 import {QcButton} from '../ui/v2/QcButton';
 import type {State} from '@/app/lib/intelligence/owner-pilot/core';
 import {hasCurrentImageSplit} from '@/app/lib/intelligence/owner-pilot/image-junction-decisions';
-import {MATERIAL_ADAPTER_VERSION,type AgentMaterialSettings,type AgentStockProfile} from '@/app/lib/intelligence/roofing/agent-material-settings';
+import {MATERIAL_ADAPTER_VERSION,SPLIT_FACE_SHAPE_VERSION,type AgentMaterialSettings,type AgentStockProfile} from '@/app/lib/intelligence/roofing/agent-material-settings';
 import type {MaterialReviewGroup} from '@/app/lib/intelligence/roofing/material-review-types';
 import {InstalledMaterialLegend,MaterialReviewPanel} from './MaterialReviewPanel';
 import {allowSheetEndForEnd} from '@/app/lib/intelligence/roofing/sheet-eligibility';
@@ -45,7 +45,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
  const matching=current&&!staleBusinessRules&&plan?.sourceHash===currentSourceHash(state)&&plan?.sourceHash===saved?.sourceHash&&plan?.componentId===component?.componentId&&plan?.componentRevision===component?.componentRevision?plan:undefined;
  const fromImage=state.estimatingAgent?.extraction==='image'||state.source?.kind==='image';
  const currentMethod=matching?.adapterVersion===MATERIAL_ADAPTER_VERSION&&
-  (!fromImage||matching.geometryBasis==='measured-image-faces')&&(!matching.geometryBasis||matching.faceShapeVersion===(hasCurrentImageSplit(state)?3:2))&&
+  (!fromImage||matching.geometryBasis==='measured-image-faces')&&(!matching.geometryBasis||matching.faceShapeVersion===(hasCurrentImageSplit(state)?SPLIT_FACE_SHAPE_VERSION:2))&&
   !(matching.status==='held'&&!matching.geometryBasis&&state.pdfEvidence?.document.roofProposal);
  const legacy=!currentMethod?matching:undefined,savedVisible=currentMethod?matching:undefined;
  const previewCover=knownWidth;

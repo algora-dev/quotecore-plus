@@ -17,6 +17,7 @@ import {eaveLaneCandidates} from '../../app/lib/takeoff/offcuts/core/eaveLaneCan
 import {validateDraft} from '../../app/lib/takeoff/offcuts/core/editing';
 import {rootSheetLedger} from '../../app/lib/takeoff/offcuts/core/purchaseLedger';
 import {renderSvg} from '../../app/lib/takeoff/offcuts/ui/svg';
+import type {Draft} from '../../app/lib/takeoff/offcuts/core/types';
 import {DEFAULT_PROFILE,DEFAULT_SETTINGS,type SolveRequest,type RoofFace} from '../../app/lib/takeoff/offcuts/core/types';
 
 const source:Source={name:'Local plan',hash:'a'.repeat(64),bytes:10};
@@ -158,19 +159,37 @@ test('Test 333 rev 22 prices the same excluded or split roof that the verified s
  near(originalPlan.simplerLayout?.purchasedLinealM,110.575,.001);
  assert.deepEqual(originalPlan.simplerLayout?.routes.map(({from,to})=>[from,to]).sort(),
   [['F4','F1'],['F4','F2'],['F5','F6'],['F6','F5']]);
+ function verifyDonors(draft:Draft){
+  const solution=draft.solution!;
+  const demands=new Map(solution.demands.map(d=>[d.id,d.faceId]));
+  const scraps=new Map(solution.offcuts.map(o=>[o.id,o]));
+  const actual:Record<string,number>={};
+  const fresh=new Set<string>();
+  for(const placement of solution.placements){
+   const destination=demands.get(placement.demandId)!;
+   if(placement.kind==='new'){fresh.add(destination);continue;}
+   const offcut=scraps.get(placement.offcutId!)!;
+   assert.match(offcut.cutSetId??'',/:valley:lower:/);
+   const route=offcut.sourceFaceId+'>'+destination;
+   actual[route]=(actual[route]??0)+1;
+  }
+  assert.deepEqual(actual,{'scan-face-4>scan-face-1':4,'scan-face-4>scan-face-2':4,
+   'scan-face-5>scan-face-3a':2,'scan-face-6>scan-face-3b':2});
+  assert.ok(['scan-face-1','scan-face-2',...chord.childIds].every(face=>fresh.has(face)));
+ }
  const pending=prepareAgentMaterialPlan(split,settings,Date.now,(_group,draft)=>{
   assert.deepEqual(validateDraft(draft).filter(issue=>issue.severity==='error'),[]);
   assert.ok(draft.solution&&rootSheetLedger(draft.solution).valid);
   const children=draft.faces.filter(face=>chord.childIds.includes(face.id));
   assert.equal(children.length,2);
   near(children[0].flow!.x*children[1].flow!.x+children[0].flow!.y*children[1].flow!.y,-1);
-  const donorIds=new Set(draft.solution.offcuts.filter(o=>chord.childIds.includes(o.sourceFaceId)).map(o=>o.id));
-  assert.ok(draft.solution.placements.some(p=>p.kind==='reuse'&&p.offcutId&&donorIds.has(p.offcutId)));
+  verifyDonors(draft);
   const oldOverlay=renderSvg(draft,{phase:'solution',showSources:true});
   const installed=renderSvg(draft,{phase:'solution',installedOnly:true});
   assert.match(oldOverlay,/ - source offcut/);
   assert.doesNotMatch(installed,/ - source offcut/);
   assert.match(installed,/data-installed-face="scan-face-3a" data-material-role="offcut" clip-path="url\(#installed-face-/);
+  assert.match(installed,/data-installed-face="scan-face-3b" data-material-role="offcut" clip-path="url\(#installed-face-/);
   assert.match(installed,/data-installed-face="scan-face-3b" data-material-role="(?:new-cut|filler)" clip-path="url\(#installed-face-/);
  });
  assert.equal(pending.status,'prepared',pending.reason);
@@ -178,7 +197,7 @@ test('Test 333 rev 22 prices the same excluded or split roof that the verified s
  assert.deepEqual(pending.unplannedFaces??[],[]);
  assert.deepEqual(pending.newStockAllowances??[],[]);
  assert.notEqual(pending.inputFingerprint,originalPlan.inputFingerprint);
- assert.ok(pending.purchase!.purchasedLinealM>originalPlan.purchase!.purchasedLinealM);
+ near(pending.purchase?.purchasedLinealM,123.433);
  assert.equal(currentMaterialPurchase({...split,agentMaterialSettings:settings,agentMaterialPlan:pending},component,componentRevision),null);
  for(const [candidate,expectedArea,faceCount] of [[excluded,71.18,5],[corrected,83.38,7]] as const){
   const roof=agentCandidateRoof(candidate)!;
@@ -190,6 +209,7 @@ test('Test 333 rev 22 prices the same excluded or split roof that the verified s
   const plan=prepareAgentMaterialPlan(candidate,settings,Date.now,(_group,draft)=>{
    assert.deepEqual(validateDraft(draft).filter(issue=>issue.severity==='error'),[]);
    assert.ok(draft.solution&&rootSheetLedger(draft.solution).valid);
+   if(candidate===corrected)verifyDonors(draft);
   });
   assert.equal(plan.status,'prepared',plan.reason);
   assert.deepEqual(plan.unplannedFaces??[],[]);
@@ -198,6 +218,10 @@ test('Test 333 rev 22 prices the same excluded or split roof that the verified s
   const priced={...candidate,agentMaterialSettings:settings,agentMaterialPlan:plan};
   const purchase=currentMaterialPurchase(priced,component,componentRevision);
   assert.ok(purchase);
+  if(candidate===corrected){
+   near(purchase.purchasedLinealM,125.135);
+   assert.equal(purchase.newSheets,36);
+  }
   near(purchase.netRoofAreaM2,visibleGross);
   const costs=prepareProposalCosts(company,actor,{id,revision,state:priced},library);
   const covering=costs.estimate?.lines.find(line=>line.requirement==='covering');
