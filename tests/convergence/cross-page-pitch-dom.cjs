@@ -14,7 +14,8 @@ import {createRoot} from 'react-dom/client';
 import {ImagePitchEditor} from './app/components/intelligence/ImagePitchEditor';
 import {prepareSavedRoofReview} from './app/lib/intelligence/owner-pilot/saved-roof-review';
 import {prepareImagePitchCorrection} from './app/lib/intelligence/owner-pilot/image-corrections';
-import {pitchFixture} from './tests/convergence/cross-page-pitch-fixture';
+import {prepareJunctionSplit} from './app/lib/intelligence/owner-pilot/image-junction-decisions';
+import {pitchFixture, pt} from './tests/convergence/cross-page-pitch-fixture';
 const ui = createRoot(document.getElementById('app'));
 let session = 0;
 let job;
@@ -22,7 +23,7 @@ window.saved = [];
 window.requests = 0;
 window.showEditor = (mode = 'restore') => {
   if (mode !== 'restore') {
-    const {state, draft, planNote, sectionNote, elevation} = pitchFixture(window.primaryHash, window.supportHash);
+    const {state, binding, draft, planNote, sectionNote, elevation} = pitchFixture(window.primaryHash, window.supportHash);
     state.calibration = null;
     delete state.scanCalibration;
     if (mode === 'legacy') {
@@ -33,10 +34,19 @@ window.showEditor = (mode = 'restore') => {
         const both = note => ({...note, faceMatches: [
           ...note.faceMatches, {...note.faceMatches[0], faceNumber: 2},
         ]});
-        draft.pitches = [both(planNote), both(sectionNote), {...elevation, faceMatches: [elevation.faceMatches[1]]}];
+        state.attempts[0].scan.geometry.faces.push({name:'Retained outer',pitch:null,points:[pt(700,100),pt(900,100),pt(900,220),pt(700,220)]});
+        draft.pitches = [both(planNote), both(sectionNote), {...elevation, faceMatches: [
+          elevation.faceMatches[1], {...elevation.faceMatches[1],faceNumber:4},
+        ]}];
       }
       state.savedRoofReview = prepareSavedRoofReview(state, draft);
       state.attempts[0].scan.pitchReview = {requestId: 'existing-review', pages: [9]};
+      if (mode === 'split') {
+        const faceId='scan-face-1';
+        const split=prepareJunctionSplit(state.attempts[0].scan.geometry,state.plan,faceId,pt(200,100),pt(200,220));
+        state.imageJunctionDecisions=[{...binding,...split,kind:'split-ridge',faceId,
+          edgeIds:['scan-edge-1','scan-edge-2'],actor:'owner-test',at:'2026-12-12T09:00:00Z'}];
+      }
     }
     job = state;
   }
@@ -131,7 +141,11 @@ async function main() {
     assert.equal(button(/AI request/i), undefined);
     assert.equal(window.saved.length, 0);
 
-    // Confirm only uncontested slopes and reopen with no scale.
+    // Accept only uncontested slopes and reopen with no scale.
+    assert.equal(button(/^Confirm pitches/).disabled, true);
+    button(/^Use 29\.2° for F2$/).click();
+    button(/^Use 29\.2° for F3$/).click();
+    await wait(() => !button(/^Confirm pitches/).disabled);
     button(/^Confirm pitches/).click();
     await wait(() => window.saved.length === 1);
     assert.deepEqual(serial(window.saved[0].faces), [
@@ -171,13 +185,38 @@ async function main() {
 
     // One choice can cover two linked faces without spreading to an unrelated bay.
     window.showEditor('grouped');
-    await wait(() => conflict()?.textContent.includes('F2') && status().length === 3);
-    assert.deepEqual(status(), ['needs-checking', 'needs-checking', 'pending']);
+    await wait(() => conflict()?.textContent.includes('F2') && status().length === 4);
+    assert.deepEqual(status(), ['needs-checking', 'needs-checking', 'pending', 'pending']);
     assert.equal(conflict().querySelectorAll('button').length, 2);
-    button(/^17\.5°.*page 7/i).click();
-    await wait(() => choice(1).value === '17.5' && choice(2).value === '17.5');
-    assert.equal(choice(3).value, '29.2');
-    assert.equal(window.saved.length, 2);
+    button(/^26°.*page 9/i).click();
+    await wait(() => choice(1).value === '26' && choice(2).value === '26');
+    assert.equal(choice(3).value, '');
+    assert.equal(choice(4).value, '');
+    button(/^Confirm pitches/).click();
+    await wait(() => window.saved.length === 3);
+    assert.deepEqual(serial(window.saved[2].faces), [
+      {faceId:'scan-face-1',pitch:26}, {faceId:'scan-face-2',pitch:26},
+    ]);
+    window.showEditor();
+    await wait(() => status().join(',') === 'saved,saved,pending,pending');
+    button(/^Use 29\.2° for F3$/).click();
+    button(/^Use 29\.2° for F4$/).click();
+    await wait(() => choice(3).value === '29.2' && choice(4).value === '29.2');
+    button(/^Confirm pitches/).click();
+    await wait(() => window.saved.length === 4);
+    assert.deepEqual(serial(window.saved[3].faces).map(face => face.pitch), [26,26,29.2,29.2]);
+
+    window.showEditor('split');
+    await wait(() => choice('1a') && status().length === 4);
+    const faceMap = mark('Top-down roof plan by pitch');
+    assert.deepEqual([...faceMap.querySelectorAll('text')].map(node => node.textContent.trim()), ['1a · ?', '1b · ?', '2 · 29.2°', '3 · 29.2°']);
+    assert.deepEqual([...faceMap.querySelectorAll('title')].map(node => node.textContent.split(' · ')[0]), ['Face 1a','Face 1b','Face 2','Face 3']);
+    assert.deepEqual([...document.querySelectorAll('select[aria-label^="Choose a drawing pitch for face"]')]
+      .map(node => node.getAttribute('aria-label')), ['1a','1b','2','3'].map(label => 'Choose a drawing pitch for face ' + label));
+    for (const child of ['1a','1b']) {
+      assert.equal(choice(child).value,'');
+      assert.doesNotMatch(choice(child).parentElement.textContent,/Suggested from|Inferred from|Drawing readings differ/);
+    }
 
     // A legacy job can inspect the original PDF without spending an AI request.
     window.showEditor('legacy');
@@ -206,11 +245,11 @@ async function main() {
     choice(1).dispatchEvent(new window.Event('change', {bubbles: true}));
     await wait(() => !button(/^Confirm pitches/).disabled);
     assert.equal(window.requests, 0);
-    assert.equal(window.saved.length, 2);
+    assert.equal(window.saved.length, 4);
     button(/^Confirm pitches/).click();
-    await wait(() => window.saved.length === 3);
-    assert.deepEqual(serial(window.saved[2].faces), [{faceId: 'scan-face-1', pitch: 26.6}]);
-    assert.match(window.saved[2].evidence, /Page 9.*26\.6°.*1500,1200.*2100,900/);
+    await wait(() => window.saved.length === 5);
+    assert.deepEqual(serial(window.saved[4].faces), [{faceId: 'scan-face-1', pitch: 26.6}]);
+    assert.match(window.saved[4].evidence, /Page 9.*26\.6°.*1500,1200.*2100,900/);
     button(/1 AI request/i).click();
     await wait(() => window.requests === 1);
     assert.deepEqual(errors, []);

@@ -150,18 +150,24 @@ async function readPitchSupport(a:Access,row:Row){
  const s=row.state,pending=pendingPitchPages(s);
  const candidates=retainedPitchPlans(s).filter(plan=>pending.includes(plan.page));
  const downloaded=await Promise.all(candidates.map(async plan=>{
-  try{
-   const asset=plan.asset??'source.png';
-   const {data,error}=await a.db.storage.from(bucket).download(`${a.company}/${a.user}/${row.id}/${sourceStorageSegment(s)}${asset}`);
-   if(error||!data||data.size!==plan.bytes||data.size>MAX_PNG)return null;
-   const image=Buffer.from(await data.arrayBuffer());
-   if(digest(image)!==plan.hash)return null;
-   return {plan,image};
-  }catch{return null;}
+  const asset=plan.asset??'source.png';
+  const download=async()=>a.db.storage.from(bucket).download(`${a.company}/${a.user}/${row.id}/${sourceStorageSegment(s)}${asset}`);
+  const result=await download().catch(()=>null);
+  const data=result?.data;
+  if(!data)return null;
+  if(data.size!==plan.bytes||data.size>MAX_PNG)throw Error('Retained pitch page source bytes changed');
+  const image=Buffer.from(await data.arrayBuffer());
+  if(image.byteLength!==plan.bytes||digest(image)!==plan.hash)throw Error('Retained pitch page source bytes changed');
+  return {plan,image};
  }));
  const ready=downloaded.filter(item=>item!==null);
  const doc=s.pdfEvidence?.document;
- const pitchHints=doc&&doc.sourceHash===s.source?.hash&&doc.page===s.plan?.page?doc.footprintProposal?.pitchEvidence:undefined;
+ const footprintHints=doc&&doc.sourceHash===s.source?.hash&&doc.page===s.plan?.page?doc.footprintProposal?.pitchEvidence:undefined;
+ const dossier=s.dossier;
+ const pitchHints=footprintHints??(dossier&&dossier.sourceHash===s.source?.hash
+  ?dossier.pages.filter(p=>p.page===s.plan?.page||ready.some(item=>item.plan.page===p.page))
+   .flatMap(p=>p.hits.filter(hit=>hit.kind==='pitch').flatMap(hit=>hit.degrees.map(degrees=>({page:p.page,degrees}))))
+  :undefined);
  return {images:ready.map(item=>item.image),pitchPlans:ready.map(item=>item.plan),pitchHints};
 }
 async function verifyAgentSources(a:Access,row:Row){

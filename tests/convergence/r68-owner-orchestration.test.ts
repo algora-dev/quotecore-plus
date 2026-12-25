@@ -633,6 +633,46 @@ test('a supporting elevation stays separate from the primary plan for fallback a
  }
 });
 
+test('one tampered ready elevation blocks the entire pitch request before claiming or calling the provider',async()=>{
+ for(const refresh of [false,true]){
+  reset();ai();
+  h.document={...h.document,roofProposal:undefined,topology:{...h.document.topology,held:true,cells:[]}};
+  h.dossier.pages[1]={page:2,status:'text',roles:['elevation'],hits:[]};
+  h.dossier.pages[2]={page:3,status:'text',roles:['elevation'],hits:[]};
+  const file=await upload('pdf',sourceBytes);
+  await command('job-start',{mode:'native',consent:false});await finishJob();
+  await command('agent-saved-roof-fallback',{consent:true});
+  const page=h.job.state.pdfEvidence.document.page;
+  assert.equal((await command('agent-next')).renderRequest.page,page);
+  async function attach(sheet:number,pitchSupport:boolean){
+   const data=png(sheet),identity={page:sheet,hash:hash(data),pitchSupport};
+   const minted=await command('agent-plan-mint',{...identity,size:data.length,
+    renderFrame:{sourceHash:file.hash,page:sheet,width:1000,height:800,rotation:0}});
+   const path=minted.upload.bucket+'/'+minted.upload.path;
+   h.storage.set(path,data);
+   await command('agent-plan-register',identity);
+   return {path,data};
+  }
+  const plan=await attach(page,false);
+  if(refresh){imageProvider(false);await command('agent-next');}
+  const intact=await attach(2,true),tampered=await attach(3,true);
+  const before=clone(h.job),claims=h.claims,calls=h.providerCalls;
+  const attempt=()=>refresh
+   ?command('agent-image-pitch-evidence',{consent:true,scanId:before.state.attempts[0].scan.requestId,
+     sourceHash:file.hash,page,imageHash:hash(plan.data)})
+   :command('agent-next');
+  const sameSize=Buffer.from(tampered.data);sameSize[sameSize.length-1]^=1;
+  for(const corrupt of [sameSize,tampered.data.subarray(0,-1)]){
+   h.storage.set(tampered.path,corrupt);
+   await assert.rejects(attempt(),/retained pitch page source bytes changed/i);
+   assert.equal(h.claims-claims,0);
+   assert.equal(h.providerCalls-calls,0);
+   assert.deepEqual(h.job,before);
+   assert.deepEqual(h.storage.get(intact.path),intact.data);
+  }
+ }
+});
+
 test('a recovered PDF worker failure leaves an advisory after image fallback, while real calibration still blocks final review',async()=>{
  reset();ai();imageProvider();const file=await upload('pdf',sourceBytes);h.dossierError.add(file.hash);
  await command('job-start',{mode:'agent',consent:true});await command('job-next');h.dossierError.clear();

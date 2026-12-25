@@ -482,10 +482,8 @@ export function imageRoofReview(s:State):ImageRoofReview{
    const readings=currentRoofPitchReadings(s);
    const suggestions=suggestedRoofPitches(readings,scan.geometry.faces.length);
    const conflicts=unresolved.filter(id=>suggestions[originalPitchFaceIndex(id)]?.conflicts);
-   const allNotesLinked=review.pitchEvidence.every(note=>readings.some(reading=>
-    (reading.page??plan.page)===note.page&&reading.kind==='printed'&&reading.degrees===note.degrees&&reading.faceMatches?.length));
    if(conflicts.length)review.pitchIssue='Linked pitch readings disagree for '+conflicts.map(imageFaceLabel).join(', ')+'. Compare the marked roof plan and supporting elevations.';
-   else if(allNotesLinked||hasConfirmedFacePitches(s,plan,scan))review.pitchIssue=null;
+   else if(review.pitchIssue&&hasConfirmedFacePitches(s,plan,scan))review.pitchIssue=null;
   } catch {
    // An invalid retained correction must not clear the drawing's pitch check.
   }

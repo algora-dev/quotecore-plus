@@ -64,19 +64,19 @@ function PitchFields({state, busy, open, openSource, scanElevations, save}: Prop
   const background = typeof preview === 'object' ? preview.url : '';
   const pageOf = (item: DrawingPitchObservation) => item.page ?? plan.page;
   const suggestions = suggestedRoofPitches(readings, scan.geometry.faces.length);
-  const values = effective.geometry.faces.map((face, index) => {
-    const id = effective.faceIds[index];
+  const suggestedDegrees = effective.faceIds.map((id, index) => {
     const linked = suggestions[sourceFace(index)].preferred;
     const uncheckedCallout = pitchIssue && linked?.kind === 'printed' &&
       pitchEvidence.some(note => note.page !== pageOf(linked) && note.degrees !== linked.degrees &&
         !readings.some(item => pageOf(item) === note.page && item.degrees === note.degrees && item.faceMatches?.length));
-    const suggestion = /[ab]$/.test(id) || uncheckedCallout ? undefined : suggestions[sourceFace(index)].degrees;
-    const initial = effective.pendingFaceIds.includes(id) ? suggestion : face.pitch ?? suggestion;
-    return edits[index] ?? (initial === undefined ? '' : String(initial));
+    return /[ab]$/.test(id) || uncheckedCallout ? undefined : suggestions[sourceFace(index)].degrees;
   });
+  const values = effective.geometry.faces.map((face, index) =>
+    edits[index] ?? (effective.pendingFaceIds.includes(effective.faceIds[index]) ? '' : face.pitch?.toString() ?? ''));
   const mapPitches: FaceMapPitch[] = values.map((value, index) => {
-    const degrees = Number(value);
-    if (!value.trim() || !Number.isFinite(degrees) || degrees < 0 || degrees > 75) {
+    const preview = edits[index] === undefined && !value ? suggestedDegrees[index]?.toString() ?? '' : value;
+    const degrees = Number(preview);
+    if (!preview.trim() || !Number.isFinite(degrees) || degrees < 0 || degrees > 75) {
       return {degrees: null, status: 'needs-checking'};
     }
     return {degrees, status: effective.geometry.faces[index].pitch === degrees && !effective.pendingFaceIds.includes(effective.faceIds[index]) ? 'saved' : 'pending'};
@@ -123,7 +123,7 @@ function PitchFields({state, busy, open, openSource, scanElevations, save}: Prop
     number: imageFaceLabel(effective.faceIds[selectedFace]).slice(1),
     name: effective.geometry.faces[selectedFace].name,
     pitch: mapPitches[selectedFace],
-    suggestion: suggestions[sourceFace(selectedFace)],
+    suggestion: /[ab]$/.test(effective.faceIds[selectedFace]) ? undefined : suggestions[sourceFace(selectedFace)],
     readings: readings.flatMap(item => {
       const match = item.faceMatches?.find(match => match.faceNumber === sourceFace(selectedFace) + 1);
       return match ? [{item, match}] : [];
@@ -157,8 +157,8 @@ function PitchFields({state, busy, open, openSource, scanElevations, save}: Prop
     {selected && <section className="qc-owner-card" aria-label="Selected face pitch evidence" aria-live="polite">
       <h4 className="font-semibold">Face {selected.number} · {selected.name}</h4>
       <p>{selected.pitch.degrees === null ? 'Needs checking' : `${selected.pitch.degrees}° · ${selected.pitch.status === 'saved' ? 'Saved' : 'Pending confirmation'}`}</p>
-      {selected.pitch.status !== 'saved' && selected.suggestion.conflicts && <p>Linked drawing readings differ. Check the evidence before choosing a pitch.</p>}
-      {selected.suggestion.degrees !== undefined && selected.suggestion.preferred &&
+      {selected.pitch.status !== 'saved' && selected.suggestion?.conflicts && <p>Linked drawing readings differ. Check the evidence before choosing a pitch.</p>}
+      {selected.suggestion?.degrees !== undefined && selected.suggestion.preferred &&
         selected.suggestion.degrees !== selected.suggestion.preferred.degrees &&
         <p>Grouped at {selected.suggestion.degrees}° with nearby estimates.</p>}
       {selected.readings.length ? <ul className="grid gap-2">
@@ -210,17 +210,22 @@ function PitchFields({state, busy, open, openSource, scanElevations, save}: Prop
     }}/>}
     <div className="qc-owner-grid">{visibleIndices.map(index => {
       const face = effective.geometry.faces[index];
+      const faceId = effective.faceIds[index];
+      const label = imageFaceLabel(faceId).slice(1);
+      const suggestion = suggestedDegrees[index];
       const choices = [...new Set([...(suggestions[sourceFace(index)].degrees === undefined ? [] :
         [suggestions[sourceFace(index)].degrees!]), ...readingsFor(index).map(item => item.degrees)])].sort((a,b) => a-b);
       return <div key={effective.faceIds[index]}>
       <label>{imageFaceLabel(effective.faceIds[index])} · {face.name} · pitch (°)
         <input className="qc-owner-input" type="number" min="0" max="75" step="any"
-          disabled={busy} value={values[index]} placeholder={face.pitch === null ? 'Unknown' : String(face.pitch)}
+          disabled={busy} value={values[index]} placeholder={suggestion === undefined ? 'Unknown' : `${suggestion}° suggested`}
           onChange={event => change(index, event.target.value)}/>
       </label>
-      {mapPitches[index].status !== 'saved' && (suggestions[sourceFace(index)].conflicts ? <p className="qc-owner-warning">Drawing readings differ for this face. Check the evidence and choose a pitch.</p> :
+      {!/[ab]$/.test(faceId) && mapPitches[index].status !== 'saved' && (suggestions[sourceFace(index)].conflicts ? <p className="qc-owner-warning">Drawing readings differ for this face. Check the evidence and choose a pitch.</p> :
         suggestions[sourceFace(index)].preferred && <p>{suggestions[sourceFace(index)].match?.inferred ? 'Inferred from' : 'Suggested from'} {suggestions[sourceFace(index)].preferred?.view}</p>)}
-      {!!choices.length && <select className="qc-owner-input" aria-label={`Choose a drawing pitch for face ${index + 1}`}
+      {suggestion !== undefined && !values[index] && <QcButton size="sm" disabled={busy}
+        onClick={() => change(index, String(suggestion))}>Use {suggestion}° for F{label}</QcButton>}
+      {!!choices.length && <select className="qc-owner-input" aria-label={`Choose a drawing pitch for face ${label}`}
         disabled={busy} value={choices.some(value => String(value) === values[index]) ? values[index] : ''}
         onChange={event => change(index, event.target.value)}>
         <option value="">Choose a drawing pitch</option>
@@ -399,14 +404,15 @@ function FaceMap({plan, background, faces, faceIds, pitches, selectedFace, onSel
       })}
       {faces.map((face, index) => {
         const {degrees, status} = pitches[index];
+        const label = imageFaceLabel(faceIds[index]).slice(1);
         const [x, y] = faceLabelPoint(face.points.map(point => [point.x, point.y]));
         const pitchLabel = degrees === null ? '?' : `${degrees}°`;
         const caption = status === 'needs-checking' ? 'needs checking' : status === 'pending' ? `${pitchLabel} pending confirmation` : `${pitchLabel} saved`;
         return <g key={index}>
-          <title>Face {index + 1} · {face.name} · {caption}</title>
+          <title>Face {label} · {face.name} · {caption}</title>
           <text x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize={Math.max(width, height) / 23}
             pointerEvents="none" fontWeight={700} fill="#111827" stroke="white" strokeWidth={3} paintOrder="stroke" vectorEffect="non-scaling-stroke">
-            {index + 1} · {pitchLabel}
+            {label} · {pitchLabel}
           </text>
         </g>;
       })}

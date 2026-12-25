@@ -264,19 +264,12 @@ async function main() {
     assert.match(detail().textContent,/Needs checking.*No drawing reading is linked/);
 
     assert.ok(query('svg[aria-label="Front elevation pitch evidence on page 3"]'));
-    assert.equal(pitchChoice().value,'47');
+    assert.equal(pitchChoice().value,'');
     assert.match(document.body.textContent,/front gable lines up with the plan ridge/);
     assert.equal(window.calls.length,3);
-    const sideChoice = query('select[aria-label="Choose a drawing pitch for face 2"]');
     const inferredChoice = query('select[aria-label="Choose a drawing pitch for face 3"]');
-    inferredChoice.value = '';
-    inferredChoice.dispatchEvent(new window.Event('change',{bubbles:true}));
-    sideChoice.value = '';
-    sideChoice.dispatchEvent(new window.Event('change',{bubbles:true}));
-    pitchChoice().value = '';
-    pitchChoice().dispatchEvent(new window.Event('change',{bubbles:true}));
-    await wait(() => button(/^Confirm pitches/).disabled);
-    assert.deepEqual([...map.querySelectorAll('polygon')].map(item => item.dataset.pitchStatus),['needs-checking','needs-checking','needs-checking','needs-checking']);
+    assert.equal(button(/^Confirm pitches/).disabled,true);
+    assert.deepEqual([...map.querySelectorAll('polygon')].map(item => item.dataset.pitchStatus),['pending','pending','pending','needs-checking']);
     assert.equal(window.calls.length,3);
     inferredChoice.value = '29';
     inferredChoice.dispatchEvent(new window.Event('change',{bubbles:true}));

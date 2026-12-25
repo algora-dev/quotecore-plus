@@ -4,7 +4,12 @@ import type {State} from '../../app/lib/intelligence/owner-pilot/core';
 import {suggestedRoofPitches} from '../../app/lib/intelligence/owner-pilot/drawing-pitch-evidence';
 import {prepareImagePitchCorrection} from '../../app/lib/intelligence/owner-pilot/image-corrections';
 import {prepareJunctionSplit} from '../../app/lib/intelligence/owner-pilot/image-junction-decisions';
-import {imageRoofReview} from '../../app/lib/intelligence/owner-pilot/image-scale-evidence';
+import {imageRoofReview,roofTransferIssue} from '../../app/lib/intelligence/owner-pilot/image-scale-evidence';
+import {confirmImageCalibration} from '../../app/lib/intelligence/owner-pilot/agent-intake';
+import {eligibleMeasurementRoof} from '../../app/lib/intelligence/owner-pilot/unassigned-measurements';
+import {prepareAgentRoofReview} from '../../app/lib/intelligence/roofing/agent-review';
+import {scopeText} from '../../app/lib/intelligence/roofing/intake-scope';
+import type {XY} from '../../app/lib/intelligence/structured-geometry/pdf-evidence';
 import {sourceWorkspace} from '../../app/lib/intelligence/owner-pilot/job-sources';
 import {pitchSupportPages} from '../../app/lib/intelligence/owner-pilot/pitch-support-pages';
 import {currentPageScan} from '../../app/lib/intelligence/owner-pilot/page-image-binding';
@@ -21,6 +26,23 @@ const pitchTask = (state: State) => buildReviewTasks({state, actorId, jobId, rev
   .tasks.find(task => task.id === 'geometry:pitch');
 const areaMarks = (state: State) => buildTakeoffCanvas(state, {...state.plan!, sourceHash})!.marks
   .filter(mark => mark.type === 'area').map(mark => mark.entry);
+
+function attachContradictoryFootprint(state: State) {
+  const {page,width,height,rotation} = state.plan!.renderFrame!;
+  assert.equal(rotation,270);
+  const project = ([[x1,y1],[x2,y2]]: XY[]): XY[] =>
+    [[x1,y1],[x2,y1],[x2,y2],[x1,y2]].map(([x,y])=>[x*.75,height-y*.75]);
+  state.pdfEvidence={document:{schemaVersion:1,sourceHash,page,width,height,paths:[],candidateCount:0,
+    omitted:{},engine:'Synthetic cross-page footprint',truncated:false,footprintProposal:{
+      schemaVersion:1,reviewRequired:true,commercialAuthorized:false,sourceRotation:270,
+      scaleBar:{a:[560,32],b:[720,32],metres:160*100*.0254/72,denominator:100,refs:['bar']},
+      scaleRestriction:'Do not scale except for building control.',
+      pitchEvidence:[{page:7,degrees:17.5,label:'Wing plan'},{page:9,degrees:26,label:'Section C'}],
+      existingLabel:[50,100],proposedLabel:[540,100],
+      full:{ring:project([[100,100],[700,220]]),refs:['a','b','c','d']},
+      addition:{ring:project([[100,100],[300,220]]),refs:['e','f','g','h']},
+    }}};
+}
 
 function resume(state: State) {
   const archived = JSON.parse(JSON.stringify(sourceWorkspace(state)));
@@ -92,6 +114,7 @@ test('conflicts are face-specific and actionable before scale, including indirec
   const {state, draft, planNote, sectionNote} = pitchFixture();
   state.calibration = null;
   delete state.scanCalibration;
+  attachContradictoryFootprint(state);
   const inferred = {...sectionNote, faceMatches: [{...sectionNote.faceMatches[0], inferred: true}]};
   state.savedRoofReview = prepareSavedRoofReview(state, {...draft, pitches: [planNote, inferred]});
   const reopened = resume(state);
@@ -102,10 +125,53 @@ test('conflicts are face-specific and actionable before scale, including indirec
   assert.deepEqual(imageRoofReview(reopened).pitchProgress, {total: 3, pending: ['F1', 'F2', 'F3']});
   const separateBay = {...sectionNote, faceMatches: [{...sectionNote.faceMatches[0], faceNumber: 2}]};
   reopened.savedRoofReview = prepareSavedRoofReview(reopened, {...draft, pitches: [planNote, separateBay]});
-  assert.equal(imageRoofReview(reopened).pitchIssue, null);
+  assert.match(imageRoofReview(reopened).pitchIssue!, /page 7.*17\.5°.*page 9.*26°/);
   assert.deepEqual(suggestedRoofPitches(currentRoofPitchReadings(reopened), 3).map(s => s.degrees),
     [17.5, 26, undefined]);
   assert.equal(pitchTask(reopened)?.status, 'held');
+});
+
+test('independent scale and a partial conflict resolution cannot release a contradictory drawing set', () => {
+  const {state,draft,binding} = pitchFixture();
+  attachContradictoryFootprint(state);
+  state.attempts[0].scan!.drawingPitches=prepareSavedRoofReview(state,draft).pitches;
+  Object.assign(state,confirmImageCalibration(state,{...binding,confirmed:true,
+    points:[pt(100,100),pt(300,100)],metres:10,independentEvidence:'Measured wing span on site'}));
+  const confirm = (faces: {faceId:string;pitch:number}[]) =>
+    prepareImagePitchCorrection(state,{...binding,confirmed:true,faces,evidence:'Checked drawing pitches'},actorId,at);
+  const chosen={faceId:'scan-face-1',pitch:26};
+  state.imagePitchCorrection=confirm([chosen]);
+  const review=imageRoofReview(state);
+  assert.equal(review.scaleIssue,null);
+  assert.equal(review.coverageIssue,null);
+  assert.deepEqual(review.pitchProgress,{total:3,pending:['F2','F3']});
+  assert.match(review.pitchIssue!,/pitch notes differ/);
+  assert.equal(roofTransferIssue(state,'scan'),review.pitchIssue);
+  assert.throws(()=>prepareAgentRoofReview(state,actorId,at),/pitch/i);
+  assert.equal(eligibleMeasurementRoof({id:jobId,revision:4,state}),null);
+
+  state.imagePitchCorrection=confirm([chosen,{faceId:'scan-face-2',pitch:29.2},{faceId:'scan-face-3',pitch:29.2}]);
+  assert.equal(roofTransferIssue(state,'scan'),null);
+  assert.equal(prepareAgentRoofReview(state,actorId,at).source,'scan');
+  assert.ok(eligibleMeasurementRoof({id:jobId,revision:4,state}));
+});
+
+test('separate-bay model matches cannot release non-surface quantities on contradictory sheets', () => {
+  const {state,draft,binding,planNote,sectionNote} = pitchFixture();
+  attachContradictoryFootprint(state);
+  state.scope=scopeText(['flashings','drainage'],'Whole roof');
+  Object.assign(state,confirmImageCalibration(state,{...binding,confirmed:true,
+    points:[pt(100,100),pt(300,100)],metres:10,independentEvidence:'Measured wing span on site'}));
+  const separateBay={...sectionNote,faceMatches:[{...sectionNote.faceMatches[0],faceNumber:3}]};
+  state.attempts[0].scan!.drawingPitches=prepareSavedRoofReview(state,{...draft,pitches:[planNote,separateBay]}).pitches;
+  const review=imageRoofReview(state);
+  assert.equal(review.scaleIssue,null);
+  assert.equal(review.coverageIssue,null);
+  assert.match(review.pitchIssue!,/pitch notes differ/);
+  assert.deepEqual(review.pitchProgress?.pending,['F1','F2','F3']);
+  const packet=buildReviewTasks({state,actorId,jobId,revision:4});
+  assert.equal(packet.tasks.find(task=>task.id==='geometry:pitch')?.status,'held');
+  assert.equal(eligibleMeasurementRoof({id:jobId,revision:4,state},packet),null);
 });
 
 test('pending suggestions never price a face, a partial save remains held, and a confirmed choice recalculates the whole roof', () => {
