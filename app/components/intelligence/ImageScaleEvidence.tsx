@@ -80,21 +80,25 @@ function RetainedImageReview({state, plan, open, busy, canApply, planAreaM2, com
   const canConfirm = canApply && review.canConfirmDetectedScale && !accepted && source.kind !== 'image' && evidence?.origin === 'view-observations' &&
     (evidence.status === 'provisional' || evidence.status === 'verified') && !!selected && !!selectedSpan && !!scan;
   const identity = {sourceHash: source.hash, imageHash: plan.hash, page: plan.page, scanId: scan?.requestId};
+  const [acknowledgedScan,setAcknowledgedScan] = useState<string | null>(null);
+  const acknowledged = !!scan && acknowledgedScan === scan.requestId;
+  const override = canApply && scan && !accepted && review.scaleIssue && !review.printedScaleInUse ? review.scaleBar : null;
   const saved = applied?.status === 'owner-confirmed' ? state.calibration : null;
   const manual = saved && !selected?.spans.some(span => matchesSpan(saved, span)) ? saved : null;
-  const heading = manual ? 'Your saved scale' : review.scaleIssue || review.scaleRestriction ? 'Scale for review only' :
+  const heading = manual ? 'Your saved scale' : review.printedScaleInUse ? 'Printed working scale' : review.scaleIssue || review.scaleRestriction ? 'Scale for review only' :
     canConfirm ? 'Check the roof scale' : accepted ? (applied?.status==='verified'?'Roof scale verified':'Roof scale confirmed') : 'Drawing scale';
+  const denominator = (review.scaleRestriction && review.scaleBar?.denominator) || selected?.denominator;
   const {preview, retry} = useRetainedDrawingImage(open, plan);
 
   return <section className="qc-owner-card" aria-label="Image scale evidence">
     <div className="qc-owner-head">
-      <h3>{heading}{!manual && selected?.denominator ? ` · ${ratio(selected)}` : ''} · Page {plan.page}</h3>
+      <h3>{heading}{!manual && denominator ? ` · 1:${number(denominator)}` : ''} · Page {plan.page}</h3>
       <QcButton disabled={busy} onClick={onManual}>{review.scaleRestriction ? 'Enter an independent dimension' : accepted ? 'Edit scale' : 'Set scale manually'}</QcButton>
     </div>
     {manual ?
       <p>Your saved {number(manual.metres)} m span sets the image scale. Other marks are shown for comparison.</p> :
       review.scaleIssue || review.scaleRestriction ?
-      <p className="qc-owner-warning">{review.scaleIssue || review.scaleRestriction} Use an independent real dimension on the same roof view.</p> :
+      <p className="qc-owner-warning">{review.scaleIssue || review.scaleRestriction}</p> :
       <p className={!accepted && evidence?.status === 'conflict' ? 'qc-owner-warning' : undefined}>
         {selected && selectedSpan && evidence?.origin === 'view-observations' ? roofExplanation(selected, selectedSpan) :
           accepted ? applied.reason : evidence?.reason ?? applied?.reason ?? 'No scale has been established for this roof.'}
@@ -108,6 +112,16 @@ function RetainedImageReview({state, plan, open, busy, canApply, planAreaM2, com
       The saved page image could not be verified. Check the preview before relying on its markings.{' '}
       <QcButton disabled={busy} onClick={retry}>Retry preview</QcButton>
     </div> : <>
+      {override && review.scaleRestriction && <div className="qc-owner-form">
+        <DrawingEvidenceDetail plan={plan} background={preview.url} a={override.a} b={override.b}
+          label={`Printed 1:${override.denominator} scale · ${number(override.metres)} m bar`}/>
+        <label className="qc-owner-check"><input type="checkbox" checked={acknowledged} disabled={busy}
+          onChange={event=>setAcknowledgedScan(event.target.checked && scan ? scan.requestId : null)}/>I understand the drawing restriction and want to use this scale for provisional measurements.</label>
+        <div className="qc-owner-actions"><QcButton variant="primary" disabled={busy||!acknowledged}
+          onClick={()=>void command('agent-image-scale-override',{...identity,confirmed:true})}>
+          Use printed scale · 1:{override.denominator}
+        </QcButton></div>
+      </div>}
       {canConfirm && <div className="qc-owner-actions" style={{alignItems:'center'}}>
         <DrawingEvidenceDetail plan={plan} background={preview.url} a={selectedSpan.a} b={selectedSpan.b}
           label={`Roof scale evidence · ${distance(selectedSpan)}`}/>

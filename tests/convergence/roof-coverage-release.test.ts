@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {initialState,type Point,type State,type Scan} from '../../app/lib/intelligence/owner-pilot/core';
 import {bindImageScaleObservations,buildImageScaleEvidence,imageRoofReview,nativeRoofReview} from '../../app/lib/intelligence/owner-pilot/image-scale-evidence';
 import {ownerCalibration} from '../../app/lib/intelligence/owner-pilot/agent-calibration';
-import {confirmImageCalibration} from '../../app/lib/intelligence/owner-pilot/agent-intake';
+import {confirmImageCalibration,usePrintedImageScale} from '../../app/lib/intelligence/owner-pilot/agent-intake';
 import {prepareImagePitchCorrection} from '../../app/lib/intelligence/owner-pilot/image-corrections';
 import {buildReviewTasks,isHardTransferBlocker as serverBlocker} from '../../app/lib/intelligence/owner-pilot/review-tasks';
 import {buildJobReadiness,isHardTransferBlocker as clientBlocker} from '../../app/lib/intelligence/owner-pilot/job-readiness';
@@ -157,6 +157,29 @@ test('scale restrictions and contradictory page pitches independently hold prior
  assert.equal(eligibleMeasurementRoof(job(state)),null);
  assert.ok(packet(state).tasks.filter(clientBlocker).some(t=>t.id==='geometry:pitch'));
  assert.equal(agentCandidateRoof(state)!.quantities[0].value,16);
+});
+
+test('an explicit printed scale override unlocks provisional measurements without releasing final approval',()=>{
+ const {state,scan,attach,footprint}=fixture();attach();
+ assert.throws(()=>usePrintedImageScale(state),/restricted drawing/);
+ footprint.scaleRestriction='Do not scale except for building control.';
+ const waiting={...state,calibration:null,scanCalibration:undefined};
+ const bar=imageRoofReview(waiting).scaleBar!;
+ const working={...waiting,...usePrintedImageScale(waiting)};
+ const reopened=JSON.parse(JSON.stringify(working)) as State;
+ assert.deepEqual(reopened.calibration,{points:[bar.a,bar.b],metres:bar.metres});
+ assert.equal(reopened.scanCalibration?.status,'provisional');
+ assert.equal(imageRoofReview(reopened).printedScaleInUse,true);
+ assert.match(imageRoofReview(reopened).scaleIssue!,/provisional measurements/);
+ assert.ok(agentCandidateRoof(reopened)?.quantities.some(q=>q.basis==='projected-area'&&q.value!>0));
+ assert.equal(eligibleMeasurementRoof(job(reopened),packet(reopened)),null);
+ assert.throws(()=>prepareAgentRoofReview(reopened,actorId,at),/provisional|scale/i);
+ assert.equal(imageRoofReview({...reopened,calibration:{...reopened.calibration!,metres:bar.metres*2}}).printedScaleInUse,undefined);
+ const verified={...reopened,...confirmImageCalibration(reopened,{sourceHash,imageHash,page,scanId:scan.requestId,confirmed:true,
+  points:[full[0],full[1]],metres:8,independentEvidence:'On-site measurement between eave corners'})};
+ assert.equal(verified.scanCalibration.printedOverride,undefined);
+ assert.equal(imageRoofReview(verified).scaleIssue,null);
+ assert.ok(eligibleMeasurementRoof(job(verified),packet(verified)));
 });
 
 test('independent scale and explicit face pitches clear only the holds supported by current evidence',()=>{

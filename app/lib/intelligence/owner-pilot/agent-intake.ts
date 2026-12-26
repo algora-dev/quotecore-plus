@@ -110,6 +110,20 @@ export function confirmImageCalibration(s:State,raw:unknown){
  return {calibration,scanCalibration};
 }
 
+/** Apply the native PDF bar to the current image as an explicit working scale. */
+export function usePrintedImageScale(s:State){
+ const {source,plan}=s,scan=currentPageScan(s);
+ const review=imageRoofReview(s),bar=review.scaleBar;
+ if(!source||!plan||!scan||!review.scaleRestriction||!review.scaleIssue||!bar)
+  throw Error('A restricted drawing with a current printed scale bar is required.');
+ const calibration=parseCalibration({points:[bar.a,bar.b],metres:bar.metres},plan);
+ const scanCalibration:ScanCalibration={sourceHash:source.hash,imageHash:plan.hash,page:plan.page,status:'provisional',
+  version:(s.scanCalibration?.version??0)+1,
+  reason:`Owner chose the printed 1:${bar.denominator} scale for provisional measurements.`,
+  printedOverride:{scanId:scan.requestId,span:independentScaleKey(calibration)}};
+ return {calibration,scanCalibration};
+}
+
 export function imagePage(s:State){
  const a=currentAgent(s);return a?.page??s.pdfEvidence?.document.page??(s.dossier?suggestedScanPage(s.dossier):null)??(s.dossier?.pageCount===1?1:null);
 }

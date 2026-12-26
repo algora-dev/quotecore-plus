@@ -55,6 +55,18 @@ window.render=(mode='provisional')=>{
     state.savedRoofReview={...identity,scanId:scan.requestId,pitches:[saved.drawingPitches.pop()],checks:['Check the assumed downpipe locations.']};
     saved.geometry.edges=[{kind:'ridge',points:[{x:70,y:70},{x:540,y:70}]},{kind:'valley',points:[{x:540,y:70},{x:720,y:280}]}];
   }
+  if (mode==='restricted') {
+    const {width,height,rotation}=plan.renderFrame;
+    const toPdf=({x,y})=>[x*width/plan.width,height-y*height/plan.height];
+    state.pdfEvidence={document:{schemaVersion:1,sourceHash:source.hash,page:plan.page,width,height,
+      paths:[],candidateCount:0,omitted:{},engine:'synthetic',truncated:false,
+      footprintProposal:{schemaVersion:1,reviewRequired:true,commercialAuthorized:false,sourceRotation:rotation,
+        scaleRestriction:'Do not scale except for building control.',pitchEvidence:[],
+        scaleBar:{a:toPdf({x:300,y:340}),b:toPdf({x:380,y:340}),metres:3,denominator:75,refs:['bar']},
+        existingLabel:[40,40],proposedLabel:[90,40],
+        full:{ring:geometry.faces[0].points.map(toPdf),refs:['outline']},
+        addition:{ring:geometry.faces[0].points.map(toPdf),refs:['extension']}}}};
+  }
   if (mode==='drainage') {
     state.drainageRule={rule:{...defaultDrainageRule,storeyHeightM:4.85},origin:null};
     saved.geometry={...geometry,edges:[{kind:'gutter',points:geometry.faces[0].points.slice(0,2)},
@@ -317,6 +329,19 @@ async function main() {
     assert.equal(window.calls[6].action,'drainage-preference-save');
     assert.equal(window.calls[6].fields.scope,'user');
     assert.equal(window.calls[6].fields.approved,true);
+    window.render('restricted');
+    await wait(()=>button(/^Use printed scale/));
+    const useScale=button(/^Use printed scale/);
+    assert.match(useScale.textContent,/1:75/);
+    assert.equal(useScale.disabled,true);
+    assert.equal(button(/^Confirm roof scale/),undefined);
+    const acknowledge=[...document.querySelectorAll('label')].find(label=>label.textContent.includes('I understand the drawing restriction'));
+    acknowledge.querySelector('input').click();
+    await wait(()=>!useScale.disabled);
+    useScale.click();
+    await wait(()=>window.calls.length===8);
+    assert.deepEqual(JSON.parse(JSON.stringify(window.calls[7])),{action:'agent-image-scale-override',
+      fields:{...binding,confirmed:true}});
     window.unmount();
     assert.deepEqual(errors,[]);
     console.log('PASS: rendered workbench, retained PNG, source-bound scale marks, zoom, original-page comparison, review states, command consent, preview recovery, scoped pitch confirmation, pending downpipe edits and cleanup.');

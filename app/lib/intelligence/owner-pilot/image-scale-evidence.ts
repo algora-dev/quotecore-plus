@@ -310,6 +310,7 @@ type RoofReview={
 };
 export type ImageRoofReview=RoofReview&{
  pitchProgress?:{total:number;pending:string[]};
+ printedScaleInUse?:boolean;
  canConfirmDetectedScale:boolean;
  scaleBar:{a:Point;b:Point;metres:number;denominator:number}|null;
 };
@@ -473,6 +474,13 @@ export function imageRoofReview(s:State):ImageRoofReview{
      calibration.imageHash===plan.hash&&calibration.page===plan.page&&confirmation?.scanId===scan.requestId&&typeof confirmation.evidence==='string'&&confirmation.evidence.trim()&&
      s.calibration&&confirmation.span===independentScaleKey(s.calibration)&&independentRoofSpan(s,s.calibration.points,review.scaleBar))
    review.scaleIssue=null;
+  const override=calibration?.printedOverride,bar=review.scaleBar;
+  if(review.scaleIssue&&bar&&calibration?.status==='provisional'&&calibration.sourceHash===bound?.sourceHash&&
+     calibration.imageHash===plan.hash&&calibration.page===plan.page&&override?.scanId===scan.requestId&&s.calibration&&
+     override.span===independentScaleKey(s.calibration)&&override.span===independentScaleKey({points:[bar.a,bar.b],metres:bar.metres})){
+   review.printedScaleInUse=true;
+   review.scaleIssue=`Printed 1:${bar.denominator} scale is in use for provisional measurements. ${review.scaleRestriction} Verify a real dimension before final approval.`;
+  }
   try {
    const candidate=currentImageCandidate(s.source!,plan,scan,s.imagePitchCorrection,s.imageJunctionDecisions);
    const pending=new Set(candidate.pendingFaceIds);

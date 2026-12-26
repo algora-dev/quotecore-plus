@@ -11,6 +11,7 @@ operations.add('agent-image-pitch-evidence');
 operations.add('agent-image-junction');
 operations.add('agent-save-roof-review');
 operations.add('agent-image-scale-confirm');
+operations.add('agent-image-scale-override');
 operations.add('agent-material-preview');
 operations.add('agent-material-settings');
 operations.add('agent-pdf-footprint');

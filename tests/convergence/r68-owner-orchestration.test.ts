@@ -322,6 +322,41 @@ test('conditional vector footprint preserves restrictions and rejects invalid re
  assert.throws(()=>parsePdfFootprintProposal({...proposal,addition:{...proposal.addition,ring:[[310,120],[350,120],[350,210],[310,210]]}},720,576,refs),/inside/);
 });
 
+test('a restricted printed bar is applied only by explicit owner choice with zero additional AI calls',async()=>{
+ reset();ai();imageProvider(false);
+ const {proposal,refs}=conditionalFootprint();
+ h.document={...h.document,width:720,height:576,roofProposal:undefined,topology:{...h.document.topology,held:true,cells:[]},
+  footprintProposal:parsePdfFootprintProposal(proposal,720,576,refs)};
+ const file=await upload('pdf',sourceBytes);
+ await command('job-start',{mode:'native'});await finishJob();
+ await command('agent-saved-roof-fallback',{consent:true});
+ assert.equal((await command('agent-next')).renderRequest.page,1);
+ const image=png(),imageHash=hash(image),renderFrame={sourceHash:file.hash,page:1,width:720,height:576,rotation:270};
+ const minted=await command('agent-plan-mint',{page:1,hash:imageHash,size:image.length,renderFrame});
+ h.storage.set(minted.upload.bucket+'/'+minted.upload.path,image);
+ await command('agent-plan-register',{page:1,hash:imageHash});
+ await command('agent-next');
+ const scan=h.job.state.attempts[0].scan;
+ const fields={sourceHash:file.hash,imageHash,page:1,scanId:scan.requestId,confirmed:true};
+ const claims=h.claims,calls=h.providerCalls;
+ for(const invalid of [{confirmed:false},{scanId:'stale'},{metres:2}]){
+  await assert.rejects(command('agent-image-scale-override',{...fields,...invalid}),/acknowledge/i);
+ }
+ await command('agent-image-scale-override',fields);
+ const reopened=await command('get'),s=reopened.job.state;
+ assert.deepEqual(s.attempts[0].scan,scan);
+ assert.equal(s.calibration.metres,5);
+ assert.equal(s.scanCalibration.status,'provisional');
+ assert.ok(s.scanCalibration.printedOverride);
+ assert.equal(s.estimatingAgent.stage,'review');
+ assert(reopened.jobReview.tasks.some((t:Data)=>t.id==='calibration:restriction'&&t.status==='held'));
+ const revision=h.job.revision;
+ await command('agent-image-scale-override',fields);
+ assert.equal(h.job.revision,revision);
+ assert.equal(h.claims,claims);
+ assert.equal(h.providerCalls,calls);
+});
+
 test('a new native job records conditional proposed footprint and finishes without a paid call',async()=>{
  reset();ai();
  const {proposal,refs}=conditionalFootprint();

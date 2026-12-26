@@ -1,6 +1,6 @@
 import {activeJobSource,captureActiveSource,currentSourceHash,currentSourceKind,ensureJobSources,markSourceContext,jobReasoningCalls,jobSourceSummaries,jobReferenceEvidence,recommendedJobSource,selectJobSource,sourceHasRunningOperation,sourceStorageSegment,type JobSource} from './job-sources';
 import {startJobPreparation,finishJobSource,finishJobInventory,jobStep} from './job-orchestration';
-import {canUseSavedRoofImageFallback,heldNativeRoofPage,beginAgent,canRetryNativePdf,recoverNativePdf,suggestedImageCalibration,confirmImageCalibration,imagePage,parseRenderFrame} from './agent-intake';
+import {canUseSavedRoofImageFallback,heldNativeRoofPage,beginAgent,canRetryNativePdf,recoverNativePdf,suggestedImageCalibration,confirmImageCalibration,usePrintedImageScale,imagePage,parseRenderFrame} from './agent-intake';
 import {agentCandidateRoof} from '../roofing/agent-candidate';
 import {agentScopeCandidateRoof,prepareAgentScopeDecisions} from './agent-scope';
 import {updateMeasurementGroups} from '../roofing/measurement-entries';
@@ -1034,6 +1034,19 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
     if(failure instanceof AgentDecisionError)receipt={...receipt,id:failure.receiptId??id,usage:failure.usage};
    }
    return {job:await persist(claimed,next,{...prior,running:undefined,receipts:[...prior.receipts,receipt],message})};
+  }
+  if(action==='agent-image-scale-override'){
+   const {plan,source}=s,scan=currentPageScan(s);
+   if(Object.keys(body).some(key=>!['action','id','revision','sourceHash','imageHash','page','scanId','confirmed'].includes(key))||
+      !source||!plan||!scan||sourceKind!=='pdf'||prior.extraction!=='image'||prior.stage!=='review'||
+      body.sourceHash!==sourceHash||body.imageHash!==plan.hash||body.page!==plan.page||body.scanId!==scan.requestId||body.confirmed!==true)
+    throw Error('Acknowledge the warning for the current drawing before using its printed scale.');
+   const binding=usePrintedImageScale(s);
+   if(imageRoofReview(s).printedScaleInUse)return {job:row};
+   await verifyAgentSources(a,row);
+   return {job:await persist(row,{...invalidateAgentReview(s),...binding,agentMaterialPlan:undefined},
+    {...prior,stage:'review',prepared:undefined,componentOptions:undefined,conversation:undefined,
+     message:'Printed working scale saved. Measurements use this provisional scale.'})};
   }
   if(action==='agent-image-scale-evidence'||action==='agent-image-scale-confirm'){
    const plan=s.plan,source=s.source,savedScan=currentPageScan(s),targetId=imageScaleTargetId(s);

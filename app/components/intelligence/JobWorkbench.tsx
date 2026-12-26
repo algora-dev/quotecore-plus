@@ -191,7 +191,8 @@ export function JobWorkbench(props:JobWorkbenchProps){
  const scaleTarget=imageScaleTargetId(s),retainedScan=currentPageScan(s);
  const detectedScale=image?imageScaleEvidenceForState(s):null;
  const reviewDetectedScale=current&&a.stage==='review'&&detectedScale?.origin==='view-observations'&&scanCal?.status!=='owner-confirmed'&&scanCal?.status!=='verified'&&!!detectedScale.views.some(view=>view.spans.length);
- const quickScale=reviewDetectedScale&&!!imageReview?.canConfirmDetectedScale&&!!retainedScan&&!!s.source&&!!s.plan&&a.extraction==='image';
+ const quickScale=current&&a.stage==='review'&&a.extraction==='image'&&!!retainedScan&&!!s.source&&!!s.plan&&
+  (reviewDetectedScale&&!!imageReview?.canConfirmDetectedScale||!!imageReview?.scaleBar&&!!imageReview.scaleIssue&&!imageReview.printedScaleInUse);
  const footprintRequest=current&&kind==='pdf'&&s.source&&sourcePage&&!footprint&&!retryPdf&&!s.attempts.some(attempt=>attempt.state==='running')&&
   processing?.status!=='running'&&(a.stage==='image'||a.stage==='review')&&(!candidate||coverageIssue)&&!s.pdfEvidence?.selection&&(!s.pdfEvidence?.agentCalibration||image)
   ?{sourceHash:s.source.hash,page:sourcePage}:null;
