@@ -348,7 +348,8 @@ function materialReceiptValid(plan:AgentMaterialPlan){
 export function currentMaterialPurchase(s:State,componentId:string,componentRevision:string):MaterialPurchase|null{
  try{
   const plan=s.agentMaterialPlan,settings=s.agentMaterialSettings&&parseAgentMaterialSettings(s.agentMaterialSettings);
-  if(!plan||!settings||plan.unplannedFaces?.length||plan.pendingPitchFaces?.length||plan.adapterVersion!==MATERIAL_ADAPTER_VERSION||settings.componentId!==componentId||settings.componentRevision!==componentRevision||plan.componentId!==componentId||plan.componentRevision!==componentRevision||plan.settingsFingerprint!==digest(settings)||plan.inputFingerprint!==materialInputFingerprint(s,settings)||!materialReceiptValid(plan))return null;
+  // A provisional layout remains available for review, but cannot set purchase quantities.
+  if(!plan||plan.provisional!==false||!settings||plan.unplannedFaces?.length||plan.pendingPitchFaces?.length||plan.adapterVersion!==MATERIAL_ADAPTER_VERSION||settings.componentId!==componentId||settings.componentRevision!==componentRevision||plan.componentId!==componentId||plan.componentRevision!==componentRevision||plan.settingsFingerprint!==digest(settings)||plan.inputFingerprint!==materialInputFingerprint(s,settings)||!materialReceiptValid(plan))return null;
   return plan.purchase!;
  }catch{return null;}
 }

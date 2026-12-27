@@ -42,6 +42,19 @@ function button(html:string,label:string){const found=html.match(new RegExp(`<bu
 test('current source preview can be prepared but final approval starts unchecked',()=>{
  const html=markup(fixture());assert.doesNotMatch(button(html,'Prepare final review'),/disabled/);assert.match(button(html,'Save this review'),/disabled/);assert.match(html,/I reviewed the source drawing, calibration, included scope/);assert.match(html,/Synthetic library roof covering/);
 });
+test('a reopened mismatched covering cannot appear as a current recommendation or confirmable cost',()=>{
+ const f=fixture(),agent=f.state.estimatingAgent!,prepared=agent.prepared!,line=prepared.estimate!.lines[0];
+ f.state.dossier={schemaVersion:1,sourceHash:hash,pageCount:1,truncated:false,engine:'Offline',pages:[{page:1,status:'text',roles:['covering'],hits:[{kind:'covering',line:1,excerpt:'Concrete roof tiles to match existing',degrees:[]}]}]};
+ line.name='Corrugate .40g';
+ prepared.sheetProduct={version:1,componentId:uid,componentRevision:line.componentRevision,family:'corrugated',supported:true,coverMm:760,lineal:true};
+ const stale=markup(f);
+ assert.match(stale,/Refresh prices/);assert.match(stale,/match the existing roof/);
+ assert.doesNotMatch(stale,/Corrugate \.40g|Best match/);
+ assert.match(button(stale,'Prepare final review'),/disabled/);
+ agent.componentSelections=[{requirement:'covering',origin:'owner',libraryId:uid,libraryRevision:line.componentRevision,substitutedProfile:'tile',reason:'Alternative for this job'}];
+ const confirmed=markup(f);assert.match(confirmed,/Job-only substitution/);assert.match(confirmed,/Corrugate \.40g/);
+ assert.doesNotMatch(button(confirmed,'Prepare final review'),/disabled/);
+});
 test('a priced audit-stage job cannot expose final review until the agent reaches review',()=>{
  const f=fixture();f.state.estimatingAgent!.stage='audit';const html=markup(f);assert.match(button(html,'Prepare final review'),/disabled/);assert.match(button(html,'Save this review'),/disabled/);assert.match(html,/Synthetic library roof covering/);
 });

@@ -25,6 +25,7 @@ export type ImagePreview = {
 export type ImageDiagnostics = {
   supportedFaceIds: string[];
   failedJoins: ImageJoin[];
+  toleranceMm?: number;
 };
 export type ImageReviewGroup = ImageDiagnostics & {
   id: string;
@@ -48,9 +49,9 @@ const nativeGap = 1e-6;
 // A scan may contain a reversed edge or one long stroke covering several sides.
 // Match the projected span, never a nearby corner or a crossing stroke. These
 // two pixels are for interpreting labels only and never join separate faces.
-function traceLabels(geometry: Geometry, scale: number) {
+function traceLabels(geometry: Geometry, scale: number, edgeIds:readonly string[]) {
   const marks = geometry.edges.map(({kind, points}, i) => ({
-    id: `scan-edge-${i+1}`, kind,
+    id: edgeIds[i], kind,
     points: points.map(p => [p.x * scale, -p.y * scale, 0] as Vec),
   }));
   return (a: Vec, b: Vec) => {
@@ -196,18 +197,22 @@ function fitPreview(doc: GeometryDocument, layer: string, choices: Direction[], 
   };
   return {failedJoins,preview};
 }
-export function imageScanReview(s: State, {conditionalPreview = true} = {}) {
+export function imageScanReview(s: State, {conditionalPreview = true, previewWithoutFace}: {conditionalPreview?:boolean;previewWithoutFace?:string} = {}) {
  if(!s.source||!s.plan||!s.calibration||s.source.kind==='image'&&s.source.hash!==s.plan.hash)return null;
  if(s.scanCalibration&&(s.scanCalibration.sourceHash!==s.source.hash||s.scanCalibration.imageHash!==s.plan.hash||s.scanCalibration.page!==s.plan.page))return null;
  const scan=currentPageScan(s);
  if(!scan)return null;
  const candidate=currentImageCandidate(s.source,s.plan,scan,s.imagePitchCorrection,s.imageJunctionDecisions);
- const geometry=candidate.pricingGeometry,calibration=parseCalibration(s.calibration,s.plan),m=measure(geometry,calibration);
+ // The optional face filter is used only by the viewer. It is not a scope decision.
+ const faceIds=candidate.pricingFaceIds.filter(id=>id!==previewWithoutFace);
+ const geometry=previewWithoutFace?{...candidate.pricingGeometry,faces:candidate.pricingGeometry.faces.filter((_,index)=>candidate.pricingFaceIds[index]!==previewWithoutFace)}
+  :candidate.pricingGeometry;
+ const calibration=parseCalibration(s.calibration,s.plan),m=measure(geometry,calibration);
  if(!Number.isFinite(m.scale)||m.scale<=0)throw Error('Invalid image calibration');
  const vertices=geometry.faces.reduce((n,f)=>n+f.points.length,0);if(vertices>1200)throw Error('Image roof exceeds native preview limit');
  const layer=`scan:${scan.requestId}:${s.plan.hash}:${JSON.stringify(calibration)}`;
- const plan:GeometryDocument={schemaVersion:1,format:'image',basis:'planar-linework',sourceHash:s.source.hash,engine:'Calibrated image scan / native plane preview',units:'candidate metres from confirmed image scale',origin:[0,0,0],faces:geometry.faces.map((f,i)=>({id:candidate.pricingFaceIds[i],sourceRefs:[`Image scan ${scan.requestId}: face ${candidate.pricingFaceIds[i].slice(10)}`],outer:f.points.map(p=>[p.x*m.scale,-p.y*m.scale,0] as Vec),holes:[]})),inventory:{faces:geometry.faces.length},layers:{},issues:['Image interpretation; unknown openings, concealed surfaces and levels. Relative common eave is an unconfirmed hypothesis.']};
- const labels = traceLabels(geometry,m.scale);
+ const plan:GeometryDocument={schemaVersion:1,format:'image',basis:'planar-linework',sourceHash:s.source.hash,engine:'Calibrated image scan / native plane preview',units:'candidate metres from confirmed image scale',origin:[0,0,0],faces:geometry.faces.map((f,i)=>({id:faceIds[i],sourceRefs:[`Image scan ${scan.requestId}: face ${faceIds[i].slice(10)}`],outer:f.points.map(p=>[p.x*m.scale,-p.y*m.scale,0] as Vec),holes:[]})),inventory:{faces:geometry.faces.length},layers:{},issues:['Image interpretation; unknown openings, concealed surfaces and levels. Relative common eave is an unconfirmed hypothesis.']};
+ const labels = traceLabels(geometry,m.scale,candidate.pricingEdgeIds);
  const base = {
    plan,scanId:scan.requestId,projected:m.plan,gross:m.surface,groupResults:[] as ImageReviewGroup[],
    preview:null,commercialAuthorized:false as const,supportedFaceIds:[] as string[],failedJoins:[] as ImageJoin[],
@@ -271,8 +276,8 @@ export function imageScanReview(s: State, {conditionalPreview = true} = {}) {
   const message = !fit.preview && worst > tolerance*1000
     ? `The remaining join gap of ${worst.toFixed(1)} mm exceeds this image’s preview limit of ${(1000*tolerance).toFixed(1)} mm.`
     : reason;
-  return {...held(message),...fit,datum:fit.preview ? 'preview-assumed' : 'unconfirmed',
-    sheetDirections:choices.map(({plane})=>plane)};
+  return {...held(message),...fit,toleranceMm:tolerance*1000,datum:fit.preview ? 'preview-assumed' : 'unconfirmed',
+    sheetDirections:fit.preview ? choices.map(({plane})=>plane) : sheetDirections};
  });
  const single = groupResults.length === 1 ? groupResults[0] : null;
  return {

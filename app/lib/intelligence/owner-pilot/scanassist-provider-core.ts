@@ -42,7 +42,7 @@ function validateContext(ctx:ScanAssistContext){
  if(!Array.isArray(ctx.rules)||ctx.rules.some(r=>!r||typeof r.subject!=='string'||typeof r.content!=='string'||!Number.isSafeInteger(r.version)||r.version<0)||JSON.stringify(ctx.rules).length>48000)throw Error('Approved image guidance exceeds its supported context');
 }
 
-function labelledImages(ctx:ScanAssistContext,imageDataUrl:string,supportDataUrls:readonly string[],task:object){
+export function labelledImages(ctx:ScanAssistContext,imageDataUrl:string,supportDataUrls:readonly string[],task:object,supportRole='pitch-evidence-only'){
  validateContext(ctx);
  const frames=[ctx.plan,...(ctx.pitchPlans??[])];
  if(supportDataUrls.length!==frames.length-1)throw Error('Each supporting pitch page needs its retained image');
@@ -52,7 +52,7 @@ function labelledImages(ctx:ScanAssistContext,imageDataUrl:string,supportDataUrl
   if(typeof url!=='string'||url.length>Math.ceil(MAX_PNG/3)*4+64||!/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(url))throw Error('A bounded retained PNG is required');
   const pitchHints=ctx.pitchHints?.filter(h=>h.page===page&&Number.isFinite(h.degrees)&&h.degrees>=0&&h.degrees<=75).slice(0,12).map(h=>h.degrees);
   return [
-   {type:'input_text' as const,text:JSON.stringify({...(i===0?task:{}),role:i===0?'primary-roof-plan':'pitch-evidence-only',page,width,height,pitchHints})},
+   {type:'input_text' as const,text:JSON.stringify({...(i===0?task:{}),role:i===0?'primary-roof-plan':supportRole,page,width,height,pitchHints})},
    {type:'input_image' as const,image_url:url,detail:'high' as const}
   ];
  });
@@ -117,7 +117,7 @@ export function recoverScanAssistCandidate(ctx:ScanAssistContext,attempt:Attempt
  }catch{return null;}
 }
 
-function readEnvelope(raw:unknown,previousRequestIds?:string[]){
+export function readEnvelope(raw:unknown,previousRequestIds?:string[],expectedModel:string=AGENT_MODEL){
  if(!object(raw))throw new AgentDecisionError('Image interpretation returned no confirmed response','scan_invalid_response');
  const id=typeof raw.id==='string'&&raw.id.length>0&&raw.id.length<=200?raw.id:null,usage=usageOf(raw.usage);
  // Preserve bounded structured output as failure evidence, never encrypted or
@@ -127,7 +127,7 @@ function readEnvelope(raw:unknown,previousRequestIds?:string[]){
  const fail=(message:string,category:string):never=>{throw new ScanAssistResponseError(message,category,id,usage,retainedOutput);};
  if(raw.status!=='completed')fail('Image interpretation did not complete; retained evidence is unchanged',raw.status==='incomplete'?'scan_incomplete':'scan_provider_failure');
  if(!id||previousRequestIds?.includes(id))fail('Distinct image interpretation receipt required','scan_duplicate_receipt');
- if(raw.model!==undefined&&(typeof raw.model!=='string'||(raw.model!==AGENT_MODEL&&!raw.model.startsWith(AGENT_MODEL+'-'))))fail('Image interpretation used an unexpected model','scan_model_mismatch');
+ if(raw.model!==undefined&&(typeof raw.model!=='string'||(raw.model!==expectedModel&&!raw.model.startsWith(expectedModel+'-'))))fail('Image interpretation used an unexpected model','scan_model_mismatch');
  if(!Array.isArray(raw.output)||raw.output.length>12||raw.output.some(v=>!object(v)))fail('Invalid image interpretation output','scan_invalid_response');
  const output=raw.output as Record<string,unknown>[];
  if(output.some(item=>item.type!=='message'&&item.type!=='reasoning'))fail('Image interpretation returned an unsupported action','scan_unexpected_action');
@@ -139,7 +139,7 @@ function readEnvelope(raw:unknown,previousRequestIds?:string[]){
  if(content.some(c=>c.type==='refusal'))fail('Image interpretation declined this source; retained evidence is unchanged','scan_refusal');
  if(content.length!==1||content[0].type!=='output_text'||typeof content[0].text!=='string'||content[0].text.length>200000)fail('Image interpretation did not return the geometry contract','scan_invalid_geometry');
  const rawOutput=content[0].text as string;
- return {id:id!,usage,rawOutput,fail};
+ return {id:id!,usage,rawOutput,fail,model:raw.model};
 }
 
 export function parseScanAssistResponse(ctx:ScanAssistContext,raw:unknown,record:ScanAssistRecord):ScanAssistResult{

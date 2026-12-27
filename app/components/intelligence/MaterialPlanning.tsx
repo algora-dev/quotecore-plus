@@ -72,13 +72,14 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
  const purchase=visible?.status==='prepared'?visible.purchase:undefined;
  const partial=visible?.unplannedFaces?.length?visible.unplannedFaces:undefined;
  const pendingPitches=visible?.pendingPitchFaces;
- const requiresReview=!!(partial||pendingPitches?.length);
+ const requiresReview=!!(visible?.provisional||partial||pendingPitches?.length);
  const extraCover=purchase?purchase.suppliedCoverAreaM2-purchase.netRoofAreaM2:0;
  const excessPercent=purchase&&extraCover>=2?100*extraCover/purchase.netRoofAreaM2:0;
  const usageNotice=purchase&&excessPercent>=15?<p className="qc-owner-warning">Review material allowance. The cut list uses <strong>{Math.round(excessPercent)}% extra cover</strong> ({fmt(purchase.suppliedCoverAreaM2)} m² of sheet cover for {fmt(purchase.netRoofAreaM2)} m² of measured sloped roof). Check the layout before pricing.</p>:null;
  const previewProblem=previewError||(visible?.status==='held'?visible.reason:undefined);
  const allowances=visible?.newStockAllowances;
  const unavailable=<>
+  {visible?.provisional&&<p className="qc-owner-warning">Provisional scale. Confirm the drawing scale before applying sheet lengths to pricing.</p>}
   {pendingPitches?.length ? <p className="qc-owner-warning">Sheet lengths and offcuts include the new ridge. Confirm the pitches for {pendingPitches.join(', ')} before applying the cut list to pricing.</p> : null}
   {partial?<p className="qc-owner-warning">Cut lengths are ready for the checked faces. Review the roof shape, pitch or fall for {partial.join(', ')} to complete the order. Quote pricing can continue from measured quantities.</p>:previewProblem?<p className="qc-owner-warning">{previewProblem}</p>:null}
  </>;
@@ -218,7 +219,6 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
      <div className="qc-intel-kpi"><strong>{fmt(purchase.purchasedLinealM)} lm</strong><span>Total purchased lineal metres</span></div>
      <div className="qc-intel-kpi"><strong>{fmt(purchase.suppliedCoverAreaM2)} m²</strong><span>Supplied cover ({fmt(purchase.netRoofAreaM2)} m² roof surface)</span></div>
     </div>
-    {visible?.provisional&&<p className="qc-owner-warning">Provisional scale. Sheet lengths and prices will recalculate when you confirm the real scale.</p>}
 
     {/* Cut List View (Derived directly from Offcuts engine purchase.purchaseRows) */}
     {(viewMode==='cutlist'||viewMode==='all')&&<section className="qc-owner-card" aria-label="Authoritative sheet cut list">

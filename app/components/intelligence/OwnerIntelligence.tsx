@@ -279,7 +279,7 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
   try{
    if(action==='native-quote-edit-approve')return await request({action,id:latestRow.current.id,revision:latestRow.current.revision,...fields});
    if(action==='business-preference-save'){const result=await request({action,...fields});await load(latestRow.current.id);return result;}
-   const prepared=action==='agent-image-pitch-evidence'&&fields.consent===true?await preparePitchPages(latestRow.current,true):latestRow.current;
+   const prepared=['agent-image-pitch-evidence','agent-image-junction-evidence'].includes(action)&&fields.consent===true?await preparePitchPages(latestRow.current,true):latestRow.current;
    let current=await mutate(prepared,action,fields);
    if(action==='job-scope'){
      if(current.state.jobSources){const previous=current.state.jobSources.processing;current=await mutate(current,'job-start',{mode:previous?.mode??'native',consent:previous?.consent??false});await advancePreparedJob(current,true);}

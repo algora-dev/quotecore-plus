@@ -1,6 +1,7 @@
 /** Shared by the workbench and native costing. Only the server builds a
  * product binding from the active collection. No solver or DB dependencies. */
-import { classifyRoofComponent, type ProfileFamily, type RoofComponentMetadata } from './component-vocabulary';
+import { classifyRoofComponent, coveringDrawingPage, type ProfileFamily, type RoofComponentMetadata } from './component-vocabulary';
+import type { State } from '../owner-pilot/core';
 
 export type SheetProduct = {
   version: 1;
@@ -19,6 +20,20 @@ type DrawingProfile = ProfileFamily | 'ambiguous' | null;
 type Geometry = { faces: readonly { pitch: number | null; gross: number | null }[] };
 const nonSheet = (family: DrawingProfile) =>
   family === 'tile' || family === 'shingle' || family === 'membrane';
+
+/** An owner can quote an alternative for this job only. A business preference,
+ * agent choice, or confirmation for an earlier product cannot substitute it. */
+export function ownerConfirmedSubstitution(
+  state: State, profile: DrawingProfile, product: SheetProduct | undefined,
+): boolean {
+  const agent = state.estimatingAgent, page = coveringDrawingPage(state);
+  return !!profile && profile !== 'ambiguous' && !!product && product.family !== profile &&
+    !!state.source && !!agent && agent.sourceHash === state.source.hash &&
+    (agent.page === null || agent.page === page) &&
+    !!agent.componentSelections?.some(choice => choice.origin === 'owner' && choice.requirement === 'covering' &&
+      choice.libraryId === product.componentId && choice.libraryRevision === product.componentRevision &&
+      choice.substitutedProfile === profile);
+}
 
 export function sheetProductBinding(row: Record<string, unknown>, revision: string, metadata?: RoofComponentMetadata): SheetProduct {
   const identity = classifyRoofComponent(row, metadata);
@@ -42,7 +57,9 @@ export function sheetPlanningIssue(
   product: SheetProduct | undefined,
   profile: DrawingProfile,
   roof?: Geometry | null,
+  state?: State,
 ): string | null {
+  if (state && product?.family && ownerConfirmedSubstitution(state, profile, product)) profile = product.family;
   if (profile === 'ambiguous') return 'Separate the roof systems before planning sheet lengths for a mixed roof.';
   if (nonSheet(profile) || (product && nonSheet(product.family)))
     return 'This covering uses material quantities and its product pricing units. Sheet planning only applies to long-run roofing.';

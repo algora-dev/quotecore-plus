@@ -14,6 +14,9 @@ import {clearSplitFacePitches,prepareImagePitchCorrection} from './image-correct
 import {cadAssessment} from './source-engine-adapters';
 import {prepareScanAssistCandidate,preparePitchEvidenceRequest,verifiedScanAssistImage} from './scanassist-provider.server';
 import {PITCH_REVIEW_PROMPT_VERSION,recoverScanAssistCandidate,ScanAssistResponseError} from './scanassist-provider-core';
+import {junctionModel,junctionProviderReady,prepareJunctionEvidenceRequest} from './junction-provider.server';
+import {JUNCTION_PROMPT_VERSION,JUNCTION_REASONING} from './junction-evidence';
+import {JUNCTION_REVIEW_LIMIT,junctionReviewTargets,savedJunctionEvidence} from './image-junction-review';
 import {currentPitchRefresh,pendingPitchPages,retainedPitchPlans} from './pitch-support-pages';
 import {analyzeImageScale,buildRetainedImageScaleEvidence,IMAGE_SCALE_PROMPT_VERSION} from './image-scale-provider.server';
 import {imageRoofReview,nativeIndependentRoofSpan,imageScaleEvidenceForState} from './image-scale-evidence';
@@ -146,9 +149,9 @@ async function verifyActiveSource(a:Access,row:Row){
 }
 /** Read immutable same-source attachments only. The active asset, scan page,
  * calibration and native measurements always belong to the roof plan. */
-async function readPitchSupport(a:Access,row:Row){
+async function readPitchSupport(a:Access,row:Row,includeChecked=false){
  const s=row.state,pending=pendingPitchPages(s);
- const candidates=retainedPitchPlans(s).filter(plan=>pending.includes(plan.page));
+ const candidates=retainedPitchPlans(s).filter(plan=>includeChecked||pending.includes(plan.page));
  const downloaded=await Promise.all(candidates.map(async plan=>{
   const asset=plan.asset??'source.png';
   const download=async()=>a.db.storage.from(bucket).download(`${a.company}/${a.user}/${row.id}/${sourceStorageSegment(s)}${asset}`);
@@ -995,6 +998,47 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    }catch(error){trace?.log('execute','error',error);next={...prior,running:undefined,stage:'review',triage:{...triage,status:'failed'},receipts:[...prior.receipts,{id:error instanceof AgentDecisionError?error.receiptId??id:id,model:AGENT_MODEL,tool:null,usage:error instanceof AgentDecisionError?error.usage:null,status:'failed',ruleVersions:[],reasoning:AGENT_REASONING,promptVersion:PAGE_TRIAGE_PROMPT_VERSION}],message:'Page routing did not complete. The request is retained; choose a roof-plan page in review without repeating it.'};}
    return {job:await persist(claimed,claimed.state,next)};
   }
+  if(action==='agent-image-junction-evidence'){
+   const {source,plan}=s,scan=currentPageScan(s);
+   if(Object.keys(body).some(key=>!['action','id','revision','sourceHash','imageHash','page','scanId','edgeId','consent'].includes(key))||
+      !source||!plan||!scan||sourceKind!=='pdf'||prior.stage!=='review'||prior.extraction!=='image'||prior.page!==plan.page||
+      body.sourceHash!==source.hash||body.imageHash!==plan.hash||body.page!==plan.page||body.scanId!==scan.requestId||
+      s.jobSources?.processing?.status==='running'||body.consent!==true)
+    throw Error('Open the current saved roof and authorize one junction evidence check.');
+   const view=buildRoofReview(s);
+   const review=view&&junctionReviewTargets(s,view).find(item=>item.target.edgeId===body.edgeId);
+   if(!review)throw Error('Choose a current roof join that needs investigation.');
+   if(savedJunctionEvidence(s,review))return {job:row};
+   const active=s.attempts.find(attempt=>attempt.scan?.requestId===scan.requestId);
+   if(!active)throw Error('The current roof interpretation changed.');
+   if(!junctionProviderReady()||jobAllowanceExhausted(s,a,host)||intelligenceAllowanceExhausted(await budget(a,host)))
+    throw Error('Check the AI connection and request allowance before reviewing this junction.');
+   const {images,pitchPlans}=await readPitchSupport(a,row,true);
+   const [image,original]=await Promise.all([bytes(a,row,'png'),agentSourceBytes(a,row)]);
+   const request=prepareJunctionEvidenceRequest({source,plan,pitchPlans,scope:s.scope,rules:[]},scan,review.target,image,original,images);
+   const id=randomUUID(),at=new Date().toISOString(),model=junctionModel();
+   const running={...prior,running:{id,at,model,effort:JUNCTION_REASONING,ruleVersions:[],promptVersion:JUNCTION_PROMPT_VERSION},revision:row.revision+1} satisfies EstimatingAgent;
+   const {data:claim,error}=await a.db.rpc('claim_intelligence_owner_scan',{p_company:a.company,p_user:a.user,p_job:row.id,p_revision:row.revision,p_cap:callCap(a,host),p_state:captureActiveSource({...s,estimatingAgent:running})});
+   if(error||!Array.isArray(claim)||claim.length!==1)throw Error('Junction review did not start. Check saved progress and the workspace allowance.');
+   const claimed=claim[0] as Row;
+   let receipt:AgentReceipt={id,model,tool:null,usage:null,status:'failed',ruleVersions:[],reasoning:JUNCTION_REASONING,promptVersion:JUNCTION_PROMPT_VERSION};
+   let next=claimed.state,message='The junction check did not complete. Your roof is saved. AI usage may have occurred.';
+   try{
+    const fresh=await authorize(host);
+    if(fresh.company!==a.company||fresh.user!==a.user||!agentEnabled()||!junctionProviderReady())throw Error('Intelligence access changed');
+    const previousIds=[...prior.receipts.map(r=>r.id),...s.attempts.flatMap(x=>[x.scan?.requestId,x.receipt?.requestId].filter((id):id is string=>!!id))];
+    const result=await request(previousIds);
+    receipt={...receipt,id:result.id,model:result.model,status:'complete',usage:result.usage};
+    const saved={key:review.key,requestId:result.id,at,evidence:result.evidence};
+    next={...next,attempts:next.attempts.map(attempt=>attempt.id===active.id?{...attempt,
+     junctionReviews:[...(attempt.junctionReviews??[]).filter(item=>item.key!==review.key).slice(-(JUNCTION_REVIEW_LIMIT-1)),saved]}:attempt)};
+    message='Junction evidence is ready to review on the plan and elevations.';
+   }catch(failure){
+    trace?.log('execute','error',failure);
+    if(failure instanceof AgentDecisionError)receipt={...receipt,id:failure.receiptId??id,usage:failure.usage,failure:failure.category};
+   }
+   return {job:await persist(claimed,next,{...prior,running:undefined,receipts:[...prior.receipts,receipt],message})};
+  }
   if(action==='agent-image-pitch-evidence'){
    const {source,plan}=s,scan=currentPageScan(s);
    if(Object.keys(body).some(key=>!['action','id','revision','sourceHash','imageHash','page','scanId','consent'].includes(key))||
@@ -1251,7 +1295,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    const lib=await readOwnerCostLibrary(a,client),component=lib.rows.find(r=>r.id===sheet.componentId);
    if(!component||recordDigest(component)!==sheet.componentRevision)throw Error('Refresh pricing to check the current covering and its stock rules.');
    const product=sheetProductBinding(component,sheet.componentRevision,lib.metadata);
-   const issue=sheetPlanningIssue(product,coveringProfileEvidence(s),agentScopeCandidateRoof(s));
+   const issue=sheetPlanningIssue(product,coveringProfileEvidence(s),agentScopeCandidateRoof(s),s);
    if(issue)throw Error(issue);
    const preview=action==='agent-material-preview';
    if(preview&&(body.componentId!==sheet.componentId||body.componentRevision!==sheet.componentRevision))throw Error('The preview product changed. Refresh prices.');
@@ -1272,6 +1316,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    }
    const next={...invalidateAgentReview(s),agentMaterialSettings:settings,agentMaterialPlan:undefined,agentMaterialPreferenceOrigin:undefined,agentMaterialPreferenceDismissal:undefined};
    const agentMaterialPlan=prepareAgentMaterialPlan(next,settings);
+   if(agentMaterialPlan.provisional)throw Error('Confirm the drawing scale before applying sheet lengths to pricing. The provisional layout is available for review.');
    const uncheckedFaces=[...(agentMaterialPlan.unplannedFaces??[]),...(agentMaterialPlan.pendingPitchFaces??[])];
    if(uncheckedFaces.length)throw Error('Finish checking '+uncheckedFaces.join(', ')+' before applying sheet quantities to quote pricing.');
    const nextState=stateForAgent(row,{...next,agentMaterialPlan},{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,message:agentMaterialPlan.status==='prepared'?'Native sheet plan retained. Pricing purchased material while retaining measured installation quantities.':'Measured roof retained. Sheet planning needs review: '+agentMaterialPlan.reason});
@@ -1325,7 +1370,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    const drawingProfile=coveringProfileEvidence(s);
    const substitution=req==='covering'&&drawingProfile&&drawingProfile!=='ambiguous'&&body.confirmProfile===drawingProfile?drawingProfile:undefined;
    let finalMemoryRevision=memory.revision;
-   if(body.rememberForBusiness===true){
+   if(body.rememberForBusiness===true&&!substitution){
     try{
      const {client,access}=await requestIntelligenceNativeAccess('p3');
      if(access.companyId===a.company&&access.userId===a.user&&access.permissions.settings==='edit'){

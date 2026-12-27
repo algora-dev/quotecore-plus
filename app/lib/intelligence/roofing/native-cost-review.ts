@@ -6,7 +6,7 @@ import {prepareAgentRoofReview,restoredAgentRoof,agentGeometryFingerprint,parseA
 import {agentCandidateRoof} from './agent-candidate';
 import {currentAgent,type AgentComponentSelection} from '../owner-pilot/estimating-agent';
 import {captureActiveSource} from '../owner-pilot/job-sources';
-import {classifyRoofComponent,coveringProfileEvidence,requirementKeyword,type RoofComponentMetadata,type ProfileFamily} from './component-vocabulary';
+import {classifyRoofComponent,coveringEvidence,coveringProfileEvidence,coveringReviewAdvice,requirementKeyword,type RoofComponentMetadata,type ProfileFamily} from './component-vocabulary';
 import {proposalRequirementsRoof} from './proposal-requirements';
 import {requestedRequirements} from './intake-scope';
 import type {State} from '../owner-pilot/core';
@@ -21,7 +21,7 @@ import {computeQuoteTotals,type QuoteComponent} from '../../pricing/engine';
 import {isUuid} from '../../smart-assistant/v2/contracts';
 import {preferredComponent,inheritedStockSettingsIssue,type BusinessMemoryView} from '../owner-pilot/business-memory';
 import {measurementReview,type ResolvedMeasurementGroup} from './measurement-entries';
-import {sheetPlanningIssue,sheetProductBinding} from './sheet-eligibility';
+import {ownerConfirmedSubstitution,sheetPlanningIssue,sheetProductBinding} from './sheet-eligibility';
 import {currentMaterialPurchase} from './agent-material-plan';
 type Row=Record<string,unknown>;
 export type CostJob={id:string;revision:number;state:State};
@@ -139,6 +139,7 @@ export function costPreview(company:string,user:string,job:CostJob,source:unknow
 /** Internal calculator reused by canonical review and non-confirmable proposal preparation. */
 function calculateCostForRoof(company:string,user:string,job:CostJob,roof:CanonicalRoof,lib:CostLibrary,raw:unknown,methods?:ReturnType<typeof methodStatus>,requested?:ReadonlySet<string>){
  const options=costOptionsForRoof(company,job,roof,lib,undefined,requested),requirements=requirementReview(roof,job.state.roofScopeHistory);
+ const evidence=coveringEvidence(job.state),coveringAdvice=coveringReviewAdvice(evidence);
  const input=record(raw,'conditional cost review',['sourceFingerprint','selections']);ensure(input.sourceFingerprint===roof.inputFingerprint,'measurement source changed');
  const order=job.state.estimatingAgent?lib.businessMemory?.preferences.quote?.sectionOrder??[]:[];
  const selections=list(input.selections,'cost selections',(v):CostSelection=>{const r=record(v,'component selection',['requirement','libraryId','libraryRevision','reason','zeroMaterialApproved','zeroLabourApproved','method']);ensure(isUuid(r.libraryId)&&typeof r.zeroMaterialApproved==='boolean'&&typeof r.zeroLabourApproved==='boolean','component and explicit zero choices');return {requirement:choice(r.requirement,'requirement',supported),libraryId:String(r.libraryId),libraryRevision:hash(r.libraryRevision,'component revision'),reason:text(r.reason,'job method and source reason',500).trim(),zeroMaterialApproved:r.zeroMaterialApproved,zeroLabourApproved:r.zeroLabourApproved,...(r.method!==undefined?{method:parseMethodRef(r.method)}:{})};},20).sort((a,b)=>(order.includes(a.requirement)?order.indexOf(a.requirement):order.length)-(order.includes(b.requirement)?order.indexOf(b.requirement):order.length)||a.requirement.localeCompare(b.requirement));
@@ -157,21 +158,23 @@ function calculateCostForRoof(company:string,user:string,job:CostJob,roof:Canoni
   if(s.requirement==='labour')ensure(option.measurementGroups.every(g=>!g.waste||g.waste.type==='none'||g.waste.value===0),'Standalone labour uses measured installed area. Remove this waste override; review productivity through the labour rate.');
   const entries=measuredEntries(roof,option.measurementGroups);
   if(s.requirement==='covering'){
-   const family=coveringProfileEvidence(job.state);
-   const owner=job.state.estimatingAgent?.componentSelections?.find(c=>c.requirement==='covering'&&c.origin==='owner'&&c.libraryId===s.libraryId&&c.libraryRevision===s.libraryRevision);
-   if(job.state.estimatingAgent&&family){
+   const family=evidence.family,product=sheetProductBinding(l,s.libraryRevision,lib.metadata);
+   if(job.state.estimatingAgent){
     const identity=classifyRoofComponent(l,lib.metadata);
-    ensure(family!=='ambiguous','Separate the mixed covering systems before pricing a whole-roof product.');
-    ensure(!identity.conflict&&(identity.family===family||owner?.substitutedProfile===family),'Confirm the change of roof profile for this job or choose a matching product.');
+    ensure(l.is_system===false&&!identity.conflict&&(!identity.requirement||identity.requirement==='covering'),'Choose an active roof covering product with an unambiguous role.');
+    if(family&&family!==product.family){
+     ensure(ownerConfirmedSubstitution(job.state,family,product),coveringAdvice!);
+     s.reason='Owner confirmed a substitution for the '+family+' covering on this job only.';
+    }
    }
    const inheritedIssue=inheritedStockSettingsIssue(job.state.agentMaterialSettings,job.state.agentMaterialPreferenceOrigin,lib.businessMemory,
     {componentId:s.libraryId,componentRevision:s.libraryRevision,sheetProfile:{coverMm:good(l.cover_width_mm)&&l.cover_width_mm>0?l.cover_width_mm:null}});
    ensure(!inheritedIssue,inheritedIssue??'Current inherited stock rules required.');
    if(job.state.agentMaterialSettings){
-    const product=sheetProductBinding(l,s.libraryRevision,lib.metadata);
-    const issue=sheetPlanningIssue(product,family,roof);
+    const issue=sheetPlanningIssue(product,family,roof,job.state);
     ensure(!issue,issue??'The covering is ineligible for sheet planning.');
     ensure(product.coverMm===job.state.agentMaterialSettings.profile.coverMm,'The saved sheet purchase plan has a different effective cover. Rebuild it or use the measured area.');
+    ensure(!job.state.agentMaterialPlan?.provisional,'Confirm the drawing scale before using the provisional sheet lengths for pricing.');
    }
   }
   const purchase=s.requirement==='covering'&&job.state.agentMaterialSettings?currentMaterialPurchase(job.state,s.libraryId,s.libraryRevision):null;
@@ -184,7 +187,7 @@ function calculateCostForRoof(company:string,user:string,job:CostJob,roof:Canoni
  const totals=computeQuoteTotals(lines as unknown as QuoteComponent[],{materialMarginPct:0,labourMarginPct:0,taxRate:0});ensure(good(totals.subtotal),'native cost subtotal');
  const receipt=job.state.agentRoofReview;
  const agentSourceReview=receipt?.version===2&&receipt.geometryFingerprint===roof.inputFingerprint?{version:2 as const,source:receipt.source,geometryFingerprint:receipt.geometryFingerprint,actor:receipt.actor}:undefined;
- const data={schemaVersion:1 as const,company,user,jobId:job.id,jobRevision:job.revision,source:roof.source as RoofSource,sourceHash:roof.sourceHash,sourceFingerprint:roof.inputFingerprint,sourceLocator:roof.locator,collectionId:String(lib.collection.id),collectionRevision:digest(lib.collection),currency:built.currency,selections,lines,...(agentSourceReview?{agentSourceReview}:{}),...(job.state.estimatingAgent&&lib.businessMemory?{businessMemoryRevision:lib.businessMemory.revision,quotePreference:lib.businessMemory.preferences.quote}:{}),unresolved:requirements.filter(r=>r.applicability!=='excluded'&&!selections.some(s=>s.requirement===r.id)).map(r=>({id:r.id,label:r.label,applicability:r.applicability,reason:r.reason})),costs:{material:totals.totalMaterials,labour:totals.totalLabour,direct:totals.subtotal},quantityApproved:false as const,commercialAuthorized:false as const,customerQuoteTotal:null,complete:false as const};
+ const data={schemaVersion:1 as const,company,user,jobId:job.id,jobRevision:job.revision,source:roof.source as RoofSource,sourceHash:roof.sourceHash,sourceFingerprint:roof.inputFingerprint,sourceLocator:roof.locator,collectionId:String(lib.collection.id),collectionRevision:digest(lib.collection),currency:built.currency,selections,lines,...(agentSourceReview?{agentSourceReview}:{}),...(job.state.estimatingAgent&&lib.businessMemory?{businessMemoryRevision:lib.businessMemory.revision,quotePreference:lib.businessMemory.preferences.quote}:{}),unresolved:requirements.filter(r=>r.applicability!=='excluded'&&!selections.some(s=>s.requirement===r.id)).map(r=>({id:r.id,label:r.label,applicability:r.applicability,reason:r.id==='covering'&&coveringAdvice&&r.quantity?.value?coveringAdvice:r.reason})),costs:{material:totals.totalMaterials,labour:totals.totalLabour,direct:totals.subtotal},quantityApproved:false as const,commercialAuthorized:false as const,customerQuoteTotal:null,complete:false as const};
  return {...data,fingerprint:digest(data)};
 }
 /** Prepare a non-confirmable estimate from requested scope and the current canonical source.
@@ -203,7 +206,7 @@ export function prepareProposalCosts(company:string,user:string,job:CostJob,lib:
 }
 function prepareForRoof(company:string,user:string,job:CostJob,roof:CanonicalRoof,lib:CostLibrary,methods?:ReturnType<typeof methodStatus>){
  const requested=requestedRequirements(job.state.scope),options=costOptionsForRoof(company,job,roof,lib,methods,requested);
- const family=coveringProfileEvidence(job.state);
+ const evidence=coveringEvidence(job.state),family=evidence.family,coveringAdvice=coveringReviewAdvice(evidence);
  const mixedSlope=roof.faces.some(f=>f.pitch===0)&&roof.faces.some(f=>f.pitch!==null&&f.pitch>0);
  const selections:CostSelection[]=[],held:{requirement:string;reason:string}[]=(lib.businessMemory?.conflicts??[]).map(c=>({requirement:'business-guidance',reason:`${c.subject}: ${c.reason}`}));
  const agent=job.state.estimatingAgent,chosen=agent?.componentSelections??[];
@@ -248,7 +251,7 @@ function prepareForRoof(company:string,user:string,job:CostJob,roof:CanonicalRoo
   const rawOption=options.requirements.find(r=>r.id===c.requirement);
   const item=c.origin==='owner'?(option?.items.find(i=>i.id===c.libraryId&&i.revision===c.libraryRevision)??rawOption?.items.find(i=>i.id===c.libraryId&&i.revision===c.libraryRevision)):option?.items.find(i=>i.id===c.libraryId&&i.revision===c.libraryRevision);
   const index=proposed.findIndex(s=>s.requirement===c.requirement);if(index>=0)proposed.splice(index,1);
-  if(!option||!item||typeof c.reason!=='string'||!c.reason.trim()||c.reason.length>500){held.push({requirement:c.requirement,reason:'Chosen component is stale, incompatible or unavailable. Review the current library choice.'});continue;}
+  if(!option||!item||typeof c.reason!=='string'||!c.reason.trim()||c.reason.length>500){held.push({requirement:c.requirement,reason:c.requirement==='covering'&&coveringAdvice?coveringAdvice:'Chosen component is stale, incompatible or unavailable. Review the current library choice.'});continue;}
   attempted.push(c);
   if(c.origin==='owner'&&lib.businessMemory){
    const pref=preferredComponent(lib.businessMemory,option.requirement,family,{collectionId:String(lib.collection.id),collectionRevision:options.collectionRevision,currency:lib.currency,items:option.items});
@@ -270,9 +273,8 @@ function prepareForRoof(company:string,user:string,job:CostJob,roof:CanonicalRoo
   // emit an unnecessary hold for a separate standalone labour component.
   if(r.id==='labour'&&preview&&preview.costs.labour>0)continue;
   const relevant=lib.rows.filter(l=>classifyRoofComponent(l,lib.metadata).requirement===r.id);
-  const mismatch=r.id==='covering'&&family&&relevant.some(l=>{const c=classifyRoofComponent(l,lib.metadata);return c.family&&c.family!==family;});
   const problem=relevant.map(capabilityReason).find(Boolean);
-  held.push({requirement:r.id,reason:r.measurementHeld?(options.measurementReview.staleReason??'Individual source measurements do not reconcile; review this requirement before grouping or costing.'):mismatch?`The drawing specifies ${family} roofing. Review the selected product profile or confirm an appropriate substitution.`:problem??'Choose a current compatible component for this requirement.'});
+  held.push({requirement:r.id,reason:r.measurementHeld?(options.measurementReview.staleReason??'Individual source measurements do not reconcile; review this requirement before grouping or costing.'):r.id==='covering'&&coveringAdvice?coveringAdvice:problem??'Choose a current compatible component for this requirement.'});
  }
  for(const r of requirementReview(roof,job.state.roofScopeHistory))if(requested.has(r.id)&&r.applicability!=='excluded'&&!options.requirements.some(x=>x.id===r.id))held.push({requirement:r.id,reason:r.quantity?'Native automatic costing does not support this requirement yet.':r.reason});
  const coveringChoice=proposed.find(s=>s.requirement==='covering');
@@ -280,7 +282,7 @@ function prepareForRoof(company:string,user:string,job:CostJob,roof:CanonicalRoo
  // The current product is useful for fixing a held/stale sheet plan. Expose
  // only its verified display/profile fields, never a stale cost or receipt.
  const sheetProduct=coveringRow?sheetProductBinding(coveringRow,digest(coveringRow),lib.metadata):undefined;
- const sheetComponent=coveringRow&&!sheetPlanningIssue(sheetProduct,family,roof)?{componentId:String(coveringRow.id),componentRevision:digest(coveringRow),name:String(coveringRow.name),sheetProfile:{coverMm:good(coveringRow.cover_width_mm)&&coveringRow.cover_width_mm>0?coveringRow.cover_width_mm:null}}:null;
+ const sheetComponent=coveringRow&&!sheetPlanningIssue(sheetProduct,family,roof,job.state)?{componentId:String(coveringRow.id),componentRevision:digest(coveringRow),name:String(coveringRow.name),sheetProfile:{coverMm:good(coveringRow.cover_width_mm)&&coveringRow.cover_width_mm>0?coveringRow.cover_width_mm:null}}:null;
  const estimate=preview?{currency:preview.currency,lines:preview.lines,costs:preview.costs,sourceFingerprint:preview.sourceFingerprint,jobRevision:preview.jobRevision,commercialAuthorized:false as const}:null;
  return {estimate,...(sheetProduct?{sheetProduct}:{}),...(sheetComponent?{sheetComponent}:{}),selections:preview?preview.selections:[],componentOptions:candidates.map(c=>({...c,items:c.items.filter(i=>!attempted.some(s=>s.requirement===c.requirement&&s.libraryId===i.id&&s.libraryRevision===i.revision))})).filter(c=>c.items.length&&!selections.some(s=>s.requirement===c.requirement)),held,...(componentChoiceNotices.length?{componentChoiceNotices}:{}),...(reconfirmComponentRequirements.length?{reconfirmComponentRequirements:[...new Set(reconfirmComponentRequirements)]}:{}),requirements:requirementReview(roof,job.state.roofScopeHistory).filter(r=>requested.has(r.id)),quotePreference:lib.businessMemory?.preferences.quote??null,businessMemoryRevision:lib.businessMemory?.revision??null,commercialAuthorized:false as const};
 }

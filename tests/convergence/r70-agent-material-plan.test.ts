@@ -64,10 +64,11 @@ test('evidenced aggregate and equivalent component previews produce one complete
 const fixture=process.env.QC_R70_CANDIDATE_STATE;
 test('private automatic roof candidate reaches native offcuts using explicitly hypothetical profile; recalibration revokes receipt',{skip:!fixture},()=>{
  const s=JSON.parse(readFileSync(fixture!,'utf8')) as State,rule=settings(s.source!.hash),plan=prepareAgentMaterialPlan(s,rule);assert.equal(plan.status,'prepared',plan.reason);assert.equal(plan.groups.flatMap(g=>g.faceIds).length,10);assert.ok(plan.purchase!.purchaseRows.length);assert.ok(plan.purchase!.warnings.some(w=>w.includes('catchments')));assert.equal(plan.commercialAuthorized,false);
- const saved={...s,agentMaterialSettings:rule,agentMaterialPlan:plan};assert.deepEqual(currentMaterialPurchase(JSON.parse(JSON.stringify(saved)),component,revision),plan.purchase);
+ const saved={...s,agentMaterialSettings:rule,agentMaterialPlan:plan};assert.deepEqual(currentMaterialPurchase(JSON.parse(JSON.stringify(saved)),component,revision),plan.provisional?null:plan.purchase);
  const p=s.pdfEvidence!,changed:State={...saved,pdfEvidence:{...p,agentCalibration:nextCalibration(p.document,{...p.agentCalibration!,denominator:200,method:'provisional',refs:[]},p.agentCalibration)}};
  assert.equal(currentMaterialPurchase(changed,component,revision),null);
  const doubled=prepareAgentMaterialPlan(changed,rule);assert.equal(doubled.status,'prepared',doubled.reason);assert.equal(doubled.provisional,true);near(doubled.purchase!.netRoofAreaM2,plan.purchase!.netRoofAreaM2*4);assert.equal(doubled.purchase!.effectiveCoverMm,750);assert.ok(doubled.purchase!.newSheets>plan.purchase!.newSheets);assert.notEqual(doubled.purchase!.receiptFingerprint,plan.purchase!.receiptFingerprint);
+ assert.equal(currentMaterialPurchase({...changed,agentMaterialPlan:doubled},component,revision),null);
 });
 
 test('one sheet calculation supplies the native map and cut receipt, and cached maps never re-solve',()=>{

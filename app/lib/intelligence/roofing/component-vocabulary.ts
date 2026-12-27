@@ -2,6 +2,8 @@
  * native takeoff slots and Assistant concept assignments. No new user store.
  * Classification is discovery, not a specification or substitution approval. */
 import {ROOF_REQUIREMENTS,type RequirementId} from './requirements';
+import {currentPageScan} from '../owner-pilot/page-image-binding';
+import type {State} from '../owner-pilot/core';
 import {normalizeConceptAlias,BUILTIN_CONCEPTS,type AssistantConcept} from '../../smart-assistant/workflow-controller/vocabulary';
 export type RoofComponentMetadata={concepts:readonly AssistantConcept[];assignments:readonly {id:string;collectionId:string;conceptKey:string|null}[];available:boolean};
 export type RoofLibraryRow={id?:unknown;name?:unknown;collection_id?:unknown;measurement_type?:unknown;takeoff_slot?:unknown;assistant_call_name?:unknown};
@@ -53,9 +55,65 @@ export function discoveryMatches(rows:readonly RoofLibraryRow[],collections:Read
  return ROOF_REQUIREMENTS.map(([id,label])=>({id,label,items:classified.filter(({row,classification:c})=>!c.conflict&&c.requirement===id&&measurementCompatible(id,row.measurement_type)).sort((a,b)=>Number(b.classification.explicit)-Number(a.classification.explicit)).slice(0,6).map(({row,classification:c})=>({name:String(row.name),library:collections.get(row.collection_id)??'Unknown collection',type:String(row.measurement_type),family:c.family,evidence:c.evidence}))}));
 }
 
-/** Selected-page evidence only. A product mention elsewhere is not a roof specification. */
-export function coveringProfileEvidence(state:import('../owner-pilot/core').State):ProfileFamily|'ambiguous'|null{
- const page=state.pdfNativePage??state.plan?.page;const d=state.dossier;if(!d||d.sourceHash!==state.source?.hash||!page)return null;
- const families=[...new Set(d.pages.find(p=>p.page===page&&!p.drawingIndex)?.hits.filter(h=>h.kind==='covering'&&(!/underlay/i.test(h.excerpt)||/trapezoidal|corrugat|standing.seam|longrun|roof covering|membrane roof|roof tile|shingle/i.test(h.excerpt))).flatMap(h=>profileFamilies(h.excerpt))??[])];
- return families.length===1?families[0]:families.length?'ambiguous':null;
+/** Geometry notes are observations. Only explicit roof-covering language can
+ * constrain a product suggestion. Floor tiles, gutter profiles, underlays and
+ * prompts to verify an unknown material are not roof specifications. */
+function scanCoveringFamilies(clause:string):ProfileFamily[]{
+ if(/\?|\b(?:no|not|without|unknown|unconfirmed|uncertain|unspecified|possible|possibly|may|might|could|assume[ds]?|unclear|unreadable|verify|whether|if)\b/i.test(clause))return [];
+ if(/\b(?:existing|retained)\b/i.test(clause)&&!/\b(?:new|proposed|match|replace|replacement|provide)\b/i.test(clause))return [];
+ const s=norm(clause);
+ return profileFamilies(s).filter(family=>{
+  if(family==='tile')return /\b(?:roof(?:ing)? tile|tile[sd]? roof(?:ing)?|roof (?:covering |to be )?(?:(?:concrete|clay|slate|metal) )?tile[sd]?)\b/.test(s);
+  if(family==='membrane')return /\b(?:membrane roof(?:ing)?|roof(?:ing)? (?:covering )?membrane)\b/.test(s);
+  if(family==='shingle')return /\b(?:roof(?:ing)? shingle|shingled? roof(?:ing)?|asphalt shingle)\b/.test(s);
+  return /\b(?:roof(?:ing)?|roof sheet|long run|longrun)\b/.test(s)&&!/\b(?:gutter|spouting|fascia|cladding|fence|wall|flashing)\b/.test(s);
+ });
+}
+
+export type CoveringEvidence={
+ family:ProfileFamily|'ambiguous'|null;page:number|undefined;
+ fromScan:boolean;matchExisting:boolean;
+};
+export function coveringDrawingPage(state:State){
+ return state.source?.kind==='image'||state.estimatingAgent?.extraction==='image'
+  ?state.plan?.page:state.pdfNativePage??state.plan?.page;
+}
+/** Restrict both sources to the selected drawing. currentPageScan checks the
+ * completed attempt, original source, rendered image and retained page tags.
+ * Never mine the provider transcript, job title, other pages or saved prices. */
+export function coveringEvidence(state:State):CoveringEvidence{
+ const source=state.source,agent=state.estimatingAgent,page=coveringDrawingPage(state);
+ const drawing=source?.hash&&state.dossier?.sourceHash===source.hash?state.dossier.pages.find(p=>p.page===page):undefined;
+ const result:CoveringEvidence={family:null,page,fromScan:false,matchExisting:false};
+ if(!source?.hash||!page||drawing?.drawingIndex)return result;
+ const families=new Set<ProfileFamily>();
+ const add=(found:ProfileFamily[],text:string)=>{
+  for(const family of found)families.add(family);
+  if(found.length&&/\bmatch(?:ing)? (?:the )?existing\b/i.test(text))result.matchExisting=true;
+ };
+ for(const hit of drawing?.hits??[]){
+  if(hit.kind!=='covering'||/underlay/i.test(hit.excerpt)&&!/trapezoidal|corrugat|standing.seam|longrun|roof covering|membrane roof|roof tile|shingle/i.test(hit.excerpt))continue;
+  add(profileFamilies(hit.excerpt),hit.excerpt);
+ }
+ if(state.plan?.page===page&&state.attempts?.length&&(!agent||agent.sourceHash===source.hash&&(agent.page===null||agent.page===page))&&
+    (source.kind==='image'||!agent?.extraction||agent.extraction==='image')){
+  const scan=currentPageScan(state);
+  for(const note of scan?.geometry.notes??[])for(const clause of note.split(/[.;\n]/)){
+   const found=scanCoveringFamilies(clause);
+   if(found.length){result.fromScan=true;add(found,clause);}
+  }
+ }
+ result.family=families.size===1?[...families][0]:families.size?'ambiguous':null;
+ return result;
+}
+export function coveringProfileEvidence(state:State){return coveringEvidence(state).family;}
+
+export function coveringReviewAdvice(evidence:CoveringEvidence):string|null{
+ const {family,fromScan,matchExisting,page}=evidence;
+ if(!family)return null;
+ if(family==='ambiguous')return 'The covering evidence on page '+page+' conflicts or describes multiple systems. Check the drawing and separate the roof areas before pricing a whole-roof covering.';
+ const label=family==='tile'?'roof tiles':family.replace('-',' ')+' roofing';
+ return (fromScan?'The scan of page ':'The drawing on page ')+page+' indicates '+label+
+  (matchExisting?' to match the existing roof. Check which areas require new covering.':'.')+
+  ' Choose a matching product or confirm a substitution for this job.';
 }

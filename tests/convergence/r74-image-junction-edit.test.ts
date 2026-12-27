@@ -223,7 +223,13 @@ test('Test 333 rev 22 prices the same excluded or split roof that the verified s
    assert.equal(purchase.newSheets,36);
   }
   near(purchase.netRoofAreaM2,visibleGross);
-  const costs=prepareProposalCosts(company,actor,{id,revision,state:priced},library);
+  const withheld=prepareProposalCosts(company,actor,{id,revision,state:priced},library);
+  assert.ok(!withheld.estimate?.lines.some(line=>line.requirement==='covering'));
+  const substituted:State={...priced,estimatingAgent:{...priced.estimatingAgent!,componentSelections:[{
+   requirement:'covering',libraryId:component,libraryRevision:componentRevision,origin:'owner',
+   substitutedProfile:'tile',reason:'Confirmed corrugate as an alternative for this test job.',
+  }]}};
+  const costs=prepareProposalCosts(company,actor,{id,revision,state:substituted},library);
   const covering=costs.estimate?.lines.find(line=>line.requirement==='covering');
   assert.ok(covering?.materialPurchase,JSON.stringify(costs.held));
   near(covering.physical.value,visibleGross);

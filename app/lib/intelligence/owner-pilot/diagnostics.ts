@@ -12,6 +12,7 @@ operations.add('agent-image-junction');
 operations.add('agent-save-roof-review');
 operations.add('agent-image-scale-confirm');
 operations.add('agent-image-scale-override');
+operations.add('agent-image-junction-evidence');
 operations.add('agent-material-preview');
 operations.add('agent-material-settings');
 operations.add('agent-pdf-footprint');
@@ -20,7 +21,7 @@ operations.add('native-workspace-seed-takeoff');
 const failureCategories=new Set<string>([
  ...workerFailureCategories,
  'footprint_unresolved',
- 'scan_incomplete','scan_provider_failure','scan_refusal','scan_invalid_geometry','scan_invalid_response',
+ 'scan_incomplete','scan_provider_failure','scan_refusal','scan_invalid_geometry','scan_invalid_response','junction_invalid','junction_model_mismatch',
  'scan_duplicate_receipt','scan_model_mismatch','scan_unexpected_action','scan_invalid_provenance',
  'triage_incomplete','triage_provider_failure','triage_refusal','triage_invalid_choice','triage_invalid_response',
  'triage_duplicate_receipt','triage_model_mismatch','triage_unexpected_action','triage_invalid_provenance',

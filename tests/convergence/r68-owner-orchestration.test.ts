@@ -14,7 +14,7 @@ import {initialState,type State} from '../../app/lib/intelligence/owner-pilot/co
 import {parsePdfPaths} from '../../app/lib/intelligence/structured-geometry/pdf-evidence';
 import {parseDossier} from '../../app/lib/intelligence/structured-geometry/roof-recognition';
 import {AGENT_MAX_CALLS} from '../../app/lib/intelligence/owner-pilot/estimating-agent';
-import {jobReasoningCalls} from '../../app/lib/intelligence/owner-pilot/job-sources';
+import {jobReasoningCalls,captureActiveSource,sourceStorageSegment} from '../../app/lib/intelligence/owner-pilot/job-sources';
 import {makeBusinessPreference} from '../../app/lib/intelligence/owner-pilot/business-memory';
 import {digest as nativeDigest} from '../../app/lib/intelligence/policy/approval';
 import {scopeText} from '../../app/lib/intelligence/roofing/intake-scope';
@@ -157,12 +157,12 @@ function ai(){Object.assign(process.env,{QC_INTELLIGENCE_OWNER_OPENAI:'true',QC_
 
 const fileId=(n:number)=>`77777777-7777-4777-8777-${String(n).padStart(12,'0')}`;
 const hash=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-function png(seed=1){
+function png(seed=1,width=1000,height=800){
  // Valid deterministic PNGs are generated in memory. Sharp is a service double
  // for its metadata read only; the real provider checks the retained PNG/hash.
  const crc=(bytes:Buffer)=>{let value=0xffffffff;for(const byte of bytes){value^=byte;for(let bit=0;bit<8;bit++)value=value&1?0xedb88320^(value>>>1):value>>>1;}return(value^0xffffffff)>>>0;};
  const chunk=(name:string,data:Buffer)=>{const tag=Buffer.from(name),length=Buffer.alloc(4),check=Buffer.alloc(4);length.writeUInt32BE(data.length);check.writeUInt32BE(crc(Buffer.concat([tag,data])));return Buffer.concat([length,tag,data,check]);};
- const width=1000,height=800,header=Buffer.alloc(13);header.writeUInt32BE(width);header.writeUInt32BE(height,4);header[8]=8;header[9]=0;
+ const header=Buffer.alloc(13);header.writeUInt32BE(width);header.writeUInt32BE(height,4);header[8]=8;header[9]=0;
  const pixels=Buffer.alloc((width+1)*height,255);for(let y=0;y<height;y++)pixels[y*(width+1)]=0;pixels[1]=seed;
  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),chunk('IDAT',deflateSync(pixels)),chunk('IEND',Buffer.alloc(0))]);
 }
@@ -706,6 +706,79 @@ test('one tampered ready elevation blocks the entire pitch request before claimi
    assert.deepEqual(h.storage.get(intact.path),intact.data);
   }
  }
+});
+
+const junctionReplay=process.env.QC_INTELLIGENCE_HYBRID_REPLAY;
+const junctionPdf=process.env.QC_FOOTPRINT_REAL_PDF;
+test('Test 444 targets the failed E13 join in one high-effort review and keeps the original scan',{skip:!junctionReplay||!junctionPdf},async()=>{
+ reset();ai();
+ const {prepareImagePitchCorrection}=await import('../../app/lib/intelligence/owner-pilot/image-corrections');
+ const {pageImageAsset}=await import('../../app/lib/intelligence/owner-pilot/page-image-binding');
+ const {agentGeometryFingerprint}=await import('../../app/lib/intelligence/roofing/agent-review');
+ const {buildRoofReview}=await import('../../app/lib/intelligence/structured-geometry/roof-review-view');
+ const {junctionReviewTargets,savedJunctionEvidence}=await import('../../app/lib/intelligence/owner-pilot/image-junction-review');
+ const row=JSON.parse(readFileSync(junctionReplay!,'utf8')).find((r:Data)=>r.state.title==='Test 444');
+ assert.ok(row);
+ const s=row.state as State;
+ const source=s.source!,plan=s.plan!,scanAttempt=s.attempts.find(a=>a.scan)!;
+ const original=readFileSync(junctionPdf!);
+ assert.equal(hash(original),source.hash);
+ const storageRoot=`intelligence-owner-private/${company}/${user}/${jobId}/${sourceStorageSegment(s)}`;
+ h.storage.set(storageRoot+'source.pdf',original);
+ for(const item of s.pageImages!){
+  const frame=item.plan!;
+  const image=png(item.page,frame.width,frame.height);
+  const newHash=hash(image),asset=pageImageAsset(item.page,newHash);
+  Object.assign(item,{asset,hash:newHash,bytes:image.length});
+  Object.assign(frame,{asset,hash:newHash,bytes:image.length});
+  h.storage.set(storageRoot+asset,image);
+  if(item.page===plan.page)Object.assign(plan,frame);
+ }
+ const scan=scanAttempt.scan!;
+ scan.imageHash=plan.hash;
+ scanAttempt.imageHash=plan.hash;
+ s.scanCalibration!.imageHash=plan.hash;
+ const oldPitch=s.imagePitchCorrection!;
+ delete s.imagePitchCorrection;
+ const identity={sourceHash:source.hash,imageHash:plan.hash,page:plan.page,scanId:scan.requestId};
+ s.imagePitchCorrection=prepareImagePitchCorrection(s,{...identity,confirmed:true,faces:oldPitch.faces,evidence:oldPitch.evidence},user,oldPitch.at);
+ h.job={...h.job,state:captureActiveSource(s),revision:row.revision};
+ const current=h.job.state as State;
+ const target=junctionReviewTargets(current,buildRoofReview(current)!)[0];
+ assert.equal(target.target.edgeId,'scan-edge-13');
+ const boundary=target.target.boundary!;
+ const fields={...identity,edgeId:target.target.edgeId,consent:true};
+ const before=agentGeometryFingerprint(current);
+ h.provider=async(request:Data)=>{
+  assert.equal(request.reasoning.effort,'high');
+  assert.equal(request.store,false);
+  const content=request.input[0].content;
+  assert.equal(content.filter((item:Data)=>item.type==='input_image').length,2);
+  const reply=imageReply();
+  reply.output[0].content[0].text=JSON.stringify({kind:'wall-abutment',reason:'Elevation indicates a lower wing against the main wall.',
+   marks:[{page:plan.page,kind:'junction',view:'Proposed roof plan',a:boundary.a,b:boundary.b},
+    {page:2,kind:'profile',view:'Rear elevation',a:{x:180,y:280},b:{x:280,y:250}}]});
+  return reply;
+ };
+ for(const invalid of [{consent:false},{scanId:'unknown'},{edgeId:'scan-edge-1'}])
+  await assert.rejects(command('agent-image-junction-evidence',{...fields,...invalid}));
+ const supportAsset=storageRoot+s.pageImages!.find(item=>item.page===2)!.asset;
+ const intact=h.storage.get(supportAsset)!;
+ h.storage.set(supportAsset,Buffer.alloc(intact.length,1));
+ await assert.rejects(command('agent-image-junction-evidence',fields),/Retained pitch page source bytes changed/);
+ h.storage.set(supportAsset,intact);
+ assert.equal(h.claims,0);
+ assert.equal(h.providerCalls,0);
+ await command('agent-image-junction-evidence',fields);
+ const reopened=(await command('get')).job.state as State;
+ assert.equal(savedJunctionEvidence(reopened,target)?.evidence.kind,'wall-abutment');
+ assert.equal(reopened.estimatingAgent!.receipts.at(-1)?.reasoning,'high');
+ assert.deepEqual(reopened.attempts[0].scan,current.attempts[0].scan);
+ assert.deepEqual(reopened.imagePitchCorrection,current.imagePitchCorrection);
+ assert.equal(agentGeometryFingerprint(reopened),before);
+ await command('agent-image-junction-evidence',fields);
+ assert.equal(h.claims,1);
+ assert.equal(h.providerCalls,1);
 });
 
 test('a recovered PDF worker failure leaves an advisory after image fallback, while real calibration still blocks final review',async()=>{

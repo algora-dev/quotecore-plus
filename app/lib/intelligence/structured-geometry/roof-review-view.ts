@@ -191,7 +191,7 @@ function imageView(s: State, conditionalPreview: boolean): RoofReviewView | null
    const label = review.groupResults.length === 1 ? 'Current image roof candidate' : `Image roof group ${i+1}`;
    const toPlan = (q:Vec): XY => [q[0]/m!.scale,q[1]/m!.scale];
    const item = group(g.id,label,g.faceIds,g.document,g.datum,g.reason??reason,v.edges,toPlan);
-   if (conditionalPreview) item.diagnostics = {supportedFaceIds:g.supportedFaceIds,failedJoins:g.failedJoins};
+   if (conditionalPreview) item.diagnostics = {supportedFaceIds:g.supportedFaceIds,failedJoins:g.failedJoins,toleranceMm:g.toleranceMm};
    if (g.preview) {
      item.preview = g.preview;
      // Only link a projected mesh segment to a unique original scan stroke.
