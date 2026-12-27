@@ -143,11 +143,37 @@ test('malformed and action-bearing responses fail without accepting any model ac
   const dispatch = prepare();
   const cases = [
     {...result, geometry: scan.geometry}, {...result, price: 42}, {...result, fall: {x: -1, y: 0}},
-    {...result, kind: 'other'}, {...result, reason: ' '}, {...result, marks: Array(9).fill(seam)},
+    {...result, kind: 'other'}, {...result, reason: ' '}, {...result, reason: 'a\u0000b'},
+    {...result, reason: 'a\u0007b'}, {...result, reason: 'a'.repeat(2001)}, {...result, marks: Array(17).fill(seam)},
+    {...result, marks: {}}, {kind: result.kind, reason: result.reason},
   ];
   for (const value of cases) {
     await assert.rejects(dispatch([], {create: async () => response(value)}), (e: unknown) =>
       e instanceof AgentDecisionError && e.category === 'junction_invalid' && e.receiptId === 'receipt' && e.usage?.input === 600);
+  }
+  const malformed = response();
+  malformed.output[0].content[0].text = '{';
+  await assert.rejects(dispatch([], {create: async () => malformed}), (e: unknown) =>
+    e instanceof AgentDecisionError && e.category === 'junction_invalid');
+});
+
+test('verbose explanations preserve validated plan and elevation evidence', async () => {
+  const reason = 'A'.repeat(420);
+  const {evidence} = await prepare()([], {create: async () => response({...result, reason, marks: [seam, profile]})});
+  assert.equal(evidence.reason, 'A'.repeat(399)+'…');
+  assert.equal(evidence.kind, result.kind);
+  assert.deepEqual(evidence.marks.map(mark => [mark.page, mark.kind]), [[3, 'junction'], [2, 'profile']]);
+  assert.equal(evidence.issues, undefined);
+});
+
+test('excess marks within the raw cap preserve and validate the first eight', async () => {
+  for (const count of [9, 16]) {
+    const marks = [seam, profile, ...Array(6).fill(seam), ...Array(count-8).fill({...profile, page: 99})];
+    const {evidence} = await prepare()([], {create: async () => response({...result, marks})});
+    assert.equal(evidence.kind, result.kind);
+    assert.equal(evidence.marks.length, 8);
+    assert.deepEqual(evidence.marks.slice(0, 2).map(mark => [mark.page, mark.kind]), [[3, 'junction'], [2, 'profile']]);
+    assert.equal(evidence.issues, undefined);
   }
 });
 

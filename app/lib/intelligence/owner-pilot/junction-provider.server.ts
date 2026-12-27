@@ -152,15 +152,25 @@ function verifiedFall(run:JunctionMark, profiles:JunctionMark[], task:JunctionTa
   return fall;
 }
 
+const MAX_REASON_LENGTH=400;
+const MAX_RAW_REASON_LENGTH=2000;
+const MAX_MARKS=8;
+const MAX_RAW_MARKS=16;
+
 function bindEvidence(ctx: Pick<ScanAssistContext, 'source' | 'plan' | 'pitchPlans'>, scanId: string, task: JunctionTask, raw: unknown): JunctionEvidence {
   const {plan,source,pitchPlans}=ctx;
   const result=object(raw,['kind','reason','marks']);
   const claimedKind=junctionKinds.find(kind=>kind===result.kind);
-  if(!claimedKind||!Array.isArray(result.marks)||result.marks.length>8)throw Error('Unsupported junction evidence');
-  const explanation=boundedText(result.reason,400);
+  if(!claimedKind||!Array.isArray(result.marks)||result.marks.length>MAX_RAW_MARKS)throw Error('Unsupported junction evidence');
+  const {reason:rawReason}=result;
+  if(typeof rawReason!=='string'||/[\u0000-\u001f\u007f-\u009f]/.test(rawReason))throw Error('Invalid junction explanation');
+  const clean=boundedText(rawReason,MAX_RAW_REASON_LENGTH);
+  const explanation=clean.length>MAX_REASON_LENGTH
+    ?clean.slice(0,MAX_REASON_LENGTH-1).replace(/[\uD800-\uDBFF]$/u,'').trimEnd()+'…':clean;
+  const submittedMarks=result.marks.slice(0,MAX_MARKS);
   const frames=[plan,...(pitchPlans??[])],marks:JunctionMark[]=[],issues=new Set<JunctionEvidenceIssue>();
-  const optional=result.marks.filter(fallMark);
-  for(const value of result.marks.filter(value=>!fallMark(value))){
+  const optional=submittedMarks.filter(fallMark);
+  for(const value of submittedMarks.filter(value=>!fallMark(value))){
     const mark=bindMark(value,frames,plan,task);
     if(typeof mark==='string')issues.add(mark);
     else marks.push(mark);
