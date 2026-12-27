@@ -139,23 +139,48 @@ test('wrong original, order, image frame, scan identity and unrelated faces fail
   assert.throws(() => make(ctx, scan, split, image, original, [support]), /border/);
 });
 
-test('unbound, unsupported, conflicting or action-bearing observations never produce evidence', async () => {
+test('malformed and action-bearing responses fail without accepting any model actions', async () => {
   const dispatch = prepare();
   const cases = [
     {...result, geometry: scan.geometry}, {...result, price: 42}, {...result, fall: {x: -1, y: 0}},
-    {...result, kind: 'other'}, {...result, reason: ' '}, {...result, marks: [seam]},
-    {...result, marks: [profile]}, {...result, marks: [seam, {...profile, page: 4}]},
-    {...result, marks: [seam, {...profile, b: point(2000, 0)}]},
-    {...result, marks: [seam, {...seam, kind: 'profile'}]}, {...result, marks: [{...seam, a: point(40,30)}, profile]},
-    {...result, marks: [seam, profile, {...fall, page: 2}]}, {...result, marks: [seam, profile, fall, fall]},
-    {...result, marks: [seam, profile, {...fall, a: point(120,320)}]},
-    {...result, marks: [seam, profile, {...fall, kind: 'fall-arrow', b: point(240, 300)}]},
-    {...result, marks: [seam, {...profile, b: point(1000,110)}, fall]},
-    {...result, marks: [seam, profile, {...fall, b: point(100,340)}]},
+    {...result, kind: 'other'}, {...result, reason: ' '}, {...result, marks: Array(9).fill(seam)},
   ];
   for (const value of cases) {
     await assert.rejects(dispatch([], {create: async () => response(value)}), (e: unknown) =>
       e instanceof AgentDecisionError && e.category === 'junction_invalid' && e.receiptId === 'receipt' && e.usage?.input === 600);
+  }
+});
+
+test('unsupported conclusions remain unknown and retain only validated source marks with specific reasons',async()=>{
+  const dispatch=prepare();
+  const cases=[
+    {marks:[seam], kept:['junction'], issue:'profile-missing'},
+    {marks:[profile], kept:['profile'], issue:'plan-mark-missing'},
+    {marks:[seam,{...profile,page:4}],kept:['junction'],issue:'mark-invalid'},
+    {marks:[seam,{...profile,b:point(2000,0)}],kept:['junction'],issue:'mark-invalid'},
+    {marks:[seam,{...seam,kind:'profile'}],kept:['junction'],issue:'profile-on-plan'},
+    {marks:[{...seam,a:point(40,30)},profile,fall],kept:['profile'],issue:'plan-mark-off-edge'},
+  ];
+  for(const {marks,kept,issue} of cases){
+    const {evidence}=await dispatch([],{create:async()=>response({...result,marks})});
+    assert.equal(evidence.kind,'unknown');
+    assert.equal(evidence.fall,null);
+    assert.deepEqual(evidence.marks.map(mark=>mark.kind),kept);
+    assert.ok(evidence.issues?.includes(issue as NonNullable<typeof evidence.issues>[number]));
+    assert.notEqual(evidence.reason,result.reason);
+  }
+});
+
+test('invalid optional fall never discards an otherwise supported junction and profile',async()=>{
+  const dispatch=prepare();
+  const cases=[[{...fall,page:2}],[fall,fall],[{...fall,a:point(120,320)}],
+    [{...fall,kind:'fall-arrow',b:point(240,300)}],[{...fall,b:point(100,340)}]];
+  for(const optional of cases){
+    const {evidence}=await dispatch([],{create:async()=>response({...result,marks:[seam,profile,...optional]})});
+    assert.equal(evidence.kind,result.kind);
+    assert.equal(evidence.fall,null);
+    assert.deepEqual(evidence.marks.map(mark=>mark.kind),['junction','profile']);
+    assert.deepEqual(evidence.issues,['fall-unverified']);
   }
 });
 

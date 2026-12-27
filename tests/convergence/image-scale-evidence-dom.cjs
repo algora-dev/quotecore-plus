@@ -375,6 +375,21 @@ async function main() {
       button(/^Show join on plan$/).click();
       await wait(()=>/Measurements/.test(activeTab())&&query('[aria-label="Select F5 on plan"][aria-pressed="true"]'));
 
+      const {buildRoofReview}=require('../../app/lib/intelligence/structured-geometry/roof-review-view.ts');
+      const {junctionReviewTargets}=require('../../app/lib/intelligence/owner-pilot/image-junction-review.ts');
+      const unresolved=JSON.parse(fixture('Test 444'));
+      const {state}=unresolved, review=junctionReviewTargets(state,buildRoofReview(state))[0];
+      const attempt=state.attempts.find(attempt=>attempt.scan),{scan}=attempt;
+      const {edgeId,faceId,adjacentFaceIds}=review.target;
+      attempt.junctionReviews=[{key:review.key,requestId:'mock-unresolved',at:'2026-12-27T15:00:00Z',evidence:{
+        edgeId,faceId,adjacentFaceIds,sourceHash:scan.sourceHash,imageHash:state.plan.hash,page:state.plan.page,
+        scanId:scan.requestId,kind:'unknown',reason:'Compare the plan and elevation.',marks:[],fall:null,issues:['profile-missing'],
+      }}];
+      window.renderSaved(JSON.stringify(unresolved),'plan');
+      await wait(()=>query('section[aria-label="Roof junction review"]')?.textContent.includes('The AI did not identify a matching elevation or section.'));
+      assert.match(query('section[aria-label="Roof junction review"]').textContent,/Join still needs review/);
+      assert.equal(button(/^Check this join with AI/),undefined);
+
       window.renderSaved(fixture('Test 333'),'materials');
       const coveringPicker=()=>[...document.querySelectorAll('tr')].filter(row=>/^Roof covering/.test(row.textContent))
         .flatMap(row=>[...row.querySelectorAll('button')]).find(button=>/^(\+ Add component|Change)$/.test(button.textContent.trim()));

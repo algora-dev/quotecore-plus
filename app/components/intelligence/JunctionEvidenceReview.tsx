@@ -2,7 +2,7 @@
 
 import {useEffect,useRef,useState} from 'react';
 import type {Plan,State} from '@/app/lib/intelligence/owner-pilot/core';
-import type {JunctionMark} from '@/app/lib/intelligence/owner-pilot/junction-evidence';
+import {junctionEvidenceIssues,type JunctionMark} from '@/app/lib/intelligence/owner-pilot/junction-evidence';
 import {savedJunctionEvidence,type JunctionReviewTarget} from '@/app/lib/intelligence/owner-pilot/image-junction-review';
 import {imageFaceLabel} from '@/app/lib/intelligence/owner-pilot/image-junction-decisions';
 import {retainedPitchPlans} from '@/app/lib/intelligence/owner-pilot/pitch-support-pages';
@@ -31,8 +31,9 @@ export function JunctionEvidenceReview({state,targets,edges,busy,openPlan,openSo
    return <div key={review.key} className="qc-owner-form">
     <p><strong>{edgeLabel&&`${edgeLabel} · `}{[faceId,...adjacentFaceIds].map(imageFaceLabel).join(' / ')}</strong> · Join gap around {residual.toLocaleString()} mm</p>
     {saved ? <>
-     <p><strong>AI suggestion · {junctionLabels[saved.kind]}</strong></p>
+     <p><strong>{saved.kind==='unknown'?'Join still needs review':`AI suggestion · ${junctionLabels[saved.kind]}`}</strong></p>
      <p>{saved.reason}</p>
+     {saved.issues?.length?<ul>{saved.issues.map(issue=>junctionEvidenceIssues[issue]?<li key={issue}>{junctionEvidenceIssues[issue]}</li>:null)}</ul>:null}
      {!!saved.marks.length&&<EvidenceDetails marks={saved.marks} frames={frames} sourceHash={sourceHash} openPlan={openPlan} openSource={openSource}/>}
     </> : <p>Check whether these faces meet at the same height, at a wall, or at different roof levels.</p>}
     <div className="qc-owner-actions">

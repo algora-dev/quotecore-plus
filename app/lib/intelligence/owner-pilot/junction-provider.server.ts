@@ -5,7 +5,7 @@ import {boundedText, geometrySchema, num, parseGeometry, points, type Point, typ
 import {AGENT_MODEL, AgentDecisionError} from './estimating-agent';
 import {
   JUNCTION_PROMPT_VERSION, JUNCTION_REASONING, junctionKinds, junctionMarkKinds,
-  type JunctionEvidence, type JunctionMark, type JunctionTarget,
+  type JunctionEvidence, type JunctionEvidenceIssue, type JunctionMark, type JunctionTarget,
 } from './junction-evidence';
 import {labelledImages, readEnvelope, type BoundImageScan, type ScanAssistContext} from './scanassist-provider-core';
 import {scanAssistProvider, verifiedImages} from './scanassist-provider.server';
@@ -43,8 +43,8 @@ wall-abutment = the subject face terminates against a wall or upstand.
 step = a roof level break or vertical offset is visible.
 separate = overlap or adjacency in projection only, with no physical junction.
 unknown = evidence is missing, unregistered, contradictory, or differs between spans. Never infer continuity just because polygons touch, or a wall just because a fit fails.
-Return one short reason (max 400 characters) describing the visible feature and how the views align, or what remains uncertain. Return at most eight marks, each with its own sheet page and short view label. For a supported conclusion mark both the observed plan junction (kind junction, two points on the target edge) and its registered elevation or section feature (kind profile, two visible endpoints). A profile can be on the plan sheet in a separate view. If either is missing use unknown. Omit unrelated marks.
-Only for the subject face, optionally give one downhill indication on the plan, from high a to low b. Prefer a literal visible fall-arrow. If there is no arrow, use fall-line only for a confirmed abutment or step where the marked profile visibly descends from this junction to the opposite eave. Mark that profile from high to low, then mark the corresponding perpendicular run on the plan from the junction to the opposite boundary. Omit fall if uncertain. Do not transfer screen directions from an elevation to a plan.`;
+Return one short reason (max 400 characters) describing the visible feature and how the views align, or what remains uncertain. Return at most eight marks, each with its own sheet page and short view label. For a supported conclusion mark both the observed plan junction (kind junction, choose two points between the supplied boundary endpoints; reuse those endpoints if the whole visible edge is supported) and its registered elevation or section feature (kind profile, two visible endpoints). A profile can be on the plan sheet in a separate view. If either is missing use unknown. Omit unrelated marks.
+Only for the subject face, optionally give one downhill indication on the plan, from high a to low b. Prefer a literal visible fall-arrow. If there is no arrow, use fall-line only for a confirmed abutment or step where the marked profile visibly descends from this junction to the opposite eave. Mark that profile from high to low, then mark the corresponding perpendicular run on the plan from the junction to the opposite boundary. Omit fall if uncertain. The plan and elevation evidence are more important than this optional mark. Do not transfer screen directions from an elevation to a plan.`;
 
 // A long boundary can overlap only part of a neighbour's side. A shared corner
 // alone does not make the neighbour part of this junction.
@@ -109,56 +109,81 @@ function object(value: unknown, keys: string[]) {
   return value as Record<string, unknown>;
 }
 
-function bindEvidence(ctx: Pick<ScanAssistContext, 'source' | 'plan' | 'pitchPlans'>, scanId: string, task: JunctionTask, raw: unknown): JunctionEvidence {
-  const {plan, source, pitchPlans} = ctx;
-  const {faceId, edgeId, adjacentFaceIds, boundary} = task;
-  const result = object(raw, ['kind', 'reason', 'marks']);
-  const kind = junctionKinds.find(k => k === result.kind);
-  if (!kind || !Array.isArray(result.marks) || result.marks.length > 8) throw Error('Unsupported junction evidence');
-  const frames = [plan, ...(pitchPlans ?? [])];
-  const marks: JunctionMark[] = result.marks.map(value => {
+function bindMark(
+  value: unknown, frames: ScanAssistContext['plan'][], plan: ScanAssistContext['plan'], task: JunctionTask,
+): JunctionMark | JunctionEvidenceIssue {
+  try {
     const mark = object(value, ['page', 'view', 'kind', 'a', 'b']);
     const frame = frames.find(f => f.page === mark.page);
     const type = junctionMarkKinds.find(k => k === mark.kind);
-    if (!frame || !type || type !== 'profile' && frame !== plan) throw Error('Unbound junction mark');
+    if (!frame || !type || type !== 'profile' && frame !== plan) return 'mark-invalid';
     const [a, b] = points([object(mark.a, ['x', 'y']), object(mark.b, ['x', 'y'])], frame.width, frame.height, 2, 2);
-    if (distance(a, b) < 4) throw Error('Degenerate junction mark');
+    if (distance(a, b) < 4) return 'mark-invalid';
+    const {boundary,faces}=task;
     if (type === 'junction' && [a, b].some(p => projection(p, boundary.a, boundary.b).distance > 6)) {
-      throw Error('Junction mark is outside the target edge');
+      return 'plan-mark-off-edge';
     }
-    if (type === 'profile' && frame === plan && [a, b].some(p => containsPoint(task.faces[0].points, p))) {
-      throw Error('Expected a separate elevation or section view');
+    if (type === 'profile' && frame === plan && [a, b].some(p => faces.some(face => containsPoint(face.points,p)))) {
+      return 'profile-on-plan';
     }
     return {page: frame.page, imageHash: frame.hash, view: boundedText(mark.view, 120), kind: type, a, b};
-  });
-  const profiles = marks.filter(m => m.kind === 'profile');
-  if (kind !== 'unknown' && (!profiles.length || !marks.some(m => m.kind === 'junction'))) {
-    throw Error('Both a plan mark and a registered profile are required');
+  } catch {
+    return 'mark-invalid';
   }
-  const runs = marks.filter(m => m.kind === 'fall-arrow' || m.kind === 'fall-line');
-  if (runs.length > 1) throw Error('Ambiguous fall direction');
-  let fall: Point | null = null;
-  if (runs.length) {
-    const {a, b, kind: basis} = runs[0];
-    const ring = task.faces[0].points;
-    const sides = ring.map((p, i) => ({a: p, b: ring[(i + 1) % ring.length]}));
-    if (distance(a, b) < 8 || !containsPoint(ring, a) || !containsPoint(ring, b) || !containsPoint(ring, lerp(a, b, .5), false)
-        || sides.some(side => segmentHits(side, {a, b}).some(p => distance(a, p) > .01 && distance(b, p) > .01))) {
-      throw Error('Fall must stay inside the subject face');
+}
+
+function fallMark(value:unknown) {
+  return value!==null&&typeof value==='object'&&'kind' in value&&(value.kind==='fall-arrow'||value.kind==='fall-line');
+}
+
+function verifiedFall(run:JunctionMark, profiles:JunctionMark[], task:JunctionTask, kind:JunctionEvidence['kind']):Point|null {
+  const {a,b,kind:basis}=run, {boundary}=task;
+  const ring=task.faces[0].points;
+  const sides=ring.map((p,i)=>({a:p,b:ring[(i+1)%ring.length]}));
+  if (distance(a,b)<8||!containsPoint(ring,a)||!containsPoint(ring,b)||!containsPoint(ring,lerp(a,b,.5),false)||
+      sides.some(side=>segmentHits(side,{a,b}).some(p=>distance(a,p)>.01&&distance(b,p)>.01))) return null;
+  const fall=unit(sub(b,a));
+  if (basis==='fall-line'&&(
+      !['wall-abutment','step'].includes(kind)||
+      !profiles.some(p=>p.b.y-p.a.y>=2&&Math.abs(p.a.x-p.b.x)>=8)||
+      projection(a,boundary.a,boundary.b).distance>4||
+      !sides.some(side=>projection(b,side.a,side.b).distance<=4)||
+      Math.abs(dot(fall,unit(sub(boundary.b,boundary.a))))>.15)) return null;
+  return fall;
+}
+
+function bindEvidence(ctx: Pick<ScanAssistContext, 'source' | 'plan' | 'pitchPlans'>, scanId: string, task: JunctionTask, raw: unknown): JunctionEvidence {
+  const {plan,source,pitchPlans}=ctx;
+  const result=object(raw,['kind','reason','marks']);
+  const claimedKind=junctionKinds.find(kind=>kind===result.kind);
+  if(!claimedKind||!Array.isArray(result.marks)||result.marks.length>8)throw Error('Unsupported junction evidence');
+  const explanation=boundedText(result.reason,400);
+  const frames=[plan,...(pitchPlans??[])],marks:JunctionMark[]=[],issues=new Set<JunctionEvidenceIssue>();
+  const optional=result.marks.filter(fallMark);
+  for(const value of result.marks.filter(value=>!fallMark(value))){
+    const mark=bindMark(value,frames,plan,task);
+    if(typeof mark==='string')issues.add(mark);
+    else marks.push(mark);
+  }
+  const profiles=marks.filter(mark=>mark.kind==='profile');
+  if(claimedKind!=='unknown'){
+    if(!profiles.length&&!issues.has('profile-on-plan'))issues.add('profile-missing');
+    if(!marks.some(mark=>mark.kind==='junction')&&!issues.has('plan-mark-off-edge'))issues.add('plan-mark-missing');
+  }
+  const kind=issues.size?'unknown':claimedKind;
+  const reason=kind===claimedKind&&!issues.size?explanation:'Check the marked roof plan and elevation before deciding how these faces meet.';
+  let fall:Point|null=null;
+  if(optional.length){
+    const mark=optional.length===1?bindMark(optional[0],frames,plan,task):null;
+    if(kind!=='unknown'&&mark&&typeof mark!=='string'){
+      fall=verifiedFall(mark,profiles,task,kind);
+      if(fall)marks.push(mark);
     }
-    fall = unit(sub(b, a));
-    if (basis === 'fall-line' && (
-      !['wall-abutment', 'step'].includes(kind) ||
-      !profiles.some(p => p.b.y - p.a.y >= 2 && Math.abs(p.a.x - p.b.x) >= 8) ||
-      projection(a, boundary.a, boundary.b).distance > 4 ||
-      !sides.some(side => projection(b, side.a, side.b).distance <= 4) ||
-      Math.abs(dot(fall, unit(sub(boundary.b, boundary.a)))) > .15
-    )) throw Error('Unsupported inferred fall');
+    if(!fall)issues.add('fall-unverified');
   }
-  return {
-    sourceHash: source.hash, imageHash: plan.hash, page: plan.page, scanId,
-    faceId, edgeId, adjacentFaceIds, kind, reason: boundedText(result.reason, 400), marks, fall,
-  };
+  const {edgeId,faceId,adjacentFaceIds}=task;
+  return {sourceHash:source.hash,imageHash:plan.hash,page:plan.page,scanId,edgeId,faceId,adjacentFaceIds,kind,reason,marks,fall,
+    ...(issues.size?{issues:[...issues]}:{})};
 }
 
 function junctionRequest(ctx: ScanAssistContext, task: JunctionTask, imageUrl: string, supportUrls: readonly string[]) {

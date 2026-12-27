@@ -785,7 +785,8 @@ test('Test 444 targets the failed E13 join in one high-effort review and keeps t
   const reply=imageReply();
   reply.output[0].content[0].text=JSON.stringify({kind:'wall-abutment',reason:'Elevation indicates a lower wing against the main wall.',
    marks:[{page:plan.page,kind:'junction',view:'Proposed roof plan',a:boundary.a,b:boundary.b},
-    {page:2,kind:'profile',view:'Rear elevation',a:{x:180,y:280},b:{x:280,y:250}}]});
+    {page:2,kind:'profile',view:'Rear elevation',a:{x:180,y:280},b:{x:280,y:250}},
+    {page:2,kind:'fall-arrow',view:'Wrong fall sheet',a:{x:180,y:280},b:{x:280,y:250}}]});
   return reply;
  };
  for(const invalid of [{consent:false},{scanId:'unknown'},{edgeId:'scan-edge-1'}])
@@ -813,11 +814,34 @@ test('Test 444 targets the failed E13 join in one high-effort review and keeps t
  assert.equal(h.providerCalls,0);
  await command('agent-image-junction-evidence',fields);
  const reopened=(await command('get')).job.state as State;
- assert.equal(savedJunctionEvidence(reopened,target)?.evidence.kind,'wall-abutment');
+ const saved=savedJunctionEvidence(reopened,target)?.evidence;
+ assert.equal(saved?.kind,'wall-abutment');
+ assert.deepEqual(saved?.issues,['fall-unverified']);
+ assert.deepEqual(saved?.marks.map(mark=>[mark.page,mark.kind]),[[3,'junction'],[2,'profile']]);
+ assert.equal(saved?.fall,null);
  assert.equal(reopened.estimatingAgent!.receipts.at(-1)?.reasoning,'high');
  assert.deepEqual(reopened.attempts[0].scan,current.attempts[0].scan);
  assert.deepEqual(reopened.imagePitchCorrection,current.imagePitchCorrection);
  assert.equal(agentGeometryFingerprint(reopened),before);
+ await command('agent-image-junction-evidence',fields);
+ assert.equal(h.claims,1);
+ assert.equal(h.providerCalls,1);
+
+ // Replay the same saved input against a malformed provider envelope in isolation.
+ h.job=held;h.claims=0;h.providerCalls=0;h.used=0;
+ h.provider=async()=>{
+  const reply=imageReply();
+  reply.output[0].content[0].text=JSON.stringify({kind:'wall-abutment',reason:'Unusable evidence.',marks:[],price:42});
+  return reply;
+ };
+ await command('agent-image-junction-evidence',fields);
+ const malformed=(await command('get')).job.state as State;
+ const heldEvidence=savedJunctionEvidence(malformed,target)?.evidence;
+ assert.equal(heldEvidence?.kind,'unknown');
+ assert.deepEqual(heldEvidence?.issues,['response-format']);
+ assert.deepEqual(heldEvidence?.marks,[]);
+ assert.equal(malformed.estimatingAgent?.receipts.at(-1)?.failure,'junction_invalid');
+ assert.equal(agentGeometryFingerprint(malformed),before);
  await command('agent-image-junction-evidence',fields);
  assert.equal(h.claims,1);
  assert.equal(h.providerCalls,1);

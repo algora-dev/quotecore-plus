@@ -15,7 +15,7 @@ import {cadAssessment} from './source-engine-adapters';
 import {prepareScanAssistCandidate,preparePitchEvidenceRequest,verifiedScanAssistImage} from './scanassist-provider.server';
 import {PITCH_REVIEW_PROMPT_VERSION,recoverScanAssistCandidate,ScanAssistResponseError} from './scanassist-provider-core';
 import {junctionModel,junctionProviderReady,prepareJunctionEvidenceRequest} from './junction-provider.server';
-import {JUNCTION_PROMPT_VERSION,JUNCTION_REASONING} from './junction-evidence';
+import {JUNCTION_PROMPT_VERSION,JUNCTION_REASONING,type JunctionEvidence} from './junction-evidence';
 import {JUNCTION_REVIEW_LIMIT,junctionReviewTargets,savedJunctionEvidence} from './image-junction-review';
 import {currentPitchRefresh,pendingPitchPages,pitchSupportPages,retainedPitchPlans} from './pitch-support-pages';
 import {analyzeImageScale,buildRetainedImageScaleEvidence,IMAGE_SCALE_PROMPT_VERSION} from './image-scale-provider.server';
@@ -1024,21 +1024,30 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(error||!Array.isArray(claim)||claim.length!==1)throw Error('Junction review did not start. Check saved progress and the workspace allowance.');
    const claimed=claim[0] as Row;
    let receipt:AgentReceipt={id,model,tool:null,usage:null,status:'failed',ruleVersions:[],reasoning:JUNCTION_REASONING,promptVersion:JUNCTION_PROMPT_VERSION};
-   let next=claimed.state,message='The junction check did not complete. Your roof is saved. AI usage may have occurred.';
+   let evidence:JunctionEvidence|undefined,message='The junction check did not complete. Your roof is saved. AI usage may have occurred.';
    try{
     const fresh=await authorize(host);
     if(fresh.company!==a.company||fresh.user!==a.user||!agentEnabled()||!junctionProviderReady())throw Error('Intelligence access changed');
     const previousIds=[...prior.receipts.map(r=>r.id),...s.attempts.flatMap(x=>[x.scan?.requestId,x.receipt?.requestId].filter((id):id is string=>!!id))];
     const result=await request(previousIds);
     receipt={...receipt,id:result.id,model:result.model,status:'complete',usage:result.usage};
-    const saved={key:review.key,requestId:result.id,at,evidence:result.evidence};
-    next={...next,attempts:next.attempts.map(attempt=>attempt.id===active.id?{...attempt,
-     junctionReviews:[...(attempt.junctionReviews??[]).filter(item=>item.key!==review.key).slice(-(JUNCTION_REVIEW_LIMIT-1)),saved]}:attempt)};
-    message='Junction evidence is ready to review on the plan and elevations.';
+    evidence=result.evidence;
+    message=evidence.kind==='unknown'?'The join still needs review. Check the plan and elevation.':'Junction evidence is ready to review on the plan and elevations.';
    }catch(failure){
     trace?.log('execute','error',failure);
-    if(failure instanceof AgentDecisionError)receipt={...receipt,id:failure.receiptId??id,usage:failure.usage,failure:failure.category};
+    if(failure instanceof AgentDecisionError){
+     receipt={...receipt,id:failure.receiptId??id,usage:failure.usage,failure:failure.category};
+     if(failure.category==='junction_invalid'){
+      const {edgeId,faceId,adjacentFaceIds}=review.target;
+      evidence={edgeId,faceId,adjacentFaceIds,sourceHash:source.hash,imageHash:plan.hash,page:plan.page,scanId:scan.requestId,
+       kind:'unknown',reason:'Compare this join on the plan and elevation.',marks:[],fall:null,issues:['response-format']};
+      message='The AI returned no usable junction evidence. The join remains open for review.';
+     }
+    }
    }
+   const saved=evidence?{key:review.key,requestId:receipt.id,at,evidence}:null;
+   const next=saved?{...claimed.state,attempts:claimed.state.attempts.map(attempt=>attempt.id===active.id?{...attempt,
+    junctionReviews:[...(attempt.junctionReviews??[]).filter(item=>item.key!==review.key).slice(-(JUNCTION_REVIEW_LIMIT-1)),saved]}:attempt)}:claimed.state;
    return {job:await persist(claimed,next,{...prior,running:undefined,receipts:[...prior.receipts,receipt],message})};
   }
   if(action==='agent-image-pitch-evidence'){

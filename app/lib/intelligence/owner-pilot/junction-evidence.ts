@@ -1,6 +1,6 @@
 import type {Point} from './core';
 
-export const JUNCTION_PROMPT_VERSION = 'quotecore-saved-roof-junction-v1';
+export const JUNCTION_PROMPT_VERSION = 'quotecore-saved-roof-junction-v2';
 export const JUNCTION_REASONING = 'high';
 export const junctionKinds = ['continuous', 'wall-abutment', 'step', 'separate', 'unknown'] as const;
 export const junctionMarkKinds = ['junction', 'profile', 'fall-arrow', 'fall-line'] as const;
@@ -25,6 +25,17 @@ export type JunctionMark = {
   b: Point;
 };
 
+export const junctionEvidenceIssues = {
+  'response-format': 'The AI response did not contain usable drawing evidence.',
+  'mark-invalid': 'A drawing mark could not be placed on its original sheet.',
+  'plan-mark-missing': 'The AI did not mark this join on the roof plan.',
+  'plan-mark-off-edge': 'The AI mark does not align with this join on the roof plan.',
+  'profile-missing': 'The AI did not identify a matching elevation or section.',
+  'profile-on-plan': 'The AI marked a roof face instead of a separate elevation or section.',
+  'fall-unverified': 'The proposed downhill direction could not be verified.',
+} as const;
+export type JunctionEvidenceIssue = keyof typeof junctionEvidenceIssues;
+
 /** Review-only. The server binds all identities. A fall is a unit vector in the
  * original plan frame (x right, y down), derived from the marked endpoints. */
 export type JunctionEvidence = JunctionIdentity & {
@@ -36,4 +47,5 @@ export type JunctionEvidence = JunctionIdentity & {
   reason: string;
   marks: JunctionMark[];
   fall: Point | null;
+  issues?: JunctionEvidenceIssue[];
 };
