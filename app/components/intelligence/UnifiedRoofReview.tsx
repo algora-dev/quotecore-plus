@@ -9,7 +9,7 @@ import {JunctionEvidenceReview} from './JunctionEvidenceReview';
 import {buildRoofReview,imageSceneEdgeMap,type RoofReviewSelection,type RoofReviewEdge} from '@/app/lib/intelligence/structured-geometry/roof-review-view';
 import {derivePerimeterFeatures,type PerimeterPointFeature} from '@/app/lib/intelligence/structured-geometry/roof-perimeter-features';
 import {extractRoofSpecialFeatures} from '@/app/lib/intelligence/structured-geometry/roof-special-features';
-import {deriveDownpipeRuns,drawingOutletNotes,type DownpipeDraft} from '@/app/lib/intelligence/structured-geometry/downpipe-review';
+import {deriveDownpipeRuns,drawingOutletNotes,reviewedDownpipeRuns,type DownpipeDraft} from '@/app/lib/intelligence/structured-geometry/downpipe-review';
 import {DownpipeReview} from './DownpipeReview';
 import {RoofMeshViewer,type RoofMeshEdgeLabel} from './RoofMeshViewer';
 import {RoofSourcePlan,type PerimeterLayerFilter} from './RoofSourcePlan';
@@ -45,7 +45,7 @@ export function UnifiedRoofReview({state,detailed=false,adoptDrainage,busy=false
  const perimeter=useMemo(()=>v?derivePerimeterFeatures(v):undefined,[v]);
  const outletNotes=useMemo(()=>v&&state.drainageRule?drawingOutletNotes(state,v):[],[state,v]);
  const drainageRuns=useMemo(()=>v&&perimeter&&state.drainageRule?deriveDownpipeRuns(v,perimeter,state.drainageRule.rule,outletNotes.map(note=>note.excerpt)):[],[v,perimeter,state.drainageRule,outletNotes]);
- const downpipeMarkers=drainageRuns.flatMap(run=>run.marker&&!state.downpipeDrafts?.some(draft=>draft.binding===run.binding&&draft.count===0)?[run.marker]:[]);
+ const downpipeMarkers=reviewedDownpipeRuns(drainageRuns,state.downpipeDrafts).markers;
  const planPerimeter=perimeter&&downpipeMarkers.length?{...perimeter,points:[...perimeter.points,...downpipeMarkers]}:perimeter;
  const specialFeatures=useMemo(()=>v?extractRoofSpecialFeatures(state,v,perimeter):undefined,[state,v,perimeter]);
  const callbacks=useRef({openSource,openPlan,onSelect});callbacks.current={openSource,openPlan,onSelect};

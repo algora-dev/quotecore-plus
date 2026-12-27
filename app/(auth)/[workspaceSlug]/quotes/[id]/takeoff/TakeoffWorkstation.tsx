@@ -33,7 +33,8 @@ import { drawModeForMeasurementType, groupsFromEntries, polygonAreaCanvas, type 
 import type { RecomputeMeasurementRecord } from '@/app/lib/takeoff/calibrationRecompute';
 import { usePdfPagePicker } from '@/app/components/PdfPagePicker';
 import { PitchInput } from '@/app/components/PitchInput';
-import {hydratedComponentId,intelligenceCountLabels,intelligenceLineQuantity,intelligenceMark,intelligenceMarkKind,INTELLIGENCE_CANVAS,REVIEW_EDGE_GROUP,type IntelligenceCountKind,type IntelligenceMark} from '@/app/lib/takeoff/intelligenceCanvas';
+import {hydratedComponentId,intelligenceCountLabels,intelligenceLineQuantity,intelligenceMark,intelligenceMarkKind,INTELLIGENCE_CANVAS,outletPositions,REVIEW_EDGE_GROUP,type IntelligenceCountKind,type IntelligenceMark} from '@/app/lib/takeoff/intelligenceCanvas';
+import {outletBalance,outletSummary} from '@/app/lib/takeoff/outletBalance';
 import {IntelligenceMarkEditor} from './IntelligenceMarkEditor';
 import { reconstructCanvas } from '@/app/lib/takeoff/reconstructCanvas';
 import type { TakeoffHydrationData } from './actions';
@@ -7335,7 +7336,8 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
     const source=intelligenceMark(mark.entryInputs);
     if(!source||!currentMark(mark)||!mark.points||!['line','point'].includes(mark.type))return null;
     const label=source.intelligence_label;
-    const compatible=components.filter(component=>component.id!==groupId&&(mark.type==='point'
+    const pricedOutlet=mark.type==='point'&&intelligenceMarkKind(source,'point')==='downpipe-outlet'&&importedTakeoffPage?.intelligenceOutlets?.attached;
+    const compatible=pricedOutlet?[]:components.filter(component=>component.id!==groupId&&(mark.type==='point'
       ? !component.is_system&&POINT_LIKE_MT.has(String(component.measurement_type))
       : ['line','lineal'].includes(String(component.measurement_type))&&(!component.is_system||resolveSemanticKey(component.name))));
     return <div className="grid gap-1">
@@ -8326,7 +8328,8 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
   const freeToolMeasurementCount =
     roofAreas.length + componentMeasurements.reduce((n, c) => n + c.measurements.length, 0);
 
-  const intelligenceScaleNotice=hydrationData?.pages.find(page=>page.id===pages[currentPageIndex]?.id)?.intelligenceScaleNotice;
+  const revision=importedTakeoffPage?.intelligenceRevision;
+  const needsComparison=revision&&revision.status!=='current'&&revision.status!=='edited';
   return (
     <QcHostedDialogScope enabled={desktopAppearance}>
     <StorageBlockedModal open={storageBlocked} onClose={() => setStorageBlocked(false)} />
@@ -8335,15 +8338,15 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
       data-qc-takeoff={desktopAppearance ? 'desktop' : 'legacy-hidden'}
       className={`${freeToolMode ? 'h-full' : '-my-8 h-[calc(120vh-116px)]'} bg-gray-50 text-gray-900 flex flex-col p-2 md:p-4 overflow-hidden ${desktopAppearance ? 'qc-takeoff-workstation' : ''}`}>
       <div className="qc-takeoff-surface flex-1 flex flex-col bg-white rounded-xl shadow-lg overflow-hidden min-h-0">
-        {intelligenceScaleNotice&&<p role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
-          {intelligenceScaleNotice==='changed'?'Scale changed in Intelligence.':'Check this drawing against the current Intelligence scale.'} Compare the saved Takeoff measurements before using them in the quote.
+        {needsComparison&&<p role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+          {revision.message} Your saved Takeoff edits are intact.
         </p>}
         <header className="qc-takeoff-header">
           <div className="qc-takeoff-identity">
             <Link href={`/${workspaceSlug}/quotes/${quote.id}`} className="qc-takeoff-back"
               aria-label="Back to quote" title="Back to quote"><QcIcon name="back" /></Link>
             <div>
-              <span className="qc-takeoff-eyebrow">Digital takeoff</span>
+              <span className="qc-takeoff-eyebrow" title={revision?.message}>Digital takeoff{revision?.status==='current'?' · Intelligence current':revision?.status==='edited'?' · Saved edits':''}</span>
               <h1>{quote.customer_name}</h1>
             </div>
           </div>
@@ -9185,6 +9188,10 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
                   {importedTakeoffPage&&(()=>{
                     const marks=componentMeasurements.find(group=>group.componentId===REVIEW_EDGE_GROUP)?.measurements
                       .filter(mark=>currentMark(mark)&&intelligenceMark(mark.entryInputs))??[];
+                    const count=importedTakeoffPage.intelligenceOutlets;
+                    const positions=outletPositions(componentMeasurements.flatMap(group=>group.measurements
+                      .filter(mark=>mark.type==='point'&&currentMark(mark))));
+                    const outlets=outletBalance(count,positions);
                     const renderMark=(mark:ComponentMeasurement)=><li key={mark.id} className="grid gap-1 text-xs">
                       <strong>{intelligenceMark(mark.entryInputs)?.intelligence_label}{mark.type==='line'?' · '+takeoffLineLabel(mark):''}</strong>
                       {intelligenceControls(REVIEW_EDGE_GROUP,mark)}
@@ -9195,7 +9202,14 @@ const handleApplyRoofAreaToComponent = (componentId: string, roofAreaId: string)
                     </li>;
                     return <>
                       <details className="my-3">
-                        <summary className="font-semibold">Counts &amp; markers ({marks.filter(mark=>mark.type==='point'&&mark.visible).length})</summary>
+                        <summary className="font-semibold">Counts &amp; markers ({marks.filter(mark=>mark.type==='point'&&mark.visible).length})
+                          {(count||positions.placed+positions.candidates>0)&&<span className="mt-1 block text-xs font-normal">
+                            Downpipe outlets · {outletSummary(outlets)}
+                          </span>}
+                        </summary>
+                        {count?.edited&&<p className="text-xs">The outlet count was edited in Job Space.</p>}
+                        {count?.attached&&<p className="text-xs">The full outlet count is priced in Quote Builder. Markers show locations only.</p>}
+                        {!!positions.candidates&&<p className="text-xs">Check candidate locations and falls on the drawing. Placing a marker leaves the saved count unchanged.</p>}
                         <div className="flex flex-wrap gap-1 my-2">{(Object.keys(intelligenceCountLabels) as IntelligenceCountKind[]).map(kind=>
                           <QcHostedButton key={kind} size="sm" variant="ghost" onClick={()=>{
                             setCountKind(kind);setPointMode(true);setAreaMode(false);setLineMode(false);setMultiLinealMode(false);

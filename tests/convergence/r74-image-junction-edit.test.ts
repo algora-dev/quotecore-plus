@@ -10,6 +10,8 @@ import {currentPageScan} from '../../app/lib/intelligence/owner-pilot/page-image
 import {digest} from '../../app/lib/intelligence/policy/approval';
 import {agentCandidateRoof} from '../../app/lib/intelligence/roofing/agent-candidate';
 import {currentMaterialPurchase,prepareAgentMaterialPlan,type AgentMaterialSettings} from '../../app/lib/intelligence/roofing/agent-material-plan';
+import {cutListQuotePatch} from '../../app/lib/intelligence/owner-pilot/cut-list-quote';
+import {buildDraft,parseDraft} from '../../app/lib/smart-assistant/v2/draft-plan';
 import {scopeText} from '../../app/lib/intelligence/roofing/intake-scope';
 import {prepareProposalCosts,type CostLibrary} from '../../app/lib/intelligence/roofing/native-cost-review';
 import {buildRoofReview} from '../../app/lib/intelligence/structured-geometry/roof-review-view';
@@ -233,6 +235,27 @@ test('Test 333 rev 22 prices the same excluded or split roof that the verified s
   const covering=costs.estimate?.lines.find(line=>line.requirement==='covering');
   assert.ok(covering?.materialPurchase,JSON.stringify(costs.held));
   near(covering.physical.value,visibleGross);
+  if(candidate===corrected){
+   const measuredState={...substituted,agentMaterialSettings:undefined,agentMaterialPlan:undefined};
+   const measured:typeof covering|undefined=prepareProposalCosts(company,actor,{id,revision,state:measuredState},library).estimate?.lines.find(line=>line.requirement==='covering');
+   assert.ok(measured);
+   const context={company_id:company,currency:library.currency,bootstrap_collection_id:collection,collections:[library.collection]};
+   const spec=parseDraft({customer_name:'Offline replay',job_name:'Test 333 measured covering',measurement_system:'metric',
+    trade:'roofing',collection_id:collection,pitch_degrees:0,areas:[],components:[measured.nativeInput]},context,false);
+   const line={...buildDraft(spec,context,library.rows,undefined,undefined,{sourceMeasurements:true}).children.components[0],
+    measurement_import_line_id:component,component_library_id:component,cover_width_mm:760};
+   const entries=line.entries!;
+   const applied:NonNullable<ReturnType<typeof cutListQuotePatch>>=cutListQuotePatch(line,entries,purchase,measured.nativeInput)!;
+   near(applied.fields.final_quantity,covering.nativeQuantity);
+   const restored:NonNullable<ReturnType<typeof cutListQuotePatch>>=cutListQuotePatch({...line,...applied.fields},entries.map((entry,i)=>({...entry,...applied.entries[i]})),null,measured.nativeInput)!;
+   near(restored.fields.final_quantity,measured.nativeQuantity);
+   near(restored.fields.material_cost,measured.materialCost);
+   near(restored.fields.labour_cost,measured.labourCost);
+   assert.equal(restored.fields.labour_cost,applied.fields.labour_cost);
+   assert.ok(restored.fields.material_cost<applied.fields.material_cost);
+   assert.equal(restored.fields.calc_audit.materialPurchase,undefined);
+   assert.deepEqual(restored.entries.map(entry=>entry.id),entries.map(entry=>entry.id));
+  }
   t.diagnostic(`${faceCount} faces, ${visibleGross.toFixed(2)} m² priced, ${purchase.newSheets} new sheets, ${purchase.purchasedLinealM.toFixed(2)} lm`);
  }
  assert.deepEqual(buildRoofReview(split)?.faces.filter(f=>f.pendingPitch).map(f=>f.id),chord.childIds);

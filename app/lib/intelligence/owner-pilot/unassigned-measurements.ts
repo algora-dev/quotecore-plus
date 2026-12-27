@@ -18,6 +18,7 @@ import {storageNumber,sumStoredMeasurements} from '../../smart-assistant/v2/stor
 import {measurementObservations,supplementalMeasurementKeys,type HeldMeasurementItem,type MeasurementReviewStatus} from './measurement-observations';
 import {carriedDrainageReview} from './drainage-review-revision';
 import {buildReconciledUnpricedPlans,resolveSelectedPlanSelection} from './native-workspace-helpers';
+import {outletBalance,type OutletPage} from '../../takeoff/outletBalance';
 
 export type MeasurementJob={id:string;revision:number;state:State};
 const hash=z.string().regex(/^[a-f0-9]{64}$/);
@@ -51,6 +52,28 @@ export type NativeMeasurementSummary={
 };
 export type MeasurementScope={companyId:string;quoteId:string;jobId:string};
 export type MeasurementPlan={rows:MeasurementRow[];held:number;heldItems?:HeldMeasurementItem[];blocked?:true};
+
+/** Keep one authoritative count. Older imports may have only a receipt and
+ * markers until Sync restores the private source row. Never migrate the row
+ * automatically or subtract markers from a different drawing. */
+export function draftOutletBalances(stored:MeasurementRow[],plan:MeasurementPlan,pages:readonly OutletPage[]){
+ return pages.map(({sourceHash,page,balance})=>{
+  const matches=({entry_inputs:{evidence:e}}:MeasurementRow)=>
+   e.requirement==='downpipe:outlets'&&e.sourceHash===sourceHash&&e.page===page;
+  const saved=stored.find(matches),next=plan.rows.find(matches),row=saved??next;
+  if(!row||!saved&&stored.some(item=>item.id===row.id))return {balance};
+  const compare=(total:number)=>outletBalance({total,pendingRuns:balance.pendingRuns??0},balance);
+  // Until the estimator accepts a changed source, show both comparisons and
+  // keep edits and attachment receipts bound to the existing measurement.
+  const incoming=saved&&next&&next.measurement_value!==saved.entry_inputs.evidence.measured
+    ?compare(next.measurement_value):undefined;
+  return {measurementId:saved?.id,needsSync:!saved,balance:compare(row.measurement_value),incoming};
+ });
+}
+
+export function outletAssignmentConflict(pages:readonly OutletPage[]){
+ return pages.some(({balance})=>balance.assigned>0||balance.priced>0);
+}
 
 /** Linked workspace inspection has no review packet. Recheck the active
  * source itself, including when a caller already has a candidate snapshot. */

@@ -53,6 +53,7 @@ export function draftMeasurementPlan(scope:MeasurementScope,job:MeasurementJob,p
 }
 
 export type DraftMeasurementView={
+ requirement?:string;
  id:string;version:number;label:string;unit:'m2'|'m'|'each';value:number;original:number;basis:string;source:string;
  reviewStatus:MeasurementReviewStatus;calibration:string;scope:MeasurementRow['entry_inputs']['evidence']['scope'];groupCount:number;status:'current'|'changed'|'held'|'reviewed';
  sourceNeedsReview?:true;
@@ -153,7 +154,7 @@ export async function readDraftView(
   const status:DraftMeasurementView['status']=reviewed?'reviewed':!next?'held':changed?'changed':'current';
   const sourceNeedsReview=reviewed&&(!next||next.entry_inputs.evidence.reviewStatus==='held'||
    !!incoming&&(!incoming.scopeOnly||incoming.scope==='excluded'));
-  rows.push({id:row.id,version,label:e.label,value:row.measurement_value,original:e.measured,unit:e.unit,basis:e.basis,
+  rows.push({id:row.id,version,requirement:e.requirement,label:e.label,value:row.measurement_value,original:e.measured,unit:e.unit,basis:e.basis,
    source:sourceLabel(e),calibration:e.calibrationStatus+' · v'+e.calibrationVersion,groupCount:e.groups.length,
    scope:e.scope,status,reviewStatus:e.reviewStatus??(e.requirement==='fixings'||e.requirement==='labour'?'held':'confirmed'),...(incoming?{incoming}:{}),...(sourceNeedsReview?{sourceNeedsReview:true as const}:{})});
  }

@@ -41,5 +41,5 @@ export async function readIntelligenceTakeoff(db:SupabaseClient,quoteId:string,c
       }
     }
   }
-  return summarizeIntelligenceTakeoff(marks,pages.map(page=>page.intelligence_import),{systemNames,nativeEntries});
+  return summarizeIntelligenceTakeoff(marks,pages.map(page=>({...page.intelligence_import,pageId:page.id})),{systemNames,nativeEntries});
 }

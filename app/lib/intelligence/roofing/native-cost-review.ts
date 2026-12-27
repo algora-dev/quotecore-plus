@@ -60,6 +60,18 @@ function capabilityReason(r:Row):string|null{
 }
 function measuredEntries(roof:CanonicalRoof,groups:ResolvedMeasurementGroup[]){return groups.map(g=>({quantity:g.physical,unit:g.unit,measurement:{version:1,sourceHash:roof.sourceHash,sourceFingerprint:roof.inputFingerprint,requirement:g.requirement,groupId:g.id,label:g.label,allowanceBasis:g.allowanceBasis,originals:g.features,...(g.waste?{waste:g.waste}:{})}}));}
 
+/** A clear can follow apply immediately, before the next estimate exists.
+ * Rebuild the same source binding and groups used by prepareProposalCosts. */
+export function currentCoveringInput(job:CostJob){
+ const candidate=agentCandidateRoof(job.state);
+ if(!candidate)return;
+ const roof={...candidate,inputFingerprint:agentGeometryFingerprint(job.state)};
+ const covering=measurementReview(roof,job.state.measurementGroups).requirements.find(r=>r.id==='covering');
+ if(!covering?.groups.length||covering.held)return;
+ return {source:{kind:'intelligence',jobId:job.id,source:roof.source,sourceHash:roof.sourceHash,sourceFingerprint:roof.inputFingerprint},
+  entries:measuredEntries(roof,covering.groups)};
+}
+
 export function costOptions(company:string,job:CostJob,source:unknown,lib:CostLibrary,methods?:ReturnType<typeof methodStatus>,requested?:ReadonlySet<string>){
  libraryCheck(company,lib);const roof=canonicalRoof(job.state,source);costSource(job.state,roof);
  return costOptionsForRoof(company,job,roof,lib,methods,requested);

@@ -135,6 +135,7 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
   }
  };
 
+ const clearPlan=saved&&<QcButton size="sm" variant="ghost" disabled={busy} onClick={()=>void clear()}>Use measured area instead</QcButton>;
  const systemBadge=bound?`${bound.stockMode==='bank-first'?'Shared cutting stock (bank-first)':'Individual lanes (per-lane)'} · End-for-end reuse: ${bound.profile.allowEndForEnd?'On':'Off'} · Straight runs: ${lengthMode(bound)==='longest'?'Longest':'Exact'} · Cover ${bound.profile.coverMm} mm · Max ${bound.profile.maxLengthMm.toLocaleString()} mm`:null;
 
  const settingsForm=component?(
@@ -157,7 +158,6 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
    {onSaveProfile&&<label className="qc-owner-check"><input type="checkbox" checked={rememberForProduct} disabled={busy||savingProfile} onChange={e=>setRememberForProduct(e.target.checked)}/>Remember these rules for future jobs using this product</label>}
    <div className="qc-owner-actions">
     <QcButton variant="primary" disabled={busy||savingProfile||!current||!valid||requiresReview||Number(values.coverMm)!==knownWidth} onClick={()=>void applySettings()}>{purchase&&!isPreviewOnly?'Recalculate cut list & offcuts':'Apply these sheet lengths to pricing'}</QcButton>
-    {saved&&<QcButton variant="ghost" disabled={busy} onClick={()=>void clear()}>Use measured area instead</QcButton>}
    </div>
    {profileStatus&&<p role="status">{profileStatus}</p>}
   </details>
@@ -168,7 +168,10 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
   {previewBusy&&!purchase&&<p role="status">Calculating sheet lengths…</p>}
   {unavailable}
   {purchase&&<><p><strong>{purchase.newSheets} new sheets · {fmt(purchase.purchasedLinealM)} lm</strong> · {totalReusedPositions?totalReusedPositions+' positions covered by offcuts':'New stock for every position'}{isPreviewOnly&&!requiresReview?' · preview, ready to review':''}</p>{usageNotice}</>}
-  {onOpenCutList&&<QcButton size="sm" onClick={onOpenCutList}>Review cut list</QcButton>}
+  {(onOpenCutList||clearPlan)&&<div className="qc-owner-actions">
+   {onOpenCutList&&<QcButton size="sm" onClick={onOpenCutList}>Review cut list</QcButton>}
+   {clearPlan}
+  </div>}
  </section>;
 
  if(!component){
@@ -182,7 +185,10 @@ export function MaterialPlanning({state,component,busy,current,save,clear,expand
      <h3 style={{margin:0}}>{viewMode==='offcuts'?'Installer offcuts map':viewMode==='cutlist'?'Sheet cut list':'Sheet layout & offcuts'}</h3>
      <p style={{margin:'4px 0 0'}}><strong>{component.name}</strong>{systemBadge?` · ${systemBadge}`:isPreviewOnly?` · ${previewCover} mm effective cover`:knownWidth?` · ${knownWidth} mm effective cover`:''}</p>
     </div>
-    {purchase&&<span className="qc-intel-pill" data-tone={isPreviewOnly?'accent':'success'}>{purchase.newSheets} sheets · {fmt(purchase.purchasedLinealM)} lm{isPreviewOnly?' (preview)':''}</span>}
+    <div className="qc-owner-actions">
+     {purchase&&<span className="qc-intel-pill" data-tone={isPreviewOnly?'accent':'success'}>{purchase.newSheets} sheets · {fmt(purchase.purchasedLinealM)} lm{isPreviewOnly?' (preview)':''}</span>}
+     {clearPlan}
+    </div>
    </div>
 
    {previewBusy&&!purchase&&<p role="status" style={{margin:0,fontSize:13}}>Running native Offcuts generator &amp; deriving sheet cut list…</p>}

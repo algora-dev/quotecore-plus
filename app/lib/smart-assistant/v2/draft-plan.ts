@@ -8,7 +8,7 @@ import { convertAreaFt2, convertAreaRs, convertLinear, convertVolumeFt3 } from '
 import { finite, fieldNumber, ProposalError, rows } from './action-domain';
 import { storageNumber, storedMeasurement, sumStoredMeasurements } from './storage-number';
 import { canonicalQuantity, baseUnit } from './units';
-import { calculateSourceMeasurement, reconcileSourceStorage, applySourceMaterialPurchase, type SourceMaterialPurchase, type SourceCalculatedEntry } from '@/app/lib/pricing/source-measurement-calculation';
+import { calculateSourceMeasurement, reconcileSourceStorage, applySourceMaterialPurchase, coveringLabourQuantity, measuredAllowance, type SourceMaterialPurchase, type SourceCalculatedEntry } from '@/app/lib/pricing/source-measurement-calculation';
 import { calculateRequiredAreaUnits } from '@/app/lib/pricing/quantityCalculations';
 
 export const MEASUREMENT_SYSTEMS = ['metric', 'imperial_ft', 'imperial_rs'] as const;
@@ -154,7 +154,7 @@ export function buildDraft(spec: DraftSpec, context: Record<string, unknown>, li
     const materialPurchase=sourceMode&&input.material_purchase?input.material_purchase as SourceMaterialPurchase:null;
     if(materialPurchase){
       if(lib.measurement_type!=='area'||!['per_unit','per_pack_area','per_pack_coverage','per_pack_length'].includes(strategy))throw new ProposalError('Sheet purchasing requires an area source and compatible native pricing.');
-      calculated=applySourceMaterialPurchase(calculated as SourceCalculatedEntry[],materialPurchase);
+      calculated=applySourceMaterialPurchase(calculated as SourceCalculatedEntry[],materialPurchase,measuredAllowance(wasteType,waste,fixed));
     }
     if(sourceMode)calculated=reconcileSourceStorage(calculated as SourceCalculatedEntry[]);
     const sourceQuantity = sumStoredMeasurements(calculated.map(entry => entry.afterWaste));
@@ -162,7 +162,8 @@ export function buildDraft(spec: DraftSpec, context: Record<string, unknown>, li
     if (sourceMode && lib.sold_by === 'lineal' && (lib.measurement_type !== 'area' || widthMm <= 0 || !['per_unit','per_pack_length'].includes(strategy))) throw new ProposalError('Lineal-cover purchasing requires an area source, positive effective cover, and a lineal purchasing strategy.');
     if(materialPurchase&&widthMm>0&&Math.abs(widthMm-materialPurchase.effectiveCoverMm)>1e-6)throw new ProposalError('The sheet plan effective cover differs from the current component.');
     const coverM = widthMm / 1000;
-    const labourQuantity=materialPurchase?(coverM>0?materialPurchase.netRoofAreaM2/coverM:materialPurchase.netRoofAreaM2):undefined;
+    const labourQuantity=materialPurchase?(coverM>0?materialPurchase.netRoofAreaM2/coverM:materialPurchase.netRoofAreaM2):
+      sourceMode?coveringLabourQuantity(calculated as SourceCalculatedEntry[],input.source,widthMm||null):undefined;
     const effectiveWasteType=materialPurchase?'none':wasteType,effectiveWaste=materialPurchase?0:waste,effectiveFixed=materialPurchase?0:fixed;
     const totalQuantity = coverM > 0 ? sourceQuantity / coverM : sourceQuantity;
     const baseRate = fieldNumber(lib.default_material_rate, 'material rate', 0), baseLabour = fieldNumber(lib.default_labour_rate, 'labour rate', 0);

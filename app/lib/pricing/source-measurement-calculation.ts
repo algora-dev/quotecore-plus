@@ -54,6 +54,25 @@ export function calculateSourceMeasurement(input:{quantity:unknown;unit:unknown;
 
 
 export type SourceCalculatedEntry=ReturnType<typeof calculateSourceMeasurement>;
+export type MeasuredAllowance={waste_type:string;waste_percent:number;waste_fixed:number};
+
+/** Stock replaces the component allowance with zero. Keep its original
+ * defaults on the receipt so later rate edits and stock changes retain them. */
+export function measuredAllowance(type:unknown,percent:unknown,fixed:unknown):MeasuredAllowance{
+ const waste_type=choice(type,'measured allowance',['none','percent','fixed','fixed_per_segment'] as const);
+ return {waste_type,waste_percent:finite(percent,'measured allowance percentage',0,100),
+  waste_fixed:finite(fixed,'measured fixed allowance',0,1e8)};
+}
+
+/** Installation on a measured Intelligence covering is independent of
+ * purchase waste. Other native and manual lines keep their ordinary basis. */
+export function coveringLabourQuantity(entries:SourceCalculatedEntry[],origin:unknown,widthMm:number|null){
+ if(!origin||typeof origin!=='object'||!('kind' in origin)||origin.kind!=='intelligence'||
+   !entries.length||!entries.every(e=>e.sourceMeasurement.requirement==='covering'&&
+    e.sourceMeasurement.originals.every(f=>f.unit==='m2')))return undefined;
+ const area=entries.flatMap(e=>e.sourceMeasurement.originals).reduce((total,f)=>total+f.physical,0);
+ return widthMm===null?area:area/(widthMm/1000);
+}
 /** Preserve the rounded aggregate while keeping every independently measured
  * entry. The at-most one storage quantum per entry is recorded explicitly;
  * source geometry is never moved to force agreement with a manual takeoff. */
@@ -71,7 +90,7 @@ export type SourceMaterialPurchase={receiptFingerprint:string;sourceHash:string;
 /** The caller first verifies the native cut-plan receipt against the current
  * source, settings and component. This adapter checks dimensional consistency
  * again and attaches each physical stock row to its measured roof face. */
-export function applySourceMaterialPurchase(entries:SourceCalculatedEntry[],purchase:SourceMaterialPurchase):SourceCalculatedEntry[]{
+export function applySourceMaterialPurchase(entries:SourceCalculatedEntry[],purchase:SourceMaterialPurchase,allowance?:MeasuredAllowance):SourceCalculatedEntry[]{
  hash(purchase.receiptFingerprint,'native purchase receipt');hash(purchase.sourceHash,'native purchase source');
  ensure(entries.length>0&&entries.every(e=>e.sourceMeasurement.sourceHash===purchase.sourceHash&&e.sourceMeasurement.requirement==='covering'&&e.sourceMeasurement.originals.every(x=>x.unit==='m2')),'Native purchase measurement scope');
  const features=entries.flatMap(e=>e.sourceMeasurement.originals);unique(features,f=>f.id,'native purchase measured faces');
@@ -80,5 +99,5 @@ export function applySourceMaterialPurchase(entries:SourceCalculatedEntry[],purc
  const agrees=(a:number,b:number)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=Math.max(1e-6,Math.abs(b)*1e-8);
  ensure(rows.every(r=>features.some(f=>f.id===r.faceId)&&r.profileWidthM>=r.effectiveCoverM&&agrees(r.effectiveCoverM,purchase.effectiveCoverMm/1000)),'Native purchase cover and face identities');
  ensure(agrees(purchase.netRoofAreaM2,features.reduce((n,f)=>n+f.physical,0))&&agrees(purchase.purchasedLinealM,rows.reduce((n,r)=>n+r.lengthM,0))&&agrees(purchase.suppliedCoverAreaM2,rows.reduce((n,r)=>n+r.lengthM*r.effectiveCoverM,0))&&agrees(purchase.suppliedProfileAreaM2,rows.reduce((n,r)=>n+r.lengthM*r.profileWidthM,0))&&purchase.suppliedCoverAreaM2+1e-6>=purchase.netRoofAreaM2,'Native purchase totals must reconcile');
- return entries.map(e=>{const ids=new Set(e.sourceMeasurement.originals.map(f=>f.id)),stock=rows.filter(r=>ids.has(r.faceId));const area=stock.reduce((n,r)=>n+r.lengthM*r.effectiveCoverM,0);return {...e,afterWaste:storageNumber(area),exactAfterWaste:area,entryInputs:{...e.entryInputs,applied_allowance:{type:'none',percent:0,fixed:0,basis:e.sourceMeasurement.allowanceBasis},native_material_purchase:{receiptFingerprint:purchase.receiptFingerprint,sourceHash:purchase.sourceHash,purchaseRows:stock,netRoofAreaM2:e.sourceMeasurement.originals.reduce((n,f)=>n+f.physical,0),suppliedCoverAreaM2:area,effectiveCoverMm:purchase.effectiveCoverMm}}};});
+ return entries.map(e=>{const ids=new Set(e.sourceMeasurement.originals.map(f=>f.id)),stock=rows.filter(r=>ids.has(r.faceId));const area=stock.reduce((n,r)=>n+r.lengthM*r.effectiveCoverM,0);return {...e,afterWaste:storageNumber(area),exactAfterWaste:area,entryInputs:{...e.entryInputs,applied_allowance:{type:'none',percent:0,fixed:0,basis:e.sourceMeasurement.allowanceBasis},native_material_purchase:{receiptFingerprint:purchase.receiptFingerprint,sourceHash:purchase.sourceHash,purchaseRows:stock,netRoofAreaM2:e.sourceMeasurement.originals.reduce((n,f)=>n+f.physical,0),suppliedCoverAreaM2:area,effectiveCoverMm:purchase.effectiveCoverMm,...(allowance?{measuredAllowance:allowance}:{})}}};});
 }

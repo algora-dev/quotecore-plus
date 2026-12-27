@@ -122,6 +122,7 @@ export function TakeoffPage({
   const [resolvedPage1Id, setResolvedPage1Id] = useState<string | null>(null);
   const [confirmedCalibration, setConfirmedCalibration] = useState<{ pageId: string; payload: CalibrationCommitPayload } | null>(null);
   const activePageId = outlineAdapter?.getEditContext()?.pageId ?? initialPageId ?? resolvedPage1Id ?? hydrationData?.pages[0]?.id ?? null;
+  const revision = hydrationData?.pages.find(page=>page.id===activePageId)?.intelligenceRevision;
   const calibrationPage: TouchCalibrationPageInfo | null = useMemo(() => {
     if (!activePageId) return null;
     const acknowledged = confirmedCalibration?.pageId === activePageId ? confirmedCalibration.payload : null;
@@ -246,7 +247,7 @@ export function TakeoffPage({
       railTitle={touchTool === 'calibrate' ? 'Calibration' : touchTool === 'components' ? 'Components' : 'Outline'}
       viewPreference={preference}
       onViewPreferenceChange={setPreference}
-      compactNotices={takeoffCompactNotices}
+      compactNotices={revision && revision.status!=='current' ? [...takeoffCompactNotices,revision.message] : takeoffCompactNotices}
       overlay={touchTool === 'calibrate' ? calib.overlay : touchTool === 'components' ? componentsStep.overlay : outlineEditor.overlay}
       railContent={touchTool === 'calibrate' ? calib.rail : touchTool === 'components' ? componentsStep.rail : outlineEditor.rail}
       wideRail={touchTool === 'calibrate' ? calib.wideRail : touchTool === 'components' ? true : outlineEditor.wideRail}

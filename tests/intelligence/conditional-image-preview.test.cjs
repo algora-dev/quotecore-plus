@@ -102,6 +102,43 @@ test('pricing shows high purchased cover even with no usable offcuts',()=>{
   assert.match(html,/20% extra cover/);
   assert.match(html,/New stock for every position/);
   assert.match(html,/Review cut list/);
+  assert.match(html,/Use measured area instead/);
+});
+
+test('clearing an applied cut list is available directly from pricing and calls the clear action once', async t=>{
+  const {JSDOM}=require('jsdom');
+  const {act,useState}=require('react');
+  const {createRoot}=require('react-dom/client');
+  const {window}=new JSDOM('<div id="root"></div>',{pretendToBeVisual:true});
+  const globals={window,document:window.document,IS_REACT_ACT_ENVIRONMENT:true};
+  const prior=Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis,globals);
+  const root=createRoot(window.document.getElementById('root'));
+  t.after(async()=>{
+    await act(async()=>root.unmount());
+    for(const key of Object.keys(globals)){
+      if(prior[key])Object.defineProperty(globalThis,key,prior[key]);
+      else delete globalThis[key];
+    }
+    window.close();
+  });
+  let clears=0;
+  const state=fixture(),{plan}=prepareAgentMaterialPreviewWithSvgs(state,sheetSettings);
+  function App(){
+    const [applied,setApplied]=useState(true);
+    return createElement(MaterialPlanning,{
+      state:applied?{...state,agentMaterialPlan:plan,agentMaterialSettings:sheetSettings}:state,
+      component:{componentId,componentRevision,name:'Corrugate',sheetProfile:{coverMm:760}},viewMode:'pricing',
+      busy:false,current:true,save:async()=>true,clear:async()=>{clears++;setApplied(false);},
+    });
+  }
+  await act(async()=>root.render(createElement(App)));
+  const button=()=>[...window.document.querySelectorAll('button')].find(button=>button.textContent==='Use measured area instead');
+  assert.ok(button());
+  assert.equal(button().closest('details'),null);
+  await act(async()=>button().click());
+  assert.equal(clears,1);
+  assert.equal(button(),undefined);
 });
 
 test('an unclassified angled boundary cannot produce reusable stock and is flagged in both sheet views',()=>{

@@ -14,11 +14,17 @@ Module._load=function(name,parent,main){
 const {attachDraftMeasurement}=require('../../app/lib/intelligence/owner-pilot/attach-measurement.server.ts');
 const {compatibleMeasurementComponent,measurementComponentSnapshot}=require('../../app/lib/intelligence/owner-pilot/measurement-component.ts');
 const {draftMeasurementPlan,editDraftMeasurement,readDraftView,measurementStore,transferredMeasurements}=require('../../app/lib/intelligence/owner-pilot/unassigned-measurements.server.ts');
-const {eligibleMeasurementRoof,syncMeasurementPlan}=require('../../app/lib/intelligence/owner-pilot/unassigned-measurements.ts');
+const {draftOutletBalances,eligibleMeasurementRoof,syncMeasurementPlan}=require('../../app/lib/intelligence/owner-pilot/unassigned-measurements.ts');
 const {appendScopeDecision}=require('../../app/lib/intelligence/roofing/requirements.ts');
 const {initialState}=require('../../app/lib/intelligence/owner-pilot/core.ts');
 const {scopeText}=require('../../app/lib/intelligence/roofing/intake-scope.ts');
 const {defaultDrainageRule}=require('../../app/lib/intelligence/owner-pilot/drainage-rule.ts');
+const {buildTakeoffCanvas}=require('../../app/lib/intelligence/owner-pilot/takeoff-canvas.ts');
+const {buildRoofReview}=require('../../app/lib/intelligence/structured-geometry/roof-review-view.ts');
+const {deriveDownpipeRuns}=require('../../app/lib/intelligence/structured-geometry/downpipe-review.ts');
+const {derivePerimeterFeatures}=require('../../app/lib/intelligence/structured-geometry/roof-perimeter-features.ts');
+const {pageOutletCount,savedOutletCount}=require('../../app/lib/intelligence/owner-pilot/takeoff-outlet-count.server.ts');
+const {readIntelligenceTakeoff}=require('../../app/lib/intelligence/owner-pilot/takeoff-measurements.server.ts');
 const {retainedSourceCalculation}=require('../../app/lib/pricing/source-measurement-recalc.ts');
 Module._load=original;
 
@@ -52,13 +58,12 @@ function setScope(job,requirement,applicability){
  },actorId,job.revision,'2026-12-16T12:00:00Z');
 }
 
-function fixture(initialScopes={}){
- const job=sourceJob();
+function fixture(initialScopes={},job=sourceJob()){
  for(const [requirement,scope] of Object.entries(initialScopes))setScope(job,requirement,scope);
  const plan=draftMeasurementPlan(scope,job,packet);
  const quote={id:scope.quoteId,company_id:scope.companyId,created_by_user_id:actorId,currency:'NZD',trade:'roofing',
   status:'draft',entry_mode:'manual',measurement_system:'metric',component_collection_id:collection,tax_rate:15};
- const tables={quotes:[quote],component_library:[{...product},{...outlet}],quote_measurement_imports:[],
+ const tables={quotes:[quote],component_library:[{...product},{...outlet}],quote_measurement_imports:[],takeoff_pages:[],quote_takeoff_measurements:[],
   intelligence_unassigned_measurements:plan.rows.map(row=>({...structuredClone(row),job_id:job.id})),quote_components:[],quote_component_entries:[]};
  const calls=[];
  const db={
@@ -66,7 +71,9 @@ function fixture(initialScopes={}){
    assert.ok(tables[table],table);
    let patch;const where=[],query={};
    const read=()=>tables[table].filter(r=>where.every(check=>check(r)));
-   query.eq=(key,v)=>{where.push(r=>key==='entry_inputs->>version'?String(r.entry_inputs.version)===v:r[key]===v);return query;};
+   query.eq=(key,v)=>{where.push(r=>key==='entry_inputs->>version'?String(r.entry_inputs.version)===v:
+    key==='entry_inputs->evidence->>requirement'?r.entry_inputs.evidence.requirement===v:r[key]===v);return query;};
+   query.not=(key,op,v)=>{assert.equal(op,'is');where.push(r=>r[key]!==v);return query;};
    query.match=obj=>{for(const [k,v] of Object.entries(obj))query.eq(k,v);return query;};
    query.in=(key,ids)=>{where.push(r=>ids.includes(r[key]));return query;};
    for(const key of ['select','order','limit'])query[key]=()=>query;
@@ -102,6 +109,55 @@ function fixture(initialScopes={}){
  const sync=async()=>syncMeasurementPlan(draftMeasurementPlan(scope,job,packet,await transferredMeasurements(db,scope,actorId)),measurementStore(db,scope));
  return {job,db,quote,tables,calls,row,view,body,attach,sync};
 }
+
+function seedOutletPositions({job,tables}){
+ const s=job.state;
+ const seed=buildTakeoffCanvas(s,{...s.plan,sourceHash:s.source.hash}),pageId=uuid(28);
+ const receipt={sourceHash:s.source.hash,page:s.plan.page,outlets:seed.outlets};
+ tables.takeoff_pages.push({id:pageId,quote_id:scope.quoteId,intelligence_import:receipt});
+ tables.quote_takeoff_measurements=seed.marks.filter(m=>m.entry.intelligence_kind==='downpipe-outlet').map(m=>({
+  page_id:pageId,company_id:scope.companyId,quote_id:scope.quoteId,component_library_id:null,measurement_type:m.type,
+  measurement_unit:'meters',measurement_value:m.value,is_visible:true,canvas_points:m.points,entry_inputs:m.entry,
+ }));
+ return receipt;
+}
+
+test('two candidate points never double-price a four-outlet run count or replace an edited native product',async()=>{
+ const job=sourceJob(),s=job.state;
+ const geometry=s.attempts[0].scan.geometry;
+ geometry.edges.push({kind:'gutter',points:geometry.faces[0].points.slice(2)});
+ const view=buildRoofReview(s),runs=deriveDownpipeRuns(view,derivePerimeterFeatures(view),s.drainageRule.rule,[]);
+ assert.equal(runs.length,2);
+ s.downpipeDrafts=runs.map((run,i)=>({runId:run.id,binding:run.binding,count:i?1:3,dropM:3}));
+ const app=fixture({},job),receipt=seedOutletPositions(app);
+ const {db,tables,body,attach,row,sync}=app;
+ const source=row('downpipe:outlets'),request=body('downpipe:outlets',outlet);
+ const takeoff=await readIntelligenceTakeoff(db,scope.quoteId,scope.companyId);
+ assert.equal(takeoff.outletPages[0].balance.unlocated,2);
+ assert.equal(takeoff.quantities.length,0);
+ assert.equal(request.value,4);
+ const first=tables.quote_takeoff_measurements[0];
+ first.component_library_id=outlet.id;
+ await assert.rejects(attach(request),/Outlet markers already/);
+ assert.equal(tables.quote_components.length,0);
+ first.component_library_id=null;
+ await attach(request);
+ await attach(request);
+ assert.equal(tables.quote_components.length,1);
+ assert.equal(tables.quote_components[0].final_quantity,4);
+ assert.equal(tables.quote_component_entries.length,1);
+ assert.equal(tables.quote_component_entries[0].raw_value,4);
+ const saved=await savedOutletCount(db,scope.quoteId);
+ assert.equal(pageOutletCount(receipt,saved).attached,true);
+ assert.equal(pageOutletCount({...receipt,outlets:undefined},saved).total,4);
+ assert.equal(pageOutletCount({...receipt,page:9,outlets:undefined},saved),undefined);
+ tables.quote_components[0].final_quantity=6;
+ await sync();
+ assert.equal(tables.quote_components[0].final_quantity,6);
+ assert.equal(source.measurement_value,4);
+ tables.quote_components.length=0;
+ assert.equal((await savedOutletCount(db,scope.quoteId)).attached,false);
+});
 
 test('attached quantities show changed and held evidence while preserving the priced item',async()=>{
  const {job,tables,body,attach,view}=fixture();
@@ -246,7 +302,11 @@ test('the builder updates its live native rows and totals, while the customer vi
  const {JSDOM}=require('jsdom');
  const dom=new JSDOM('<div id="root"></div>',{url:'https://local.test/',pretendToBeVisual:true});
  const {window}=dom;
- const app=fixture({outlets:'excluded',barge:'excluded'});
+ const job=sourceJob(),sourceView=buildRoofReview(job.state);
+ const [gutterRun]=deriveDownpipeRuns(sourceView,derivePerimeterFeatures(sourceView),job.state.drainageRule.rule,[]);
+ job.state.downpipeDrafts=[{runId:gutterRun.id,binding:gutterRun.binding,count:3,dropM:3}];
+ const app=fixture({outlets:'excluded',barge:'excluded'},job);
+ seedOutletPositions(app);
  setScope(app.job,'barge','unknown');
  const {tables,quote}=app;
  const calls=[];
@@ -259,7 +319,9 @@ test('the builder updates its live native rows and totals, while the customer vi
    if(body.operation==='attach')response.attachment=await app.attach(body);
    else if(body.operation==='sync')await app.sync();
    else assert.equal(body.operation,'read');
-   response.measurements=await app.view();
+   const {view,stored,plan}=await readDraftView(app.db,scope,actorId,app.job,packet);
+   const takeoff=await readIntelligenceTakeoff(app.db,scope.quoteId,scope.companyId);
+   response.measurements={...view,takeoffOutlets:draftOutletBalances(stored,plan,takeoff.outletPages)};
    return {ok:true,json:async()=>response};
   }};
  const prior=Object.getOwnPropertyDescriptors(globalThis);Object.assign(globalThis,globals);
@@ -313,6 +375,7 @@ test('the builder updates its live native rows and totals, while the customer vi
  await openReview();
  assert.equal(total(),'$28.75');
  const excluded=[...document.querySelectorAll('article')].find(r=>r.querySelector('strong').textContent.startsWith('Downpipe outlets'));
+ assert.match(excluded.textContent,/3 total · 0 placed · 1 candidate marker · 2 unlocated/);
  assert.match(excluded.textContent,/Excluded from quote/);
  assert.equal(excluded.querySelector('button,input,select'),null);
  assert.match(document.body.textContent,/Reference only \(excluded from quote\)/);

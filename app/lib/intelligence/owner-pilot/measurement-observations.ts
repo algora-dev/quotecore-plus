@@ -3,7 +3,7 @@ import type {CanonicalRoof} from '../roofing/canonical-review';
 import {requirementEdgeKinds,type RequirementRow} from '../roofing/requirements';
 import {buildRoofReview} from '../structured-geometry/roof-review-view';
 import {derivePerimeterFeatures} from '../structured-geometry/roof-perimeter-features';
-import {deriveDownpipeRuns,drawingOutletNotes} from '../structured-geometry/downpipe-review';
+import {deriveDownpipeRuns,drawingOutletNotes,reviewedDownpipeRuns} from '../structured-geometry/downpipe-review';
 import {storageNumber,sumStoredMeasurements} from '../../smart-assistant/v2/storage-number';
 
 export type MeasurementReviewStatus='confirmed'|'projected-only'|'pending'|'held';
@@ -83,13 +83,11 @@ export function measurementObservations(state:State,roof:CanonicalRoof,reviews:R
  const runs=deriveDownpipeRuns(view,perimeter,rule,drawingOutletNotes(state,view).map(note=>note.excerpt));
  const outletScope=reviews.some(row=>row.id==='outlets'&&row.applicability==='excluded')?'excluded':'unknown';
  const counts:Group[]=[],drops:Group[]=[];
- let missingCounts=0,missingDrops=0;
- for(const [index,run] of runs.entries()){
-  const saved=state.downpipeDrafts?.find(draft=>draft.runId===run.id&&draft.binding===run.binding);
-  const count=saved?saved.count:run.count,drop=saved?saved.dropM:run.dropM;
+ const {items,pendingRuns:missingCounts}=reviewedDownpipeRuns(runs,state.downpipeDrafts);
+ let missingDrops=0;
+ for(const [index,{run,count,dropM:drop}] of items.entries()){
   const featureIds=run.edges.map(edge=>edge.id);
-  if(count===null){missingCounts++;continue;}
-  if(count===0)continue;
+  if(count===null||count===0)continue;
   counts.push({id:run.id,label:`Gutter run ${index+1}`,value:count,featureIds});
   if(drop===null){missingDrops++;continue;}
   drops.push({id:run.id,label:`Gutter run ${index+1}`,value:count*drop,featureIds});

@@ -3,7 +3,7 @@ import {applyAffine,buildSourceToScene} from '../../takeoff/calibrationCoordinat
 import {INTELLIGENCE_CANVAS,type IntelligenceMark} from '../../takeoff/intelligenceCanvas';
 import {digest} from '../policy/approval';
 import {derivePerimeterFeatures} from '../structured-geometry/roof-perimeter-features';
-import {deriveDownpipeRuns,drawingOutletNotes} from '../structured-geometry/downpipe-review';
+import {deriveDownpipeRuns,drawingOutletNotes,reviewedDownpipeRuns} from '../structured-geometry/downpipe-review';
 import {buildRoofReview} from '../structured-geometry/roof-review-view';
 import type {XY} from '../structured-geometry/pdf-evidence';
 import {parseCalibration,type State} from './core';
@@ -72,11 +72,13 @@ export function buildTakeoffCanvas(state:State,raster:Raster) {
   if (!marks.length) return null;
   const perimeter=derivePerimeterFeatures(view);
   const rule=state.drainageRule?.rule;
-  const markers=rule?.enabled ? deriveDownpipeRuns(view,perimeter,rule,drawingOutletNotes(state,view).map(note=>note.excerpt))
-    .flatMap(run=>run.marker&&!state.downpipeDrafts?.some(draft=>draft.binding===run.binding&&draft.count===0)?[run.marker]:[]) : [];
+  const runs=rule?.enabled?deriveDownpipeRuns(view,perimeter,rule,drawingOutletNotes(state,view).map(note=>note.excerpt)):[];
+  const {markers,total,pendingRuns}=reviewedDownpipeRuns(runs,state.downpipeDrafts);
   for (const marker of [...perimeter.points,...markers]) {
     const source=entry(marker.id,marker.label);
-    marks.push({type:'point',points:[point(marker.point)],value:1,entry:{...source,intelligence_kind:marker.kind==='downpipe'?'downpipe-outlet':marker.kind}});
+    const points=[point(marker.point)];
+    marks.push({type:'point',points,value:1,entry:{...source,intelligence_kind:marker.kind==='downpipe'?'downpipe-outlet':marker.kind,
+      ...(marker.kind==='downpipe'?{intelligence_seed_points:points}:{})}});
   }
 
   let span: {point1:Point;point2:Point;actualDistance:number}|undefined;
@@ -99,7 +101,8 @@ export function buildTakeoffCanvas(state:State,raster:Raster) {
       sceneP1:span.point1,sceneP2:span.point2,confirmedDistance:span.actualDistance,confirmedUnit:'m',
       originalLabelText:null,valueCorrected:false}],
   }) : null;
-  return {marks,calibration,calibration_metadata:calibrationMetadata};
+  return {method:view.method,marks,calibration,calibration_metadata:calibrationMetadata,
+    ...(runs.length?{outlets:{total,pendingRuns}}:{})};
 }
 
 export type TakeoffScaleNotice='changed'|'check';

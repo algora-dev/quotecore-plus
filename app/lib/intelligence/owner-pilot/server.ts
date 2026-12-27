@@ -34,7 +34,8 @@ import {carryReviewAcrossDrainageEdit} from './drainage-review-revision';
 import {defaultDrainageRule,parseDrainageRule} from './drainage-rule';
 import {readIntelligenceTakeoff} from './takeoff-measurements.server';
 import {saveLinkedCutList} from './cut-list-quote';
-import {buildTakeoffCanvas,takeoffScaleNotice,type TakeoffScaleNotice} from './takeoff-canvas';
+import {buildTakeoffCanvas} from './takeoff-canvas';
+import {compareTakeoffReceipt,takeoffReceipt,takeoffRevisionNotice,takeoffRevisionStatus} from './takeoff-revisions';
 import {prepareSavedRoofReview} from './saved-roof-review';
 import {blocksEstimateApproval} from './job-readiness';
 import {buildReviewTasks,validateReviewTaskAction,recordReviewTaskResolution,prepareReviewScopeAction} from './review-tasks';
@@ -49,6 +50,7 @@ import {openNativeWorkspace,completeNativeQuotation,syncWorkspaceDraftMeasuremen
 import {deleteIntelligenceJobSafely,findRetainedPageImageAsset,resolveSelectedPlanSelection} from './native-workspace-helpers';
 import {attachDraftMeasurement} from './attach-measurement.server';
 import {editDraftMeasurement,measurementStore,readDraftView} from './unassigned-measurements.server';
+import {draftOutletBalances,outletAssignmentConflict} from './unassigned-measurements';
 import {parseQuoteCompletionIntent,isCurrentReviewedCompletion,validateCompletionRevision} from './quote-completion-intent';
 import {QUOTE_TEMPLATE_COLUMNS,bindQuoteTemplatePreference,type QuoteTemplate} from './quote-preferences';
 import {prepareAgentRoofReview,restoredAgentRoof,agentGeometryFingerprint} from '../roofing/agent-review';
@@ -86,7 +88,7 @@ import {canonicalRoof} from '../roofing/canonical-review';
 import {allowSheetEndForEnd,sheetProductBinding,sheetPlanningIssue} from '../roofing/sheet-eligibility';
 import {discoveryMatches,classifyRoofComponent,measurementCompatible,coveringProfileEvidence} from '../roofing/component-vocabulary';
 import {readRoofComponentMetadata} from '../roofing/component-vocabulary.server';
-import {executeCostReview,costPreview,prepareProposalCosts,type CostPorts} from '../roofing/native-cost-review';
+import {executeCostReview,costPreview,prepareProposalCosts,currentCoveringInput,type CostPorts} from '../roofing/native-cost-review';
 import {handoffDestinations,stageReviewedHandoff,confirmReviewedHandoff} from '../roofing/reviewed-handoff.server';
 import {isRoofMethod} from '../roofing/company-methods';
 import {requestAccess,freshAccess} from '../../smart-assistant/v2/runtime.server';
@@ -118,18 +120,17 @@ import {OWNER_JOB_LIST_SELECT} from './client-result';
 const query=(a:Access)=>a.db.from(jobs).select('id,revision,state,updated_at').eq('company_id',a.company).eq('user_id',a.user).neq('id',bipId(a.company,a.user));
 async function get(a:Access,id:unknown):Promise<Row>{const {data,error}=await query(a).eq('id',uuid(id)).maybeSingle();if(error||!data)throw Error('Job unavailable');return data as Row;}
 
-export async function readTakeoffScaleNotices(host:string,quoteId:string,pages:readonly {id:string;receipt:unknown;calibration:unknown}[]){
+export async function readTakeoffRevisionNotices(host:string,quoteId:string,pages:readonly {id:string;receipt:unknown;calibration:unknown}[]){
  const a=await authorize(host);
  const {data,error}=await a.db.from('intelligence_native_workspaces').select('job_id')
   .eq('quote_id',uuid(quoteId)).eq('company_id',a.company).eq('user_id',a.user).maybeSingle();
- if(error||!data)return new Map<string,TakeoffScaleNotice>();
+ const notices=new Map<string,ReturnType<typeof takeoffRevisionNotice>>();
+ if(error||!data)return notices;
  const job=await get(a,data.job_id);
  const set=job.state.jobSources;
  const state=set?.primaryId&&set.primaryId!==set.activeId?selectJobSource(job.state,set.primaryId,job.revision):job.state;
- const notices=new Map<string,TakeoffScaleNotice>();
  for(const page of pages){
-  const notice=takeoffScaleNotice(state,job.revision,page.receipt,page.calibration);
-  if(notice)notices.set(page.id,notice);
+  notices.set(page.id,takeoffRevisionNotice(takeoffRevisionStatus(state,job.revision,page.receipt,page.calibration)));
  }
  return notices;
 }
@@ -623,6 +624,7 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   };
   const {canEdit,contextRevision}=await check();
   const [packet,takeoff]=await Promise.all([reviewPacket(a,row),readIntelligenceTakeoff(a.db,scope.quoteId,a.company)]);
+  const outletConflict=outletAssignmentConflict(takeoff.outletPages);
   let attachment:Awaited<ReturnType<typeof attachDraftMeasurement>>|undefined;
   if(!reading){
    current(row,body.revision);
@@ -635,10 +637,11 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    else if(body.operation==='sync')await syncWorkspaceDraftMeasurements(a.db,access,row,scope.quoteId,{packet,check:async()=>{await check();}},undefined,takeoff.requirements);
    else await editDraftMeasurement(a.db,scope,a.user,row,packet,body,async()=>{await check();});
   }
-  const {view,stored}=await readDraftView(a.db,scope,a.user,row,packet,{readOnly:reading,contextRevision});
+  const {view,stored,plan}=await readDraftView(a.db,scope,a.user,row,packet,{readOnly:reading,contextRevision});
   const replaced=new Set(stored.filter(item=>takeoff.requirements.has(item.entry_inputs.evidence.requirement)&&
     !item.entry_inputs.edited&&item.entry_inputs.evidence.scope!=='excluded').map(item=>item.id));
   return {measurements:{...view,rows:view.rows.filter(item=>item.status==='reviewed'||!replaced.has(item.id)),
+   takeoffOutlets:draftOutletBalances(stored,plan,takeoff.outletPages),outletConflict,
    takeoffQuantities:takeoff.quantities,takeoffSourceEdited:takeoff.sourceEdited,editable:view.editable&&canEdit},...(attachment?{attachment}:{})};
  }
  const completionRetry=action==='roof-cost-complete'&&isCurrentReviewedCompletion(row,a.user,{revision:body.revision,source:body.source,fingerprint:body.fingerprint,approved:body.approved});
@@ -714,20 +717,28 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
   const meta=await sharp(data,{limitInputPixels:16000000}).metadata();
   if(digest(data)!==expectedHash||meta.format!=='png'||!meta.width||!meta.height)
    throw Error('The retained Takeoff drawing changed.');
-  const receipt={sourceHash:selection.sourceHash,page:selection.page,imageHash:expectedHash,jobRevision:row.revision,width:meta.width,height:meta.height};
-  const canvas=buildTakeoffCanvas(s,{...receipt,hash:expectedHash,width:meta.width,height:meta.height});
+  const frame={sourceHash:selection.sourceHash,page:selection.page,imageHash:expectedHash,jobRevision:row.revision,width:meta.width,height:meta.height};
+  const canvas=buildTakeoffCanvas(s,{...frame,hash:expectedHash});
   if(!canvas)return {takeoffImport:'no-marks' as const};
+  const receipt=takeoffReceipt(s,frame,canvas);
   const fresh=await freshIntelligenceNativeAccess(client,access,'p1');
   if(fresh.permissions.draft_quotes!=='edit')throw Error('Native Takeoff edit permission changed.');
-  const seeded=await a.db.rpc('qc_seed_intelligence_takeoff',{p:{...canvas,receipt:{...receipt,scale:canvas.calibration[0]?.scale??null},company_id:a.company,user_id:a.user,
+  const seeded=await a.db.rpc('qc_seed_intelligence_takeoff',{p:{...canvas,receipt,company_id:a.company,user_id:a.user,
    job_id:row.id,job_revision:row.revision,quote_id:quoteId,file_id:fileId}});
   if(seeded.error||!['imported','already-imported','existing-takeoff'].includes(seeded.data))
    throw Error('Intelligence marks could not be saved to Digital Takeoff. Your saved drawing is still available.');
   if(seeded.data!=='existing-takeoff'){
-   const page=await a.db.from('takeoff_pages').select('id').eq('quote_id',quoteId).eq('image_storage_path',path).maybeSingle();
+   // The existing seed RPC serializes writes, but "already-imported" only
+   // means the PNG matched. Verify its actual receipt before organizing marks.
+   const page=await a.db.from('takeoff_pages').select('id,intelligence_import,scale_calibration')
+    .eq('quote_id',quoteId).eq('page_order',1).eq('image_storage_path',path).maybeSingle();
    if(page.error||!page.data)throw Error('The saved Takeoff page could not be verified.');
-   const organized=await (client as unknown as SupabaseClient).rpc('qc_organize_intelligence_takeoff',{p_quote:quoteId,p_page:page.data.id,p_explicit:false});
-   if(organized.error)throw Error('Could not organize the saved measurements into Takeoff components.');
+   const status=compareTakeoffReceipt(page.data.intelligence_import,receipt,page.data.scale_calibration);
+   if(status!=='current')return {takeoffImport:'review-required' as const};
+   if(page.data.intelligence_import?.componentHandoff!==1){
+    const organized=await (client as unknown as SupabaseClient).rpc('qc_organize_intelligence_takeoff',{p_quote:quoteId,p_page:page.data.id,p_explicit:false});
+    if(organized.error)throw Error('Could not organize the saved measurements into Takeoff components.');
+   }
   }
   return {takeoffImport:seeded.data as 'imported'|'already-imported'|'existing-takeoff'};
  }
@@ -1332,17 +1343,29 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(uncheckedFaces.length)throw Error('Finish checking '+uncheckedFaces.join(', ')+' before applying sheet quantities to quote pricing.');
    const nextState=stateForAgent(row,{...next,agentMaterialPlan},{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,message:agentMaterialPlan.status==='prepared'?'Native sheet plan retained. Pricing purchased material while retaining measured installation quantities.':'Measured roof retained. Sheet planning needs review: '+agentMaterialPlan.reason});
    const purchase=currentMaterialPurchase(nextState,sheet.componentId,sheet.componentRevision);
-   if(purchase){
-    const input=prior.prepared?.estimate?.lines.find(line=>line.requirement==='covering'&&line.componentId===sheet.componentId)?.nativeInput;
-    const linked=await saveLinkedCutList(a.db,{company_id:a.company,user_id:a.user,job_id:row.id},row.revision,
-     captureActiveSource(nextState),sheet.componentId,purchase,input,
-     freshAccess.permissions.draft_quotes==='edit'&&freshAccess.permissions.components==='edit');
-    if(linked)return {job:linked};
-   }
-   return {job:await save(a,row,nextState)};
+   if(!purchase)throw Error(agentMaterialPlan.reason??'The cut list could not be verified. Review the sheet settings before applying them to pricing.');
+   const linked=await saveLinkedCutList(a.db,{company_id:a.company,user_id:a.user,job_id:row.id},row.revision,
+    captureActiveSource(nextState),{componentId:sheet.componentId,purchase,previous:s.agentMaterialPlan?.purchase,
+     input:()=>currentCoveringInput(row),
+     editRevision:async()=>freshAccess.permissions.draft_quotes==='edit'&&freshAccess.permissions.components==='edit'?freshAccess.permissionRevision:null});
+   return {job:linked??await save(a,row,nextState)};
   }
   if(action==='agent-material-clear'){
-   return {job:await persist(row,dismissJobStockSettings(invalidateAgentReview(s),sourceHash),{...prior,stage:'cost',prepared:undefined,componentOptions:undefined,message:'Sheet plan removed from this job. Refreshing the measured-quantity estimate.'})};
+   if(s.jobSources&&(!s.jobSources.activeId||s.jobSources.activeId!==s.jobSources.primaryId))
+    throw Error('Return to the measurement source before changing sheet pricing.');
+   const componentId=s.agentMaterialPlan?.componentId??s.agentMaterialSettings?.componentId??prior.prepared?.sheetComponent?.componentId??
+    prior.prepared?.selections.find(c=>c.requirement==='covering')?.libraryId??prior.componentSelections?.find(c=>c.requirement==='covering')?.libraryId;
+   const nextState=stateForAgent(row,dismissJobStockSettings(invalidateAgentReview(s),sourceHash),
+    {...prior,stage:'cost',prepared:undefined,componentOptions:undefined,conversation:undefined,message:'Sheet plan removed from this job. Refreshing the measured-quantity estimate.'});
+   const linked=await saveLinkedCutList(a.db,{company_id:a.company,user_id:a.user,job_id:row.id},row.revision,
+    captureActiveSource(nextState),{componentId,purchase:null,previous:s.agentMaterialPlan?.purchase,input:()=>currentCoveringInput(row),
+     editRevision:async()=>{
+      const {client,access}=await requestIntelligenceNativeAccess('p1');
+      if(access.companyId!==a.company||access.userId!==a.user)return null;
+      const fresh=await freshIntelligenceNativeAccess(client,access,'p1');
+      return fresh.permissions.draft_quotes==='edit'&&fresh.permissions.components==='edit'?fresh.permissionRevision:null;
+     }});
+   return {job:linked??await save(a,row,nextState)};
   }
   if(action==='agent-reprice'){
    if(!agentCandidateRoof(s))throw Error('Current candidate measurements unavailable');

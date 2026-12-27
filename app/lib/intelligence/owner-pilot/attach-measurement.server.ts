@@ -8,8 +8,9 @@ import {ensure} from '../contracts/validation';
 import {isReservedPilotQuote} from '../quantities/pilot-takeoff-guard';
 import {compatibleMeasurementComponent,measurementComponentSnapshot} from './measurement-component';
 import type {ReviewTaskPacket} from './review-tasks';
-import {validMeasurementValue,type MeasurementJob,type MeasurementScope,type MeasurementRow} from './unassigned-measurements';
+import {outletAssignmentConflict,validMeasurementValue,type MeasurementJob,type MeasurementScope,type MeasurementRow} from './unassigned-measurements';
 import {readDraftView,type DraftMeasurementView} from './unassigned-measurements.server';
+import {readIntelligenceTakeoff} from './takeoff-measurements.server';
 
 type Attachment={component:QuoteComponentRow;entries:QuoteComponentEntryRow[]};
 type Request=Record<string,unknown>;
@@ -78,6 +79,11 @@ export async function attachDraftMeasurement(
  const native={...draft.children.components[0],id:row.id};
  ensure(native.entry.raw_value===row.measurement_value&&native.final_quantity>0,'The saved quantity no longer matches this product.');
  await check();
+ if(row.entry_inputs.evidence.requirement==='downpipe:outlets'){
+  const takeoff=await readIntelligenceTakeoff(db,scope.quoteId,scope.companyId);
+  ensure(!outletAssignmentConflict(takeoff.outletPages),
+   'Outlet markers already have a product in Digital Takeoff. Remove those assignments before pricing the full count.');
+ }
  const {error,data}=await db.rpc('qc_attach_intelligence_measurement',{p:{
   company_id:scope.companyId,quote_id:scope.quoteId,user_id:userId,job_id:job.id,job_revision:job.revision,
   permission_revision:permissionRevision,

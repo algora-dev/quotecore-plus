@@ -20,6 +20,21 @@ export type DownpipeRun = {
 
 export type DownpipeDraft = {runId:string;binding:string;count:number|null;dropM:number|null};
 
+/** A reviewed quantity can cover many outlets on one run. Only the original
+ * candidate has coordinates. Leaving a count blank means it is still unknown. */
+export function reviewedDownpipeRuns(runs:readonly DownpipeRun[],drafts:readonly DownpipeDraft[]=[]){
+  const items=runs.map(run=>{
+    const draft=drafts.find(item=>item.runId===run.id&&item.binding===run.binding);
+    const count=draft?draft.count:run.count;
+    return {run,draft,count,dropM:draft?draft.dropM:run.dropM,marker:count!==null&&count>0?run.marker:undefined};
+  });
+  return {
+    items,markers:items.flatMap(item=>item.marker?[item.marker]:[]),
+    total:items.reduce((sum,item)=>sum+(item.count??0),0),
+    pendingRuns:items.filter(item=>item.count===null).length,
+  };
+}
+
 export function drawingOutletNotes(state: State,view: RoofReviewView) {
   if (state.dossier?.sourceHash !== view.sourceHash) return [];
   return state.dossier.pages.filter(page=>!page.drawingIndex).flatMap(page=>

@@ -2,6 +2,7 @@
 import {useEffect,useState,type ReactNode} from 'react';
 import {useParams} from 'next/navigation';
 import type {DraftView,DraftMeasurementView} from '@/app/lib/intelligence/owner-pilot/unassigned-measurements.server';
+import {outletSummary,type OutletBalance} from '@/app/lib/takeoff/outletBalance';
 import {compatibleMeasurementComponent,measurementComponentSnapshot} from '@/app/lib/intelligence/owner-pilot/measurement-component';
 import type {ComponentLibraryRow,QuoteComponentRow,QuoteComponentEntryRow} from '@/app/lib/types';
 import {formatCurrency} from '@/app/lib/currency/currencies';
@@ -16,7 +17,8 @@ type Builder={
 };
 type Props=IntelligenceSource&{quoteId:string;builder?:Builder};
 type Attachment={component:QuoteComponentRow;entries:QuoteComponentEntryRow[]};
-type MeasurementView=DraftView&{takeoffQuantities?:{label:string;value:number;unit:string;planOnly:boolean}[];takeoffSourceEdited?:boolean};
+type MeasurementView=DraftView&{takeoffQuantities?:{label:string;value:number;unit:string;planOnly:boolean}[];takeoffSourceEdited?:boolean;
+ takeoffOutlets?:{measurementId?:string;needsSync?:boolean;balance:OutletBalance;incoming?:OutletBalance}[];outletConflict?:boolean};
 type Result={measurements?:MeasurementView;attachment?:Attachment;url?:string;error?:string};
 type Change={operation:'sync'}|{operation:'edit'|'accept';row:DraftMeasurementView}
  |{operation:'attach';row:DraftMeasurementView;product:ComponentLibraryRow;confirmed:boolean};
@@ -143,6 +145,8 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
  }
  const references=view?.rows.filter(referenceOnly)??[];
  const measurements=view?.rows.filter(row=>!referenceOnly(row))??[];
+ const outletPages=view?.takeoffOutlets??[];
+ const savedTakeoff=!!view?.takeoffQuantities?.length||!!outletPages.length;
  return <div className="mb-4 space-y-3 text-sm text-slate-800" data-qc-ui="v2">
   {sourceReview}
   {!!view?.staleImports?.length&&<p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
@@ -162,14 +166,19 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
       :'These are private source records. Review and attach measurements in an editable Quote Builder draft.'}</p>
      {editable&&<QcButton disabled={busy} onClick={()=>void save({operation:'sync'})}>Sync measurements</QcButton>}
     </div>
-    {!!view?.takeoffQuantities?.length&&<div className="space-y-2">
+    {savedTakeoff&&<div className="space-y-2">
       <h4 className="font-semibold">Saved in Digital Takeoff</h4>
-      <ul>{view.takeoffQuantities.map(item=><li key={item.label}>{item.label} · {amount(item.value,item.unit)}{item.planOnly?' · includes plan references':''}</li>)}</ul>
+      <ul>{view?.takeoffQuantities?.map(item=><li key={item.label}>{item.label} · {amount(item.value,item.unit)}{item.planOnly?' · includes plan references':''}</li>)}
+       {outletPages.filter(page=>!page.measurementId).map(({balance,needsSync},i)=><li key={i}>
+        Downpipe outlets · {outletSummary(balance)}{needsSync&&' · Sync measurements to save the Intelligence count.'}
+       </li>)}
+      </ul>
+      {view?.outletConflict&&<p className="text-amber-900">Some outlet markers have a product assigned. Remove those assignments in Digital Takeoff before pricing the full outlet count here.</p>}
       {workspaceSlug&&<a href={'/'+workspaceSlug+'/quotes/'+quoteId+'/takeoff'} className="underline">Edit in Digital Takeoff</a>}
     </div>}
     {view?.takeoffSourceEdited&&<p role="status" className="text-amber-900">Takeoff measurements have changed. Compare them with any previously priced items before sending the quote.</p>}
     {!view&&!error&&<p role="status">Checking saved quantities…</p>}
-    {view&&!view.rows.length&&!view.takeoffQuantities?.length&&!view.pricedImports&&!view.olderImportsNeedReview&&<p>No measurements saved yet. Check the drawing and its scale in Intelligence.</p>}
+    {view&&!view.rows.length&&!savedTakeoff&&!view.pricedImports&&!view.olderImportsNeedReview&&<p>No measurements saved yet. Check the drawing and its scale in Intelligence.</p>}
     {message&&<p role="status" className="font-medium">{message}</p>}
     {[{title:'',rows:measurements},{title:'Reference only (excluded from quote)',rows:references}].map(({title,rows})=>rows.length>0&&
      <div key={title} className="space-y-3">
@@ -179,6 +188,8 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
      const valid=Number.isFinite(n)&&n>0&&n<=1e8&&Number(n.toFixed(4))===n&&(row.unit!=='each'||Number.isInteger(n));
      const expanded=row.id===activeId,reviewed=row.status==='reviewed',excluded=referenceOnly(row);
      const incoming=row.incoming;
+     const outletPage=outletPages.find(page=>page.measurementId===row.id),outlet=outletPage?.balance;
+     const preventDoublePricing=view?.outletConflict&&row.requirement==='downpipe:outlets';
      const scopeUpdate=incoming?.scopeOnly&&incoming.scope!==row.scope;
      return <article key={row.id} className="space-y-2 border-t border-slate-200 pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -188,10 +199,12 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
          {row.sourceNeedsReview?'Check source':reviewed?'Reviewed':row.status==='changed'?(scopeUpdate?'Scope changed':'Source changed'):excluded?'Excluded from quote':row.status==='held'?'Source held':reviewLabels[row.reviewStatus]}
         </QcStatusBadge>
         {editable&&row.status==='current'&&!excluded&&<QcButton size="sm" aria-expanded={expanded} disabled={busy}
-         onClick={()=>setActiveId(expanded?'':row.id)}>{expanded?'Close':row.reviewStatus==='held'?'Edit measurement':'Review and attach'}</QcButton>}
+         onClick={()=>setActiveId(expanded?'':row.id)}>{expanded?'Close':row.reviewStatus==='held'||preventDoublePricing?'Edit measurement':'Review and attach'}</QcButton>}
        </div>
       </div>
       <p className="break-words text-xs text-slate-600">{row.source} · {row.calibration} · {row.basis.replaceAll('-',' ')} · {row.groupCount} measurement group{row.groupCount===1?'':'s'}</p>
+      {outlet&&<p>Digital Takeoff · {outletSummary(outlet)}{outlet.priced>0&&` · ${outlet.priced} priced through Takeoff`}. Markers are part of the count.{outlet.candidates>0&&' Check candidate locations on the plan.'}</p>}
+      {incoming&&outletPage?.incoming&&<p className="text-amber-900">Current Intelligence count against saved markers · {outletSummary(outletPage.incoming)}</p>}
       {row.value!==row.original&&<p>Edited in Job Space. Original measurement {amount(row.original,row.unit)}.</p>}
       {reviewed&&<p>Attached to a product. Edit the priced quantity in Quote Builder.</p>}
       {row.sourceNeedsReview&&<p className="text-amber-900">{incoming?.scope==='excluded'?'The current Intelligence scope excludes this item.':incoming?`The current drawing records ${amount(incoming.value,incoming.unit)} (${incoming.basis.replaceAll('-',' ')}) from ${incoming.source}.`:'This quantity has no current verified source in Intelligence.'} Compare it with the priced item in Quote Builder.</p>}
@@ -220,7 +233,7 @@ export function UnassignedMeasurements({quoteId,jobId,sources,sourceReview,build
        </div>
        {!valid?<p>Enter a positive {row.unit==='each'?'whole count':'quantity with up to four decimal places'}.</p>
         :changed?<p>Save your edited quantity before attaching a component.</p>
-        :row.reviewStatus!=='held'&&<AttachmentControls key={row.version} row={row} builder={builder} busy={busy}
+        :row.reviewStatus!=='held'&&!preventDoublePricing&&<AttachmentControls key={row.version} row={row} builder={builder} busy={busy}
           onAttach={(product,confirmed)=>void save({operation:'attach',row,product,confirmed})}/>}
       </>}
      </article>;

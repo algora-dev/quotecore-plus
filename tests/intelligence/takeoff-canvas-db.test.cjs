@@ -64,12 +64,14 @@ async function install(db){
 
 test('Takeoff seed and native saves preserve existing work, edited marks and deletions',{skip:!postgres},async()=>{
  const {PGlite}=require(postgres);
+ const {takeoffReceipt,compareTakeoffReceipt}=require('../../app/lib/intelligence/owner-pilot/takeoff-revisions.ts');
+ const {initialState}=require('../../app/lib/intelligence/owner-pilot/core.ts');
  const db=new PGlite();
  try{
   await install(db);
   const id=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
   const [company,owner,job,quote,file,other]=[1,2,3,4,5,6].map(id);
-  const receipt={sourceHash:'a'.repeat(64),page:3,imageHash:'b'.repeat(64),jobRevision:7};
+  const receipt={sourceHash:'a'.repeat(64),page:3,imageHash:'b'.repeat(64),jobRevision:7,width:900,height:600};
   await db.query('insert into users values ($1,$2),($3,$2)',[owner,company,other]);
   await db.query('insert into intelligence_owner_jobs values ($1,$2,$3,7)',[job,company,owner]);
   await db.query("insert into quotes (id,company_id,created_by_user_id,status,trade) values ($1,$2,$3,'draft','roofing')",[quote,company,owner]);
@@ -80,8 +82,11 @@ test('Takeoff seed and native saves preserve existing work, edited marks and del
   const edgeEntry={origin:'intelligence-canvas-v1',source_geometry_id:'c'.repeat(64),intelligence_label:'Ridge'};
   const faceEntry={...edgeEntry,source_geometry_id:'d'.repeat(64),intelligence_label:'F1',intelligence_pitch:24,intelligence_pitch_pending:true};
   const seed={job_id:job,job_revision:7,user_id:owner,company_id:company,quote_id:quote,file_id:file,receipt,
-   calibration:[{scale:.02,unit:'meters'}],calibration_metadata:{workingUnit:'meters'},
+   calibration:[{id:'intelligence-source-scale',scale:.02,unit:'meters'}],calibration_metadata:{workingUnit:'meters'},
    marks:[{type:'line',entry:edgeEntry,points,value:4},{type:'area',entry:faceEntry,points:[...points,{x:3,y:2}],value:9}]};
+  const project=(marks,jobRevision)=>takeoffReceipt(initialState('Roof','Review'),{...receipt,jobRevision},
+   {method:'image-scan',marks,calibration:seed.calibration});
+  seed.receipt=project(seed.marks,7);
   const seedCall=p=>db.query('select qc_seed_intelligence_takeoff($1) as result',[p]);
   const one=async(q,params)=>(await db.query(q,params)).rows[0];
   await assert.rejects(seedCall({...seed,receipt:{...receipt,imageHash:'e'.repeat(64)}}),/Matching Takeoff image/);
@@ -100,7 +105,8 @@ test('Takeoff seed and native saves preserve existing work, edited marks and del
   assert.equal((await seedCall(seed)).rows[0].result,'already-imported');
   assert.deepEqual((await db.query('select id from quote_components')).rows,[{id:id(17)}]);
   const page=await one('select id,scale_calibration,intelligence_import from takeoff_pages');
-  assert.deepEqual(page.intelligence_import,receipt);
+  assert.deepEqual(page.intelligence_import,seed.receipt);
+  assert.equal(compareTakeoffReceipt(page.intelligence_import,project(seed.marks,8),page.scale_calibration),'current');
   assert.equal(page.scale_calibration[0].scale,.02);
   const line={company_id:company,page_id:page.id,measurement_type:'line',measurement_unit:'meters',
     measurement_value:12,canvas_points:points,is_visible:true,entry_inputs:edgeEntry};
@@ -122,6 +128,20 @@ test('Takeoff seed and native saves preserve existing work, edited marks and del
   assert.equal((await one('select count(*)::int n from quote_takeoff_measurements')).n,0);
   assert.equal((await seedCall(seed)).rows[0].result,'already-imported');
   assert.equal((await one('select count(*)::int n from quote_takeoff_measurements')).n,0);
+  // The installed RPC checks image identity. A matching image response must
+  // still be reconciled with the persisted measurement receipt by the app.
+  await db.exec('update intelligence_owner_jobs set revision=8;update intelligence_native_workspaces set context_revision=8');
+  const marks=[seed.marks[0],{...seed.marks[1],entry:{...faceEntry,intelligence_pitch_pending:false,intelligence_pitch:35}}];
+  const revised={...seed,job_revision:8,marks,receipt:project(marks,8)};
+  const snapshot=async()=>one('select version,scale_calibration,intelligence_import from takeoff_sessions cross join takeoff_pages');
+  const before=await snapshot();
+  assert.equal((await seedCall(revised)).rows[0].result,'already-imported');
+  const after=await snapshot();
+  assert.equal(compareTakeoffReceipt(after.intelligence_import,revised.receipt,after.scale_calibration),'geometry');
+  assert.deepEqual(after,before);
+  assert.equal((await one('select count(*)::int n from quote_takeoff_measurements')).n,0);
+  assert.deepEqual((await db.query('select id from quote_components')).rows,[{id:item}]);
+  await assert.rejects(seedCall(seed),/Saved Intelligence drawing or draft changed/);
  } finally {
   await db.close();
  }

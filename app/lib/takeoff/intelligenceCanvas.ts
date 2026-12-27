@@ -1,4 +1,5 @@
 import {resolveSemanticKey,type SemanticKey} from './aiComponentRegistry';
+import {outletBalance,outletCount,type OutletPage,type OutletPositions} from './outletBalance';
 
 export const INTELLIGENCE_CANVAS = 'intelligence-canvas-v1';
 export const REVIEW_EDGE_GROUP = '__review__uncertain';
@@ -115,15 +116,42 @@ const takeoffLineLabels:Record<string,string>={ridge:'Ridges',valley:'Valley',hi
 const takeoffRequirements:Record<string,string[]>={ridge:['ridge'],valley:['valley'],hip:['hip'],'broken-hip':['hip'],
   barge:['barge'],rake:['barge'],gutter:['gutter'],spouting:['gutter'],
   'external-corner':['perimeter:external-corners'],'internal-corner':['perimeter:internal-corners'],
-  'gable-apex':['perimeter:gable-apexes'],'downpipe-outlet':['outlets','downpipe:outlets'],'roof-face':['plan:roof-area']};
+  // A point represents one location. The source-bound run count stays editable
+  // even when this or a legacy receipt represents the outlet marker kind.
+  'gable-apex':['perimeter:gable-apexes'],'downpipe-outlet':['outlets'],'roof-face':['plan:roof-area']};
 
 export function nativeTakeoffEntryKey(pageId:string,componentId:string,sourceId:string){
   return JSON.stringify([pageId,componentId,sourceId]);
 }
 
+type OutletPoint={
+  entryInputs?:unknown;points?:{x:number;y:number}[];visible:boolean;value:number;assigned?:boolean;priced?:boolean;
+};
+
+export function outletPositions(points:readonly OutletPoint[]):OutletPositions{
+  const result={placed:0,candidates:0,assigned:0,priced:0};
+  for(const point of points){
+    const mark=intelligenceMark(point.entryInputs);
+    if(!mark||intelligenceMarkKind(mark,'point')!=='downpipe-outlet')continue;
+    // Hiding geometry doesn't detach its product. Track assignments separately
+    // from visible positions, including only exact native entries as priced.
+    if(point.assigned)result.assigned++;
+    if(point.priced)result.priced++;
+    const xy=point.points?.[0];
+    if(!point.visible||!Number.isFinite(point.value)||point.value<=0||
+      !xy||!Number.isFinite(xy.x)||!Number.isFinite(xy.y))continue;
+    const seed=mark.intelligence_seed_points?.[0];
+    if(mark.intelligence_added===true||seed&&Math.hypot(seed.x-xy.x,seed.y-xy.y)>1e-6)result.placed++;
+    else result.candidates++;
+  }
+  return result;
+}
+
+type TakeoffReceipt={pageId?:string;sourceHash?:string;page?:number;outlets?:unknown;representedKinds?:unknown;sourceEdited?:unknown};
+
 export function summarizeIntelligenceTakeoff(
   rows:readonly IntelligenceTakeoffRow[],
-  receipts:readonly {representedKinds?:unknown;sourceEdited?:unknown}[],
+  receipts:readonly TakeoffReceipt[],
   bindings?:{systemNames:ReadonlyMap<string,string>;nativeEntries:ReadonlySet<string>},
 ){
 
@@ -134,6 +162,11 @@ export function summarizeIntelligenceTakeoff(
       ? [[row.page_id+mark.intelligence_face,mark.intelligence_pitch] as const]:[];
   }));
   const totals=new Map<string,{label:string;value:number;unit:'m'|'m²'|'each';planOnly:boolean}>();
+  const outletPoints=new Map<string,OutletPoint[]>();
+  for(const receipt of receipts){
+    if(outletCount(receipt?.outlets)||Array.isArray(receipt?.representedKinds)&&receipt.representedKinds.some(kind=>kind==='downpipe-outlet'||kind==='downpipe:outlets'))
+      outletPoints.set(receipt.pageId??rows[0]?.page_id??'',[]);
+  }
   for(const row of rows){
     const mark=intelligenceMark(row.entry_inputs);
     const type=row.measurement_type;
@@ -143,8 +176,16 @@ export function summarizeIntelligenceTakeoff(
     const kind=semantic?semanticKeyToEdgeKind[semantic]:mark&&intelligenceMarkKind(mark,type);
     if(!kind)continue;
     represented.add(kind);
-    if(mark&&component&&(type==='line'||type==='point')&&
-      bindings?.nativeEntries.has(nativeTakeoffEntryKey(row.page_id,component,mark.source_geometry_id)))continue;
+    const priced=!!(mark&&component&&(type==='line'||type==='point')&&
+      bindings?.nativeEntries.has(nativeTakeoffEntryKey(row.page_id,component,mark.source_geometry_id)));
+    if(type==='point'&&kind==='downpipe-outlet'){
+      const points=outletPoints.get(row.page_id)??[];
+      points.push({entryInputs:mark,points:row.canvas_points,visible:row.is_visible,value:Number(row.measurement_value),
+        assigned:!!component&&!name,priced});
+      outletPoints.set(row.page_id,points);
+      continue; // The count and its positions are shown once, with the source measurement.
+    }
+    if(priced)continue;
     const value=Number(row.measurement_value);
     if(!row.is_visible||!Number.isFinite(value)||value<=0)continue;
     const metric=row.measurement_unit==='feet'?.3048:1;
@@ -162,6 +203,10 @@ export function summarizeIntelligenceTakeoff(
     item.planOnly ||= physical?.planOnly??(type==='area'&&pitch==null);
     totals.set(label,item);
   }
-  return {quantities:[...totals.values()],requirements:new Set([...represented].flatMap(kind=>Object.hasOwn(takeoffRequirements,kind)?takeoffRequirements[kind]:[])),
+  const outletPages:OutletPage[]=[...outletPoints].map(([id,points])=>{
+    const receipt=receipts.find(item=>item?.pageId===id)??(receipts.length===1?receipts[0]:undefined);
+    return {sourceHash:receipt?.sourceHash,page:receipt?.page,balance:outletBalance(outletCount(receipt?.outlets),outletPositions(points))};
+  });
+  return {quantities:[...totals.values()],outletPages,requirements:new Set([...represented].flatMap(kind=>Object.hasOwn(takeoffRequirements,kind)?takeoffRequirements[kind]:[])),
     sourceEdited:receipts.some(receipt=>receipt?.sourceEdited===true)};
 }

@@ -45,10 +45,75 @@ test('applying a cut list updates the existing covering with its saved rates and
   assert.deepEqual(reopenedEntries.map(e => e.raw_value), [40, 60]);
   assert.equal(retainedSourceCalculation(reopened, reopenedEntries, 750)?.labourQuantity, 100 / .75);
   assert.equal(cutListQuotePatch(reopened, reopenedEntries, purchase(), input), null);
+  const cleared = cutListQuotePatch(reopened, reopenedEntries, null, input)!;
+  assert.equal(cleared.fields.waste_type, 'percent');
+  assert.equal(cleared.fields.waste_percent, 10);
+  assert.equal(cleared.fields.final_quantity, storageNumber(110 / .75));
+  assert.equal(cleared.fields.material_cost, storageNumber(110 / .75 * 10));
+  assert.equal(cleared.fields.labour_cost, patch.fields.labour_cost);
+  assert.equal(cleared.fields.calc_audit.materialPurchase, undefined);
+  assert.deepEqual(cleared.entries.map(entry => entry.entry_inputs), entries.map(entry => entry.entry_inputs));
+  const measured = {...reopened, ...cleared.fields};
+  const measuredEntries = reopenedEntries.map((e, i) => ({...e, ...cleared.entries[i]}));
+  assert.equal(cutListQuotePatch(measured, measuredEntries, null, input), null);
+  const result = componentResult({component: measured, quote: {entry_mode:'manual', currency:'NZD'},
+    library: lib, entries: measuredEntries}, {material_rate: 12, labour_rate: 9}, id);
+  assert.equal(result.fields.labour_cost, 1200);
+  assert.equal(result.fields.material_cost, 1760);
+  for (const change of [{is_waste_overridden: true}, {intelligence_takeoff_owned:true}, {is_pitch_overridden:true},
+    {measurement_import_line_id:null}, {cover_width_mm:740}, {waste_percent:10}]) {
+    assert.throws(() => cutListQuotePatch({...reopened, ...change}, reopenedEntries, null, input), /edited measurements/);
+  }
+  assert.throws(() => cutListQuotePatch(reopened, reopenedEntries, null,
+    {...input,source:{...input.source,sourceFingerprint:'d'.repeat(64)}}), /edited measurements/);
 
   assert.throws(() => cutListQuotePatch({...component, is_quantity_overridden: true}, entries, purchase(), input), /edited measurements/);
   assert.throws(() => cutListQuotePatch(component, [{...entries[0], page_id: id}, entries[1]], purchase(), input), /edited measurements/);
   assert.throws(() => cutListQuotePatch(component, entries, purchase(), {...input, entries: [...input.entries].reverse()}), /different/);
+});
+
+test('direct stock imports retain group allowances, measured labour and quote rate edits through replacement and clear', () => {
+  const input = {
+    source: {kind:'intelligence',jobId:id,source:'model',sourceHash:source,sourceFingerprint:fingerprint},
+    entries: [entry([original('f1',40,'m2')], {waste:{type:'percent',value:5}}), entry([original('f2',60,'m2')])],
+  };
+  const lib = library({measurement_type:'area', sold_by:'area', cover_width_mm:750,
+    default_waste_type:'fixed', default_waste_fixed:3});
+  const native = draft(input.entries,lib,{source:input.source});
+  assert.equal(native.final_quantity,105);
+  assert.equal(native.labour_cost,800);
+  const direct = draft(input.entries,lib,{source:input.source,material_purchase:purchase()});
+  const component = {...direct,component_library_id:id,measurement_import_line_id:id,cover_width_mm:750};
+  const edited = componentResult({component,quote:{entry_mode:'manual',currency:'NZD'},library:lib,
+    entries:direct.entries},{material_rate:14,labour_rate:9},id);
+  const changed = {...component,...edited.fields};
+  const next = {...purchase(), receiptFingerprint:'f'.repeat(64)};
+  const replaced = cutListQuotePatch(changed,direct.entries!,next,input)!;
+  const entries = direct.entries!.map((e,i)=>({...e,...replaced.entries[i]}));
+  const restored = cutListQuotePatch({...changed,...replaced.fields},entries,null,input)!;
+  assert.equal(restored.fields.final_quantity,native.final_quantity);
+  assert.equal(restored.fields.material_cost,1470);
+  assert.equal(restored.fields.labour_cost,900);
+  assert.equal(restored.fields.waste_fixed,3);
+  assert.deepEqual(restored.entries.map(e=>e.value_after_waste),[42,63]);
+  assert.deepEqual(restored.fields.calc_audit.overrides.map(o=>o.field),['material_rate','labour_rate']);
+  assert.equal(restored.fields.calc_audit.labourQuantity,100);
+  assert.equal(draft(input.entries,lib).labour_cost,840,'ordinary pricing without an Intelligence origin is unchanged');
+});
+
+test('clearing a purchased cover reuses native length-pack rounding and per-group allowance', () => {
+  const input = {source:{kind:'intelligence',jobId:id,source:'model',sourceHash:source,sourceFingerprint:fingerprint},
+    entries:[entry([original('f1',40,'m2'),original('f2',60,'m2')],{allowanceBasis:'per-group'})]};
+  const lib = library({measurement_type:'area',sold_by:'lineal',cover_width_mm:750,
+    pricing_strategy:'per_pack_length',pack_price:50,pack_size:5,default_waste_type:'fixed_per_segment',default_waste_fixed:2});
+  const direct = draft(input.entries,lib,{source:input.source,material_purchase:purchase()});
+  const component = {...direct,component_library_id:id,measurement_import_line_id:id,cover_width_mm:750};
+  const restored = cutListQuotePatch(component,direct.entries!,null,input)!;
+  assert.equal(restored.fields.final_quantity,136);
+  assert.equal(restored.fields.priced_quantity,28);
+  assert.equal(restored.fields.material_cost,1400);
+  assert.equal(restored.fields.labour_cost,800);
+  assert.equal(restored.fields.calc_audit.coverBasis?.areaM2,102);
 });
 
 test('every source length remains independent and assigned exactly once before grouping',()=>{const r=roof(),v=measurementReview(r),ridge=v.requirements.find(r=>r.id==='ridge')!;assert.equal(ridge.features.length,3);assert.deepEqual(ridge.groups.map(g=>g.physical),[2,3,4]);assert.equal(ridge.groups.reduce((n,g)=>n+g.physical,0),9);assert.equal(JSON.stringify(r),JSON.stringify(roof()));});

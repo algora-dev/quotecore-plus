@@ -11,7 +11,8 @@ import { revalidatePath } from 'next/cache';
 import { applyPitchAndWaste, rafterPitchFactor } from '@/app/lib/pricing/engine';
 import { calculateQuantityBySpacing, calculateRequiredAreaUnits } from '@/app/lib/pricing/quantityCalculations';
 import { convertLinearToMetric, convertAreaFt2ToMetric } from '@/app/lib/measurements/conversions';
-import {intelligenceLineQuantity,intelligenceMark,REVIEW_EDGE_GROUP,type IntelligenceMark} from '@/app/lib/takeoff/intelligenceCanvas';
+import {intelligenceLineQuantity,intelligenceMark,intelligenceMarkKind,REVIEW_EDGE_GROUP,type IntelligenceMark} from '@/app/lib/takeoff/intelligenceCanvas';
+import {pageOutletCount,savedOutletCount} from '@/app/lib/intelligence/owner-pilot/takeoff-outlet-count.server';
 import { isCornerValueBasis } from '@/app/lib/takeoff/cornerCount';
 import {isReservedPilotQuote,PILOT_TAKEOFF_HOLD} from '@/app/lib/intelligence/quantities/pilot-takeoff-guard';
 import { recalcAllQuoteComponents } from '../../actions';
@@ -630,6 +631,15 @@ export async function saveTakeoffMeasurements(
     p_quote_id: quoteId,
     p_payload: payload,
   } as unknown as { p_quote_id: string; p_payload: never };
+  if(imported&&measurements.some(m=>{
+    const mark=m.type==='point'&&m.componentId&&intelligenceMark(m.entryInputs);
+    return mark&&intelligenceMarkKind(mark,'point')==='downpipe-outlet';
+  })){
+    try{
+      if((await savedOutletCount(supabase as unknown as SupabaseClient,quoteId))?.attached)
+        return {success:false,error:'The outlet count is already priced in Quote Builder. Return outlet markers to Counts & markers before saving.'};
+    }catch{return {success:false,error:'Could not verify the outlet count in Quote Builder. Reload before saving.'};}
+  }
   let rpcName = imported ? 'qc_save_intelligence_takeoff' : calibrationBlock ? 'save_takeoff_atomic_v2' : 'save_takeoff_atomic';
   const rpcFn = rpcName as 'save_takeoff_atomic';
   let { error: rpcError } = await supabase.rpc(rpcFn, rpcArgs);
@@ -816,9 +826,10 @@ export interface TakeoffHydrationPage {
   /** AI Takeoff: stored scan result for "Reset AI Entries". */
   aiScanResult: unknown | null;
   intelligenceImported?: boolean;
+  intelligenceOutlets?: {total:number;pendingRuns:number;attached?:boolean;edited?:boolean};
   intelligenceOrganized?: boolean;
   intelligenceRoofAreaId?: string;
-  intelligenceScaleNotice?: 'changed' | 'check';
+  intelligenceRevision?: ReturnType<typeof import('@/app/lib/intelligence/owner-pilot/takeoff-revisions').takeoffRevisionNotice>;
 }
 
 export interface TakeoffHydrationMeasurement {
@@ -914,11 +925,13 @@ export async function loadTakeoffHydrationData(
 
   const imports = pages?.length ? await (supabase as unknown as SupabaseClient).from('takeoff_pages').select('id,intelligence_import')
     .eq('quote_id',quoteId).not('intelligence_import','is',null) : null;
+  const savedOutlets=imports?.data?.length
+    ? await savedOutletCount(supabase as unknown as SupabaseClient,quoteId).catch(()=>undefined) : undefined;
   const importedPages = new Map(imports?.data?.map(row=>[row.id,row.intelligence_import]));
-  const scaleNotices = importedPages.size ? await (async()=>{
+  const revisionNotices = importedPages.size ? await (async()=>{
     try {
-      const [{headers},{readTakeoffScaleNotices}] = await Promise.all([import('next/headers'),import('@/app/lib/intelligence/owner-pilot/server')]);
-      return await readTakeoffScaleNotices((await headers()).get('host')??'',quoteId,(pages??[]).filter(page=>importedPages.has(page.id))
+      const [{headers},{readTakeoffRevisionNotices}] = await Promise.all([import('next/headers'),import('@/app/lib/intelligence/owner-pilot/server')]);
+      return await readTakeoffRevisionNotices((await headers()).get('host')??'',quoteId,(pages??[]).filter(page=>importedPages.has(page.id))
         .map(page=>({id:page.id,receipt:importedPages.get(page.id),calibration:page.scale_calibration})));
     } catch { return undefined; }
   })() : undefined;
@@ -945,9 +958,12 @@ export async function loadTakeoffHydrationData(
         imageRevision: p.image_revision ?? null,
         aiScanResult: p.ai_scan_result ?? null,
         intelligenceImported: importedPages.has(p.id),
+        intelligenceOutlets: pageOutletCount(importedPages.get(p.id),savedOutlets),
         intelligenceOrganized: importedPages.get(p.id)?.componentHandoff===1,
         intelligenceRoofAreaId: importedPages.get(p.id)?.roofAreaId ?? undefined,
-        intelligenceScaleNotice: scaleNotices?.get(p.id),
+        intelligenceRevision: importedPages.has(p.id) ? revisionNotices?.get(p.id) ?? {
+          status:'check',message:'Check these saved measurements against Intelligence before quoting.',
+        } : undefined,
       };
     }),
   );

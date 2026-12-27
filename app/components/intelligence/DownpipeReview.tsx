@@ -3,7 +3,7 @@
 import {useState} from 'react';
 import {QcButton} from '../ui/v2/QcButton';
 import {drainageJurisdictions,type JobDrainageRule} from '@/app/lib/intelligence/owner-pilot/drainage-rule';
-import type {DownpipeDraft,DownpipeRun} from '@/app/lib/intelligence/structured-geometry/downpipe-review';
+import {reviewedDownpipeRuns,type DownpipeDraft,type DownpipeRun} from '@/app/lib/intelligence/structured-geometry/downpipe-review';
 
 type Props = {
   settings: JobDrainageRule;
@@ -18,20 +18,16 @@ const area = (value: number | null) => value===null ? 'to check' : `${value.toLo
 
 export function DownpipeReview({settings,runs,drafts,notes,busy,save}: Props) {
   if (!settings.rule.enabled || !runs.length && !notes.length) return null;
-  const counts = runs.map(run=> {
-    const draft = drafts.find(item=>item.binding===run.binding);
-    return draft ? draft.count : run.count;
-  });
-  const openCount = counts.filter(value=>value===null).length;
-  const total = counts.reduce<number>((sum,value)=>sum+(value??0),0);
+  const {items,markers,total,pendingRuns}=reviewedDownpipeRuns(runs,drafts);
   return <details className="qc-owner-form">
-    <summary>Downpipes · {total} pending{openCount>0?` · ${openCount} gutter ${openCount===1?'run':'runs'} to check`:''}</summary>
+    <summary>Downpipes · {total} pending{total>0&&<> · {markers.length} candidate {markers.length===1?'marker':'markers'} · {total-markers.length} unlocated</>}
+      {pendingRuns>0?` · ${pendingRuns} gutter ${pendingRuns===1?'run':'runs'} to check`:''}</summary>
+    {!!markers.length&&<p>Candidate markers show possible outlet locations. Check the positions and falls on the drawing.</p>}
     <p>Review outlet positions, drops and discharge in one pass. Capacity unchecked for {drainageJurisdictions[settings.rule.jurisdiction]}. You can continue measuring or save the job while these quantities are pending.</p>
     {notes.length>0&&<details><summary>Drawing outlet notes ({notes.length})</summary><ul>
       {notes.map((note,index)=><li key={index}>Page {note.page} · {note.excerpt}</li>)}
     </ul></details>}
-    {runs.map((run,index)=>{
-      const draft = drafts.find(item=>item.binding===run.binding);
+    {items.map(({run,draft},index)=>{
       return <DownpipeRunReview key={JSON.stringify([run.binding,draft,run.count,run.dropM])} run={run} index={index}
         draft={draft} busy={busy} save={save}/>;
     })}
@@ -57,6 +53,7 @@ function DownpipeRunReview({run,index,draft,busy,save}: {
   }
   return <article className="qc-owner-card">
     <strong>Gutter run {index+1} · {initialCount===null?'Count to check':`${initialCount} pending`}</strong>
+    {initialCount!==null&&initialCount>0&&<p>{run.marker?'1 candidate marker':'No candidate marker'} · {initialCount-(run.marker?1:0)} unlocated</p>}
     <p>{run.edges.map(edge=>edge.label).join(' + ')}{run.faces.length>0?` · Adjacent faces ${run.faces.map(face=>face.label).join(', ')}`:''}</p>
     <p>{run.reason}</p>
     <p>Projected area {area(run.projectedM2)} · Sloping area {area(run.slopingM2)}</p>
