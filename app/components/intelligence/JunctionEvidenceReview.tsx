@@ -16,8 +16,8 @@ const junctionLabels={
  separate:'Separate roof planes', unknown:'Connection unclear',
 };
 
-export function JunctionEvidenceReview({state,targets,busy,openPlan,openSource,onLocate,onReview}:{
- state:State;targets:JunctionReviewTarget[];busy:boolean;openPlan?:()=>Promise<string>;openSource?:()=>Promise<string>;
+export function JunctionEvidenceReview({state,targets,edges,busy,openPlan,openSource,onLocate,onReview}:{
+ state:State;targets:JunctionReviewTarget[];edges:readonly {id:string;label:string}[];busy:boolean;openPlan?:()=>Promise<string>;openSource?:()=>Promise<string>;
  onLocate:(edgeId:string)=>void;onReview?:(edgeId:string)=>Promise<unknown>;
 }){
  const frames=[state.plan!,...retainedPitchPlans(state)],sourceHash=state.source!.hash;
@@ -26,9 +26,10 @@ export function JunctionEvidenceReview({state,targets,busy,openPlan,openSource,o
   {targets.map(review=>{
    const saved=savedJunctionEvidence(state,review)?.evidence;
    const {edgeId,faceId,adjacentFaceIds,fits}=review.target;
+   const edgeLabel=edges.find(edge=>edge.id===edgeId)?.label;
    const residual=Math.round(Math.max(...(fits??[]).map(fit=>fit.residualMm)));
    return <div key={review.key} className="qc-owner-form">
-    <p><strong>{[faceId,...adjacentFaceIds].map(imageFaceLabel).join(' / ')}</strong> · Join gap around {residual.toLocaleString()} mm</p>
+    <p><strong>{edgeLabel&&`${edgeLabel} · `}{[faceId,...adjacentFaceIds].map(imageFaceLabel).join(' / ')}</strong> · Join gap around {residual.toLocaleString()} mm</p>
     {saved ? <>
      <p><strong>AI suggestion · {junctionLabels[saved.kind]}</strong></p>
      <p>{saved.reason}</p>

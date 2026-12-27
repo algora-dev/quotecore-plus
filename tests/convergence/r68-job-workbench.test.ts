@@ -1,5 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {agentCandidateRoof} from '../../app/lib/intelligence/roofing/agent-candidate';
 import React,{createElement} from 'react';
 import {createRequire} from 'node:module';
 import {renderToStaticMarkup} from 'react-dom/server';
@@ -55,6 +57,16 @@ test('a reopened mismatched covering cannot appear as a current recommendation o
  const confirmed=markup(f);assert.match(confirmed,/Job-only substitution/);assert.match(confirmed,/Corrugate \.40g/);
  assert.doesNotMatch(button(confirmed,'Prepare final review'),/disabled/);
 });
+test('saved Test 333 keeps pending split-face pitches visible in the KPI',{skip:!process.env.QC_INTELLIGENCE_HYBRID_REPLAY},()=>{
+ const rows=JSON.parse(readFileSync(process.env.QC_INTELLIGENCE_HYBRID_REPLAY!,'utf8')) as {state:State;revision:number}[];
+ const row=rows.find(item=>item.state.title==='Test 333')!;
+ const html=markup({...fixture(),state:row.state,revision:row.revision,candidate:agentCandidateRoof(row.state),preview:undefined},'overview');
+ assert.match(html,/83\.199 m²/);
+ assert.match(html,/Provisional surface · pitch review/);
+ assert.match(html,/Check pitches/);
+ assert.doesNotMatch(html,/Ready for Job Space/);
+});
+
 test('a priced audit-stage job cannot expose final review until the agent reaches review',()=>{
  const f=fixture();f.state.estimatingAgent!.stage='audit';const html=markup(f);assert.match(button(html,'Prepare final review'),/disabled/);assert.match(button(html,'Save this review'),/disabled/);assert.match(html,/Synthetic library roof covering/);
 });

@@ -81,6 +81,7 @@ class Query{
  in(k:string,v:unknown[]){this.filters.push(r=>v.includes(field(r,k)));return this;}
  order(key:string,options:Data={}){this.ordering={key,ascending:options.ascending!==false};return this;}
  limit(n:number){this.maximum=n;return this;}
+ async insert(row:Data){assert.equal(this.table,'intelligence_owner_rules');h.rules.push(clone(row));return {error:null};}
  update(patch:Data){assert.equal(this.table,'intelligence_owner_jobs','No commercial table write is supported by this harness');this.patch=patch;return this;}
  async maybeSingle(){const out=await this.result();return {...out,data:out.data?.[0]??null};}
  then(resolveValue:(value:Data)=>unknown,reject?:(error:unknown)=>unknown){return this.result().then(resolveValue,reject);}
@@ -219,6 +220,33 @@ async function ambiguousImage(){
  await command('agent-next');await confirmPitches();await command('agent-next');assert.equal(h.job.state.estimatingAgent.stage,'audit');
  const option=h.job.state.estimatingAgent.componentOptions.find((o:Data)=>o.requirement==='covering');assert.equal(option.items.length,2);return option;
 }
+test('covering preferences reject mismatched products with or without job-only confirmation',async()=>{
+ reset();
+ const replay=process.env.QC_INTELLIGENCE_HYBRID_REPLAY;
+ if(replay){
+  const saved=JSON.parse(readFileSync(replay,'utf8')).find((row:Data)=>row.state.title==='Test 333');
+  assert.ok(saved);
+  h.job={...h.job,state:saved.state,revision:saved.revision};
+ }else{
+  await imageJob();await command('agent-next');await confirmPitches();await untilReview();
+  h.job.state.attempts[0].scan.geometry.notes=['The new roof calls for concrete roof tiles.'];
+ }
+ const {coveringProfileEvidence}=await import('../../app/lib/intelligence/roofing/component-vocabulary');
+ assert.equal(coveringProfileEvidence(h.job.state),'tile');
+ h.rows[0].name='Corrugate .40g';
+ h.rows.push({...h.rows[0],id:'66666666-6666-4666-8666-666666666666',name:'Concrete roof tiles'});
+ const fields=(product:Data)=>({requirement:'covering',libraryId:product.id,libraryRevision:nativeDigest(product),rememberForBusiness:true,profileFamily:'tile'});
+ for(const confirmation of [{},{confirmProfile:'tile'},{profileFamily:null}]){
+  await command('agent-select-component',{...fields(h.rows[0]),...confirmation});
+  assert.equal(h.rules.length,0);
+ }
+ await command('agent-select-component',{...fields(h.rows[1]),profileFamily:'corrugated'});
+ assert.equal(h.rules.length,0);
+ await command('agent-select-component',fields(h.rows[1]));
+ assert.equal(h.rules.length,1);
+ assert.equal(JSON.parse(h.rules[0].record.content).libraryId,h.rows[1].id);
+});
+
 async function checkRequest(){const packet=(await command('get')).jobReview;const task=packet.tasks.find((t:Data)=>t.kind==='business'&&t.status!=='resolved');assert(task);return {packet,request:{packetFingerprint:packet.fingerprint,taskId:task.id,actionId:'acknowledge_check'}};}
 
 test('image intake makes one Sol medium ScanAssist claim, prepares provisional native cost and recalibrates before saved final review',async()=>{
@@ -762,6 +790,20 @@ test('Test 444 targets the failed E13 join in one high-effort review and keeps t
  };
  for(const invalid of [{consent:false},{scanId:'unknown'},{edgeId:'scan-edge-1'}])
   await assert.rejects(command('agent-image-junction-evidence',{...fields,...invalid}));
+ const held=h.job;
+ const missing=clone(h.job);
+ const elevation=missing.state.pageImages.find((item:Data)=>item.page===2);
+ assert.ok(elevation?.renderFrame);
+ missing.state.pageImages=missing.state.pageImages.filter((item:Data)=>item.page!==2);
+ missing.state.attempts[0].scan.pitchReview={requestId:'already-checked',pages:[2]};
+ h.job={...missing,state:captureActiveSource(missing.state)};
+ await assert.rejects(command('agent-image-junction-evidence',fields),/Prepare the supporting elevations/);
+ const attachment={page:2,hash:elevation.hash,pitchSupport:true};
+ await command('agent-plan-mint',{...attachment,size:elevation.bytes,renderFrame:elevation.renderFrame});
+ await command('agent-plan-register',attachment);
+ assert.deepEqual(h.job.state.plan,held.state.plan);
+ assert.deepEqual(h.job.state.attempts[0].scan.pitchReview.pages,[2]);
+ h.job=held;
  const supportAsset=storageRoot+s.pageImages!.find(item=>item.page===2)!.asset;
  const intact=h.storage.get(supportAsset)!;
  h.storage.set(supportAsset,Buffer.alloc(intact.length,1));

@@ -3,7 +3,8 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import type {State} from '../../app/lib/intelligence/owner-pilot/core';
 import {junctionReviewTargets,savedJunctionEvidence} from '../../app/lib/intelligence/owner-pilot/image-junction-review';
-import {buildRoofReview} from '../../app/lib/intelligence/structured-geometry/roof-review-view';
+import {buildReviewTasks} from '../../app/lib/intelligence/owner-pilot/review-tasks';
+import {buildRoofReview,imageSceneEdgeMap} from '../../app/lib/intelligence/structured-geometry/roof-review-view';
 import {imageScanReview} from '../../app/lib/intelligence/structured-geometry/image-scan-review';
 import {coveringProfileEvidence} from '../../app/lib/intelligence/roofing/component-vocabulary';
 import {agentImageEvidence} from '../../app/lib/intelligence/owner-pilot/estimating-agent';
@@ -30,6 +31,10 @@ test('saved Test 333 keeps the split, reports tiles and needs no failed-join AI 
  assert.equal(junctionReviewTargets(state,view).length,0);
  assert.equal(coveringProfileEvidence(state),'tile');
  assert.ok(Math.abs(agentCandidateRoof(state)!.quantities.find(q=>q.basis==='gross-surface')!.value!-83.1992)<.005);
+ const packet=buildReviewTasks({state,jobId:'offline-333',revision:25,actorId:'offline-reviewer'});
+ assert.equal(packet.tasks.find(task=>task.id==='geometry:pitch')?.status,'held');
+ assert.match(packet.tasks.find(task=>task.id==='estimate:stale')?.found??'',/covering does not match/);
+ assert.ok(!packet.tasks.some(task=>task.id==='estimate:review'));
 });
 
 test('saved Test 444 isolates the wall-join question from native area and unsupported cut directions',{skip:!replay},()=>{
@@ -50,7 +55,12 @@ test('saved Test 444 isolates the wall-join question from native area and unsupp
  assert.equal(view.groups[0].preview,undefined);
  assert.ok(!view.sheetFaces?.some(face=>['scan-face-5','scan-face-6'].includes(face.id)));
  const partial=imageScanReview(state,{previewWithoutFace:item.target.faceId})!;
- assert.equal(partial.groupResults[0].preview?.document.faces.length,5);
+ const scene=partial.groupResults[0].preview?.document;
+ assert.equal(scene?.faces.length,5);
+ const edges=Object.values(imageSceneEdgeMap(scene!,view.edges,partial.scale));
+ assert.ok(edges.length>0);
+ assert.ok(view.edges.some(edge=>edges.includes(edge.id)&&edge.kind==='barge'));
+ assert.ok(view.edges.some(edge=>edges.includes(edge.id)&&edge.kind==='valley'));
  const area=agentCandidateRoof(state)!;
  assert.equal(area.faces.length,6);
  assert.ok(Math.abs(area.quantities.find(q=>q.basis==='gross-surface')!.value!-98.2884)<.005);

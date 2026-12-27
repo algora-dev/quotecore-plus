@@ -51,6 +51,11 @@ export function sceneEdgeMap(document:GeometryDocument,edges:RoofReviewEdge[],to
  const contains=(edge:RoofReviewEdge,p:XY)=>{const dx=edge.b[0]-edge.a[0],dy=edge.b[1]-edge.a[1],length=Math.hypot(dx,dy);if(!length)return false;const t=((p[0]-edge.a[0])*dx+(p[1]-edge.a[1])*dy)/length;return Math.abs((p[0]-edge.a[0])*dy-(p[1]-edge.a[1])*dx)/length<=1e-4&&t>=-1e-4&&t<=length+1e-4;};
  return Object.fromEntries(analyse(document).edges.flatMap((e,i)=>{const a=toPlan(e.a),b=toPlan(e.b),matches=edges.filter(x=>e.faces.every(f=>x.faces.includes(f))&&contains(x,a)&&contains(x,b));return matches.length===1?[[`edge-${i+1}`,matches[0].id]]:[];}));
 }
+export function imageSceneEdgeMap(document:GeometryDocument,edges:RoofReviewEdge[],scale:number):Record<string,string>{
+ const faceIds=document.faces.map(face=>face.id);
+ const strokes=edges.filter(e=>e.id.startsWith('scan-edge-')).map(e=>({...e,faces:faceIds}));
+ return sceneEdgeMap(document,strokes,([x,y])=>[x/scale,y/scale]);
+}
 function group(id:string,label:string,faceIds:string[],document:GeometryDocument|null,datum:RoofReviewGroup['datum'],reason:string,edges:RoofReviewEdge[],toPlan:(v:Vec)=>XY):RoofReviewGroup{
  return {id,label,faceIds,document,datum,reason,meshEdges:document?sceneEdgeMap(document,edges,toPlan):{}};
 }
@@ -196,8 +201,7 @@ function imageView(s: State, conditionalPreview: boolean): RoofReviewView | null
      item.preview = g.preview;
      // Only link a projected mesh segment to a unique original scan stroke.
      // This temporary incidence map never appends or modifies measured edges.
-     const strokes = v.edges.filter(e => e.id.startsWith('scan-edge-')).map(e => ({...e,faces:g.faceIds}));
-     item.meshEdges = sceneEdgeMap(g.preview.document,strokes,toPlan);
+     item.meshEdges = imageSceneEdgeMap(g.preview.document,v.edges,m!.scale);
    }
    return item;
  }) : [group('image-candidate','Current image roof candidate',v.faces.map(f=>f.id),null,'unconfirmed',reason,v.edges,asXY)];

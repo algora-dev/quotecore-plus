@@ -7,7 +7,7 @@ export {PAGE_IMAGE_LIMIT,pageImageAsset,currentPlanAsset,currentPageAttempts,cur
 import {currentAgent,type EstimatingAgent} from './estimating-agent';
 import {currentSourceKind,sourceHasRunningOperation} from './job-sources';
 import {parseRenderFrame} from './agent-intake';
-import {pendingPitchPages} from './pitch-support-pages';
+import {pitchSupportPages} from './pitch-support-pages';
 
 export type PageImageRow={id:string;revision:number;state:State;updated_at:string};
 export type PageImagePorts={
@@ -68,7 +68,7 @@ export async function executePageImage(row:PageImageRow,action:string,input:Reco
  const support=input.pitchSupport===true;
  if(support){
   if(!s.plan||agent.page!==s.plan.page||agent.extraction!=='image'||!['image','scan','review'].includes(agent.stage)
-   ||!pendingPitchPages(s).includes(page))throw Error('Choose a supporting elevation or section for this roof plan');
+   ||!pitchSupportPages(s).includes(page))throw Error('Choose a supporting elevation or section for this roof plan');
  }else if(s.plan&&(s.plan.page!==page||s.plan.hash!==hash)||agent.page!==null&&agent.page!==page)throw Error('Select this PDF page before retaining its image');
  let next=support?s:archiveCurrent(s),images=retained(next),image=images.find(item=>item.page===page&&item.hash===hash);
  // Support is an attachment only. Never select its coordinates, change

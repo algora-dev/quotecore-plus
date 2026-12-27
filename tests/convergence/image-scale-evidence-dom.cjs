@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const {createHash, webcrypto} = require('node:crypto');
 const path = require('node:path');
+const {readFileSync} = require('node:fs');
 const esbuild = require('esbuild');
 const sharp = require('sharp');
 const {JSDOM, VirtualConsole} = require('jsdom');
@@ -96,6 +97,18 @@ window.render=(mode='provisional')=>{
     initialReviewStage="calibration" openPlan={async()=>'memory:page-3'}
     command={async(action,fields)=>{window.calls.push({action,fields});}}
   /></div></main>);
+};
+window.renderSaved=(serialized,stage)=>{
+  const {state,revision,candidate}=JSON.parse(serialized);
+  ui.render(<JobWorkbench key={state.title}
+  state={state} revision={revision} candidate={candidate} busy={false} live={true}
+  initialReviewStage={stage} command={async(action,fields)=>{
+    window.calls.push({action,fields});
+    if(action==='library-picker')return {libraryPicker:{activeCollectionName:'Offline library',items:[{
+      id:'corrugate',revision:'current',name:'Corrugate .40g',measurementType:'area',family:'corrugated',requirement:'covering',
+      collectionName:'Offline library',inActiveCollection:true,soldBy:'lineal',coverWidthMm:760,materialRate:12,labourRate:8,
+    }]}};
+  }}/>);
 };
 window.renderTeach=()=>ui.render(<DrainageRulePanel busy={false} run={(_,work)=>work()} command={async(action,fields)=>{
   window.calls.push({action,fields});
@@ -342,6 +355,37 @@ async function main() {
     await wait(()=>window.calls.length===8);
     assert.deepEqual(JSON.parse(JSON.stringify(window.calls[7])),{action:'agent-image-scale-override',
       fields:{...binding,confirmed:true}});
+    if(process.env.QC_INTELLIGENCE_HYBRID_REPLAY){
+      require('tsx/cjs');
+      const {agentCandidateRoof}=require('../../app/lib/intelligence/roofing/agent-candidate.ts');
+      const saved=JSON.parse(readFileSync(process.env.QC_INTELLIGENCE_HYBRID_REPLAY,'utf8'));
+      const fixture=title=>{
+        const job=saved.find(row=>row.state.title===title);
+        return JSON.stringify({...job,candidate:agentCandidateRoof(job.state)});
+      };
+      window.HTMLCanvasElement.prototype.getContext=()=>null;
+      const activeTab=()=>query('.qc-intel-hub-tab[aria-current="page"]')?.textContent;
+      window.renderSaved(fixture('Test 444'),'model');
+      await wait(()=>button(/^Show join on plan$/)&&query('button[aria-label="Frame selection"]')===null&&/3D Roof/.test(activeTab()));
+      assert.match(query('section[aria-label="Roof junction review"]').textContent,/E13 · F5 \/ F3 \/ F4/);
+      const mappedEdge=()=>query('svg[aria-label="Native orthographic roof overview"] line[aria-label^="Select E"]');
+      await wait(mappedEdge);
+      mappedEdge().dispatchEvent(new window.MouseEvent('click',{bubbles:true}));
+      await wait(()=>query('button[aria-label="Frame selection"]'));
+      button(/^Show join on plan$/).click();
+      await wait(()=>/Measurements/.test(activeTab())&&query('[aria-label="Select F5 on plan"][aria-pressed="true"]'));
+
+      window.renderSaved(fixture('Test 333'),'materials');
+      const coveringPicker=()=>[...document.querySelectorAll('tr')].filter(row=>/^Roof covering/.test(row.textContent))
+        .flatMap(row=>[...row.querySelectorAll('button')]).find(button=>/^(\+ Add component|Change)$/.test(button.textContent.trim()));
+      await wait(()=>/Materials/.test(activeTab())&&coveringPicker());
+      await new Promise(resolve=>window.requestAnimationFrame(()=>window.requestAnimationFrame(resolve)));
+      coveringPicker().click();
+      await wait(()=>button(/^Confirm substitution$/));
+      assert.match(document.body.textContent,/Substitutions apply to this job only/);
+      assert.ok(![...document.querySelectorAll('label')].some(label=>/Save this company match/.test(label.textContent)));
+      console.log('PASS: saved Test 444 3D edge selection and plan tab sync, and Test 333 substitution-only picker.');
+    }
     window.unmount();
     assert.deepEqual(errors,[]);
     console.log('PASS: rendered workbench, retained PNG, source-bound scale marks, zoom, original-page comparison, review states, command consent, preview recovery, scoped pitch confirmation, pending downpipe edits and cleanup.');

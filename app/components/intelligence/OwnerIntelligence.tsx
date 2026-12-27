@@ -14,7 +14,7 @@ import {BusinessPreferences,type BusinessPreferencesView} from './BusinessPrefer
 import {DrainageRulePanel,type DrainagePreferencesView} from './DrainageRuleEditor';
 import {currentAgent} from '@/app/lib/intelligence/owner-pilot/estimating-agent';
 import {PAGE_IMAGE_LIMIT,currentPageAttempt} from '@/app/lib/intelligence/owner-pilot/page-image-binding';
-import {pendingPitchPages,retainedPitchPlans} from '@/app/lib/intelligence/owner-pilot/pitch-support-pages';
+import {pendingPitchPages,pitchSupportPages,retainedPitchPlans} from '@/app/lib/intelligence/owner-pilot/pitch-support-pages';
 import {revisionFor,retryableRevision} from './owner-job-revision';
 import {clientSupportError} from './client-support';
 import type {OwnerJobSummary} from '@/app/lib/intelligence/owner-pilot/client-result';
@@ -199,16 +199,20 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
   if(error)throw await clientSupportError('client-upload','Rendered page upload not confirmed. Resume this job to verify its retained page before retrying.');
   return mutate(current,'agent-plan-register',{...purpose,page,hash:fileHash});
  }
- async function preparePitchPages(r:Row,review=false){
+ async function preparePitchPages(r:Row,mode:'intake'|'pitch-review'|'junction-review'='intake'){
   let current=r;
-  for(const page of pendingPitchPages(r.state)){
-   if(!review&&stopPreparation.current)break;
+  const pages=mode==='junction-review'?pitchSupportPages(r.state):pendingPitchPages(r.state);
+  for(const page of pages){
+   if(mode==='intake'&&stopPreparation.current)break;
    if(retainedPitchPlans(current.state).some(plan=>plan.page===page))continue;
    const retained=current.state.pageImages??[];
-   if(retained.length>=PAGE_IMAGE_LIMIT&&!retained.some(item=>item.page===page&&item.status==='uploading'))continue;
+   if(retained.length>=PAGE_IMAGE_LIMIT&&!retained.some(item=>item.page===page&&item.status==='uploading')){
+    if(mode==='junction-review')throw Error(`Supporting elevation page ${page} could not be prepared for this junction check.`);
+    continue;
+   }
    try{current=await renderAgentPage(current,page,true);}
    catch(error){
-    if(review)throw error;
+    if(mode!=='intake')throw error;
     // A failed attachment must not strand primary extraction. Resume only
     // after checking that any successful earlier upload kept the same plan.
     const latest=await request({action:'get',id:current.id});
@@ -279,7 +283,7 @@ export function OwnerIntelligence({workspaceSlug,startNew,startTeach=false,start
   try{
    if(action==='native-quote-edit-approve')return await request({action,id:latestRow.current.id,revision:latestRow.current.revision,...fields});
    if(action==='business-preference-save'){const result=await request({action,...fields});await load(latestRow.current.id);return result;}
-   const prepared=['agent-image-pitch-evidence','agent-image-junction-evidence'].includes(action)&&fields.consent===true?await preparePitchPages(latestRow.current,true):latestRow.current;
+   const prepared=['agent-image-pitch-evidence','agent-image-junction-evidence'].includes(action)&&fields.consent===true?await preparePitchPages(latestRow.current,action==='agent-image-junction-evidence'?'junction-review':'pitch-review'):latestRow.current;
    let current=await mutate(prepared,action,fields);
    if(action==='job-scope'){
      if(current.state.jobSources){const previous=current.state.jobSources.processing;current=await mutate(current,'job-start',{mode:previous?.mode??'native',consent:previous?.consent??false});await advancePreparedJob(current,true);}

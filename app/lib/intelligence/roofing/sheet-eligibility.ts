@@ -35,6 +35,14 @@ export function ownerConfirmedSubstitution(
       choice.substitutedProfile === profile);
 }
 
+export function coveringEstimateMismatch(
+  state:State,profile:DrawingProfile,product:SheetProduct|undefined,
+  line:{componentId:string;componentRevision:string}|undefined,
+):boolean{
+  return !!profile&&!!line&&(!product||line.componentId!==product.componentId||line.componentRevision!==product.componentRevision||
+    profile!==product.family&&!ownerConfirmedSubstitution(state,profile,product));
+}
+
 export function sheetProductBinding(row: Record<string, unknown>, revision: string, metadata?: RoofComponentMetadata): SheetProduct {
   const identity = classifyRoofComponent(row, metadata);
   const lineal = row.sold_by === 'lineal';

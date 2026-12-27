@@ -214,7 +214,7 @@ export function imageScanReview(s: State, {conditionalPreview = true, previewWit
  const plan:GeometryDocument={schemaVersion:1,format:'image',basis:'planar-linework',sourceHash:s.source.hash,engine:'Calibrated image scan / native plane preview',units:'candidate metres from confirmed image scale',origin:[0,0,0],faces:geometry.faces.map((f,i)=>({id:faceIds[i],sourceRefs:[`Image scan ${scan.requestId}: face ${faceIds[i].slice(10)}`],outer:f.points.map(p=>[p.x*m.scale,-p.y*m.scale,0] as Vec),holes:[]})),inventory:{faces:geometry.faces.length},layers:{},issues:['Image interpretation; unknown openings, concealed surfaces and levels. Relative common eave is an unconfirmed hypothesis.']};
  const labels = traceLabels(geometry,m.scale,candidate.pricingEdgeIds);
  const base = {
-   plan,scanId:scan.requestId,projected:m.plan,gross:m.surface,groupResults:[] as ImageReviewGroup[],
+   plan,scale:m.scale,scanId:scan.requestId,projected:m.plan,gross:m.surface,groupResults:[] as ImageReviewGroup[],
    preview:null,commercialAuthorized:false as const,supportedFaceIds:[] as string[],failedJoins:[] as ImageJoin[],
  };
  const planar=analyse(plan);if(planar.overlap>1e-7||planar.issues.includes('Non-manifold or ambiguous shared boundary'))return {...base,document:null,reason:'Roof boundaries overlap or have ambiguous shared edges.'};

@@ -17,7 +17,7 @@ import {PITCH_REVIEW_PROMPT_VERSION,recoverScanAssistCandidate,ScanAssistRespons
 import {junctionModel,junctionProviderReady,prepareJunctionEvidenceRequest} from './junction-provider.server';
 import {JUNCTION_PROMPT_VERSION,JUNCTION_REASONING} from './junction-evidence';
 import {JUNCTION_REVIEW_LIMIT,junctionReviewTargets,savedJunctionEvidence} from './image-junction-review';
-import {currentPitchRefresh,pendingPitchPages,retainedPitchPlans} from './pitch-support-pages';
+import {currentPitchRefresh,pendingPitchPages,pitchSupportPages,retainedPitchPlans} from './pitch-support-pages';
 import {analyzeImageScale,buildRetainedImageScaleEvidence,IMAGE_SCALE_PROMPT_VERSION} from './image-scale-provider.server';
 import {imageRoofReview,nativeIndependentRoofSpan,imageScaleEvidenceForState} from './image-scale-evidence';
 import {imageScaleTargetId} from './page-image-binding';
@@ -1014,6 +1014,8 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
    if(!junctionProviderReady()||jobAllowanceExhausted(s,a,host)||intelligenceAllowanceExhausted(await budget(a,host)))
     throw Error('Check the AI connection and request allowance before reviewing this junction.');
    const {images,pitchPlans}=await readPitchSupport(a,row,true);
+   if(pitchSupportPages(s).some(page=>!pitchPlans.some(frame=>frame.page===page)))
+    throw Error('Prepare the supporting elevations before checking this junction.');
    const [image,original]=await Promise.all([bytes(a,row,'png'),agentSourceBytes(a,row)]);
    const request=prepareJunctionEvidenceRequest({source,plan,pitchPlans,scope:s.scope,rules:[]},scan,review.target,image,original,images);
    const id=randomUUID(),at=new Date().toISOString(),model=junctionModel();
@@ -1378,15 +1380,20 @@ export async function execute(a:Access,host:string,body:Record<string,unknown>,t
       const product=lib.rows.find(r=>String(r.id)===libraryId);
       if(product&&measurementCompatible(req,product.measurement_type)){
        const profileFamily=typeof body.profileFamily==='string'&&['trapezoidal','corrugated','standing-seam','membrane','tile','shingle'].includes(body.profileFamily)?body.profileFamily:null;
-       const pref=parseBusinessPreference({kind:'component',requirement:req,libraryId:String(product.id),libraryRevision:recordDigest(product),collectionId:String(lib.collection.id),collectionRevision:recordDigest(lib.collection),currency:lib.currency,profileFamily});
-       const history=await visibleRules(a);
-       const rule=makeBusinessPreference(a.company,a.user,businessPreferenceSlot(history,a.company,a.user,pref,'company'),pref,'company',Date.now());
-       const priorRule=history.find(r=>!r.revokedAt&&activeMemory(r.record,memoryContext(a))&&r.record.scope.kind===rule.scope.kind&&r.record.subject===rule.subject);
-       // Insert successor first so a failed write never drops an active company rule.
-       const ins=await a.db.from(rules).insert({id:rule.id,company_id:a.company,user_id:a.user,record:rule});
-       if(!ins.error){
-        if(priorRule){await a.db.from(rules).update({revoked_at:new Date().toISOString(),revoked_by:a.user}).eq('id',priorRule.record.id).eq('company_id',a.company).is('revoked_at',null);}
-        finalMemoryRevision=(await businessMemory(a)).revision;
+       const productFamily=req==='covering'?classifyRoofComponent(product,lib.metadata).family:null;
+       const matchesCovering=req!=='covering'||drawingProfile!=='ambiguous'&&
+        (!drawingProfile||productFamily===drawingProfile)&&(!profileFamily||productFamily===profileFamily);
+       if(matchesCovering){
+        const pref=parseBusinessPreference({kind:'component',requirement:req,libraryId:String(product.id),libraryRevision:recordDigest(product),collectionId:String(lib.collection.id),collectionRevision:recordDigest(lib.collection),currency:lib.currency,profileFamily});
+        const history=await visibleRules(a);
+        const rule=makeBusinessPreference(a.company,a.user,businessPreferenceSlot(history,a.company,a.user,pref,'company'),pref,'company',Date.now());
+        const priorRule=history.find(r=>!r.revokedAt&&activeMemory(r.record,memoryContext(a))&&r.record.scope.kind===rule.scope.kind&&r.record.subject===rule.subject);
+        // Insert successor first so a failed write never drops an active company rule.
+        const ins=await a.db.from(rules).insert({id:rule.id,company_id:a.company,user_id:a.user,record:rule});
+        if(!ins.error){
+         if(priorRule){await a.db.from(rules).update({revoked_at:new Date().toISOString(),revoked_by:a.user}).eq('id',priorRule.record.id).eq('company_id',a.company).is('revoked_at',null);}
+         finalMemoryRevision=(await businessMemory(a)).revision;
+        }
        }
       }
      }
