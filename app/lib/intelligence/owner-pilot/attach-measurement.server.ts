@@ -14,6 +14,7 @@ import {readIntelligenceTakeoff} from './takeoff-measurements.server';
 
 type Attachment={component:QuoteComponentRow;entries:QuoteComponentEntryRow[]};
 type Request=Record<string,unknown>;
+const outletTakeoffConflict='Outlet markers already have a product in Digital Takeoff. Remove those assignments before pricing the full count.';
 
 function sameAttachment(row:MeasurementRow,record:DraftMeasurementView,body:Request){
  const receipt=row.entry_inputs.attachment;
@@ -81,8 +82,7 @@ export async function attachDraftMeasurement(
  await check();
  if(row.entry_inputs.evidence.requirement==='downpipe:outlets'){
   const takeoff=await readIntelligenceTakeoff(db,scope.quoteId,scope.companyId);
-  ensure(!outletAssignmentConflict(takeoff.outletPages),
-   'Outlet markers already have a product in Digital Takeoff. Remove those assignments before pricing the full count.');
+  if(outletAssignmentConflict(takeoff.outletPages))throw Error(outletTakeoffConflict);
  }
  const {error,data}=await db.rpc('qc_attach_intelligence_measurement',{p:{
   company_id:scope.companyId,quote_id:scope.quoteId,user_id:userId,job_id:job.id,job_revision:job.revision,
@@ -91,6 +91,7 @@ export async function attachDraftMeasurement(
   review_status:record.reviewStatus,confirmed:body.confirmed===true,library:product,currency:q.currency,native,
  }});
  if(error||data!==row.id){
+  if(error?.code==='40001'&&error.message==='attach_outlet_takeoff_conflict')throw Error(outletTakeoffConflict);
   if(error?.code==='PGRST202'||error?.code==='42883')throw Error('Measurement attachment is not installed yet. Your saved measurements are still available.');
   // Another tab may have committed this exact request while we were pricing.
   // A different product, quantity or source version is never a successful retry.

@@ -4,13 +4,19 @@ const {readFileSync}=require('node:fs');
 const uuid=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const scope={companyId:uuid(1),jobId:uuid(2),quoteId:uuid(3)},actorId=uuid(4),collection=uuid(5);
 const packet={jobId:scope.jobId,actorId,revision:4,tasks:[]};
-let admin;
+let admin,takeoffDb;
 const original=Module._load;
 Module._load=function(name,parent,main){
  if(name==='server-only')return {};
  if(name==='@/app/lib/supabase/admin')return {createAdminClient:()=>admin};
+ if(name==='@/app/lib/supabase/server')return {createSupabaseServerClient:async()=>takeoffDb};
+ if(name==='@/app/lib/demo/takeoff.server')return {assertDemoTakeoffQuote:async()=>null};
+ if(name==='@/app/lib/demo/product-events')return {demoTakeoffSaved:()=>assert.fail('A rejected Takeoff save must not emit an event')};
+ if(name==='../../actions'&&/takeoff[\\/]actions\.ts$/.test(parent?.filename??''))
+  return {recalcAllQuoteComponents:()=>assert.fail('A rejected Takeoff save must not run recalculation')};
  return original.call(this,name,parent,main);
 };
+const {saveTakeoffMeasurements}=require('../../app/(auth)/[workspaceSlug]/quotes/[id]/takeoff/actions.ts');
 const {attachDraftMeasurement}=require('../../app/lib/intelligence/owner-pilot/attach-measurement.server.ts');
 const {compatibleMeasurementComponent,measurementComponentSnapshot}=require('../../app/lib/intelligence/owner-pilot/measurement-component.ts');
 const {draftMeasurementPlan,editDraftMeasurement,readDraftView,measurementStore,transferredMeasurements}=require('../../app/lib/intelligence/owner-pilot/unassigned-measurements.server.ts');
@@ -89,6 +95,7 @@ function fixture(initialScopes={},job=sourceJob()){
    assert.equal(name,'qc_attach_intelligence_measurement');assert.equal(p.permission_revision,3);
    assert.deepEqual([p.company_id,p.quote_id,p.job_id,p.user_id,p.job_revision],[scope.companyId,scope.quoteId,job.id,actorId,job.revision]);
    calls.push(p);
+   if(db.rpcError)return {error:db.rpcError,data:null};
    const row=tables.intelligence_unassigned_measurements.find(r=>r.id===p.measurement_id);
    if(db.fail||row.entry_inputs.version!==p.version)return {error:{code:'40001'},data:null};
    const {entry,library_id,...native}=p.native;
@@ -141,6 +148,11 @@ test('two candidate points never double-price a four-outlet run count or replace
  await assert.rejects(attach(request),/Outlet markers already/);
  assert.equal(tables.quote_components.length,0);
  first.component_library_id=null;
+ db.rpcError={code:'40001',message:'attach_outlet_takeoff_conflict'};
+ await assert.rejects(attach(request),error=>error.message===
+  'Outlet markers already have a product in Digital Takeoff. Remove those assignments before pricing the full count.');
+ assert.equal(tables.quote_components.length,0);
+ delete db.rpcError;
  await attach(request);
  await attach(request);
  assert.equal(tables.quote_components.length,1);
@@ -157,6 +169,25 @@ test('two candidate points never double-price a four-outlet run count or replace
  assert.equal(source.measurement_value,4);
  tables.quote_components.length=0;
  assert.equal((await savedOutletCount(db,scope.quoteId)).attached,false);
+});
+
+test('Takeoff surfaces an outlet conflict committed after its precheck',async()=>{
+ const app=fixture();
+ seedOutletPositions(app);
+ const {db,tables}=app;
+ takeoffDb=db;
+ const pageId=tables.takeoff_pages[0].id,row=tables.quote_takeoff_measurements[0];
+ let attempts=0;
+ db.rpc=async (name,{p_payload})=>{
+  assert.equal(name,'qc_save_intelligence_takeoff');
+  assert.equal(p_payload.measurements[0].component_library_id,outlet.id);
+  attempts++;
+  return {error:{code:'40001',message:'takeoff_outlet_count_conflict'}};
+ };
+ const result=await saveTakeoffMeasurements(scope.quoteId,[{componentId:outlet.id,type:'point',value:1,
+  visible:true,pageId,points:row.canvas_points,entryInputs:row.entry_inputs}],'meters',undefined,undefined,pageId,1);
+ assert.deepEqual(result,{success:false,error:'The outlet count is already priced in Quote Builder. Return outlet markers to Counts & markers before saving.'});
+ assert.equal(attempts,1);
 });
 
 test('attached quantities show changed and held evidence while preserving the priced item',async()=>{

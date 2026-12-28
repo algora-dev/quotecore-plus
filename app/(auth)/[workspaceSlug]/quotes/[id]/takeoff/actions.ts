@@ -62,6 +62,8 @@ export async function organizeIntelligenceTakeoff(quoteId:string,pageId:string){
   return {error:error?'Could not organize these measurements. Reload the saved Takeoff and try again.':null};
 }
 
+const outletCountConflict = 'The outlet count is already priced in Quote Builder. Return outlet markers to Counts & markers before saving.';
+
 export async function saveTakeoffMeasurements(
   quoteId: string,
   measurements: TakeoffMeasurement[],
@@ -227,6 +229,18 @@ export async function saveTakeoffMeasurements(
       .select('*')
       .in('id', componentIds);
     const libById = new Map((libComps || []).map(c => [c.id, c]));
+    if (imported && measurements.some(m => {
+      const mark = m.type === 'point' && m.componentId && libById.get(m.componentId)?.is_system === false
+        && intelligenceMark(m.entryInputs);
+      return mark && intelligenceMarkKind(mark, 'point') === 'downpipe-outlet';
+    })) {
+      try {
+        if ((await savedOutletCount(supabase as unknown as SupabaseClient, quoteId))?.attached)
+          return { success: false, error: outletCountConflict };
+      } catch {
+        return { success: false, error: 'Could not verify the outlet count in Quote Builder. Reload before saving.' };
+      }
+    }
 
     // Per-area pitch fix (2026-07-08, Shaun-confirmed spec): resolve the pitch
     // for every component group's roof area. Resolution order:
@@ -631,15 +645,6 @@ export async function saveTakeoffMeasurements(
     p_quote_id: quoteId,
     p_payload: payload,
   } as unknown as { p_quote_id: string; p_payload: never };
-  if(imported&&measurements.some(m=>{
-    const mark=m.type==='point'&&m.componentId&&intelligenceMark(m.entryInputs);
-    return mark&&intelligenceMarkKind(mark,'point')==='downpipe-outlet';
-  })){
-    try{
-      if((await savedOutletCount(supabase as unknown as SupabaseClient,quoteId))?.attached)
-        return {success:false,error:'The outlet count is already priced in Quote Builder. Return outlet markers to Counts & markers before saving.'};
-    }catch{return {success:false,error:'Could not verify the outlet count in Quote Builder. Reload before saving.'};}
-  }
   let rpcName = imported ? 'qc_save_intelligence_takeoff' : calibrationBlock ? 'save_takeoff_atomic_v2' : 'save_takeoff_atomic';
   const rpcFn = rpcName as 'save_takeoff_atomic';
   let { error: rpcError } = await supabase.rpc(rpcFn, rpcArgs);
@@ -666,6 +671,10 @@ export async function saveTakeoffMeasurements(
   }
 
   if (rpcError) {
+    if (rpcName === 'qc_save_intelligence_takeoff' && rpcError.code === '40001' &&
+      rpcError.message === 'takeoff_outlet_count_conflict') {
+      return { success: false, error: outletCountConflict };
+    }
     console.error('[SaveTakeoff] RPC error:', rpcError);
     // P1-1a version guard: surface a clear reload prompt instead of a generic error.
     if (rpcError.message?.includes('STALE_TAKEOFF_VERSION')) {
